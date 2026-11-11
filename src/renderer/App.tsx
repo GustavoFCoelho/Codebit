@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
   Code2,
+  Forward,
   Plus,
   Search,
   Folder,
@@ -75,21 +76,19 @@ import {
   agentIds,
   agentNames,
   appVersion,
-  defaultSubagents,
   imageProviderNames,
-  subagentsFor,
+  codexCli,
 } from "../shared/types";
 import { api, artifactUrl, fileName, fileUrl, readBase64 } from "./api";
 import {
   ActivityIcon,
   AgentMark,
+  formatTokens,
   RequestCard,
   SectionLabel,
   statusName,
   statusNames,
-  SubagentOptionsForm,
 } from "./parts";
-import { effortLabel } from "../shared/models";
 import { SettingsView } from "./Settings";
 import { PromptList, PromptModal, QuickPanel } from "./Prompts";
 import {
@@ -104,6 +103,7 @@ import {
   type ResolvedPath,
 } from "./mentions";
 import { Inspector } from "./Inspector";
+import { ReviewerControl } from "./Reviewer";
 import { Board, taskMime } from "./Board";
 import { ContextMeter } from "./Context";
 import { draftIds, getDraft, pruneDrafts, saveDraft } from "./drafts";
@@ -111,6 +111,10 @@ import { DraftInput, useEditorDraft } from "./DraftInput";
 import { QuickChat, quickChatStatus, useQuickChat } from "./QuickChat";
 import { VoicePanel } from "./Voice";
 import { GamingBench } from "./GamingBench";
+import { CodebitMark } from "./Mark";
+import { MemberBadge } from "./MemberBadge";
+import { uiLocale, effortName, setLanguage, tr, useLanguage } from "./i18n";
+import { defaultLanguage } from "../shared/i18n";
 type Modal = "new" | "handoff" | "rename" | "model" | null;
 const MemoInspector = memo(Inspector);
 // Same function identity across renders, always calling the latest version.
@@ -120,6 +124,7 @@ function useStable<T extends (...args: any[]) => any>(fn: T): T {
   return useCallback(((...args) => latest.current(...args)) as T, []);
 }
 export default function App() {
+  useLanguage();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [selected, setSelected] = useState(
     localStorage.getItem("codebit.task") || "",
@@ -150,7 +155,9 @@ export default function App() {
   const [removeWorktrees, setRemoveWorktrees] = useState(false);
   const [removeFolder, setRemoveFolder] = useState(false);
   // The composer popover open: agent and model, images or sub-agents.
-  const [pop, setPop] = useState<"agent" | "images" | "subagents" | null>(null);
+  const [pop, setPop] = useState<
+    "agent" | "images" | "reviewer" | null
+  >(null);
   // Sidebar sections the user collapsed, kept between sessions.
   const [collapsed, setCollapsed] = useState<string[]>(() => {
     try {
@@ -180,6 +187,12 @@ export default function App() {
   const [panel, setPanel] = useState(true);
   const [tab, setTab] = useState("Alterações");
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
+  // How the model list is doing; a new attempt bumps retry.
+  const [imageModelsLoad, setImageModelsLoad] = useState<{
+    loading: boolean;
+    error?: string;
+    retry: number;
+  }>({ loading: false, retry: 0 });
   const [imageProgress, setImageProgress] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [selectedArtifact, setSelectedArtifact] = useState<string>();
@@ -195,6 +208,10 @@ export default function App() {
   const handoffDraft = useRef<{ id: string; text: string } | undefined>(
     undefined,
   );
+  const [handoffSource, setHandoffSource] = useState<Task>();
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffError, setHandoffError] = useState("");
+  const handoffRequest = useRef(0);
   const imageProgressByTask = useRef(new Map<string, string>());
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -218,6 +235,35 @@ export default function App() {
     },
     [],
   );
+  function closeModal() {
+    handoffRequest.current++;
+    if (handoffLoading && handoffSource)
+      void run(() => api("task.cancelHandoff", { id: handoffSource.id }));
+    setHandoffLoading(false);
+    setModal(null);
+  }
+  async function prepareHandoff(source: Task) {
+    const request = ++handoffRequest.current;
+    setHandoffSource(source);
+    setSummary("");
+    setHandoffError("");
+    setHandoffLoading(true);
+    setNewAgent(agentIds.find((a) => a !== source.agent) ?? "codex");
+    setModal("handoff");
+    try {
+      const text = await api<string>("task.handoffSummary", { id: source.id });
+      if (handoffRequest.current === request) setSummary(text);
+    } catch (e) {
+      if (handoffRequest.current === request)
+        setHandoffError(
+          (e as Error).message.replace(
+            /^Error invoking remote method '[^']+': (?:Error: )?/, "",
+          ),
+        );
+    } finally {
+      if (handoffRequest.current === request) setHandoffLoading(false);
+    }
+  }
   async function refresh() {
     const data = await api<Snapshot>("snapshot");
     startTransition(() => setSnapshot(data));
@@ -286,6 +332,11 @@ export default function App() {
   useEffect(() => {
     void run(refresh);
   }, [view]);
+  // The interface follows the language saved in the settings.
+  const language = snapshot && (snapshot.settings.language ?? defaultLanguage);
+  useEffect(() => {
+    if (language) setLanguage(language);
+  }, [language]);
   // Conversations with an unsent message, marked in the sidebar.
   const [withDraft, setWithDraft] = useState(draftIds);
   useEffect(() => {
@@ -438,19 +489,40 @@ export default function App() {
   }, [entries, view, task?.id]);
   useEffect(() => {
     setImageModels([]);
-    if (task?.images.provider)
-      void api<ImageModel[]>("images.models", {
-        provider: task.images.provider,
+    if (!task?.images.provider) return;
+    let current = true;
+    setImageModelsLoad((s) => ({ ...s, loading: true, error: undefined }));
+    void api<ImageModel[]>("images.models", {
+      provider: task.images.provider,
+    })
+      .then((models) => {
+        if (!current) return;
+        setImageModels(models);
+        setImageModelsLoad((s) => ({ ...s, loading: false }));
       })
-        .then(setImageModels)
-        .catch(() => {});
+      .catch((e) => {
+        if (!current) return;
+        setImageModelsLoad((s) => ({
+          ...s,
+          loading: false,
+          error: (e as Error).message,
+        }));
+      });
+    // A late answer for a provider no longer selected is dropped.
+    return () => {
+      current = false;
+    };
   }, [
     task?.images.provider,
     snapshot?.agents.find((a) => a.id === "codex")?.selected?.path,
     snapshot?.settings.hasOpenAIKey,
+    snapshot?.secrets.some((s) => s.name === "VENICE_API_KEY"),
     snapshot?.settings.comfyUrl,
     JSON.stringify(snapshot?.settings.workflows),
+    imageModelsLoad.retry,
   ]);
+  const retryImageModels = () =>
+    setImageModelsLoad((s) => ({ ...s, retry: s.retry + 1 }));
   const project = snapshot?.projects.find((p) => p.id === task?.projectId);
   // Conversations without a project run in a Codebit folder and need no trust.
   const trusted = !task?.projectId || !!project?.trusted;
@@ -458,10 +530,6 @@ export default function App() {
   // A session kept open for background work keeps its settings.
   const locked = !!active || !!task?.background;
   // The chat's own sub-agents, or the default from the settings.
-  const subagents = task
-    ? subagentsFor(task, snapshot?.settings ?? {})
-    : defaultSubagents;
-  const synced = !!snapshot?.settings.syncSubagents;
   const selectedInfo = snapshot?.agents.find((a) => a.id === task?.agent);
   const selectedModel = selectedInfo?.models.find((m) => m.id === task?.model);
   const efforts = selectedModel?.efforts || [];
@@ -471,7 +539,7 @@ export default function App() {
     ? [
         agentNames[task.agent],
         selectedModel?.name ?? task.model,
-        task.effort ? effortLabel(task.effort) : "",
+        task.effort ? effortName(task.effort) : "",
       ]
         .filter(Boolean)
         .join(" · ")
@@ -485,7 +553,7 @@ export default function App() {
     : "";
   const imageSummary = task
     ? imageModelName ||
-      `${imageProviderNames[task.images.provider]} · sem modelo`
+      `${imageProviderNames[task.images.provider]} · ${tr("sem modelo")}`
     : "";
   // An approval or question still waiting, pointed to above the composer.
   const pendingRequest = entries.findLast(
@@ -541,7 +609,7 @@ export default function App() {
   // Codex invokes skills with $name; Claude and Devin run /name. Antigravity
   // lists none: its slash commands only work in its own terminal.
   function chooseCommand(c: AgentCommand) {
-    setDraft(`${task?.agent === "codex" ? "$" : "/"}${c.name} `);
+    setDraft(`${task && codexCli(task.agent) ? "$" : "/"}${c.name} `);
   }
   async function addProject() {
     const p = await api<Project | null>("project.add");
@@ -554,6 +622,7 @@ export default function App() {
   }
   // An empty project id creates a conversation without a project.
   function newTask(p = project?.id ?? snapshot?.projects[0]?.id ?? "") {
+    if (modal === "handoff") closeModal();
     setProjectId(p);
     setTitle("");
     setWorktree(false);
@@ -570,7 +639,7 @@ export default function App() {
     const saved: string[] = [];
     for (const file of files) {
       if (!types[file.type])
-        throw new Error("Cole imagens PNG, JPEG, WebP ou GIF.");
+        throw new Error(tr("Cole imagens PNG, JPEG, WebP ou GIF."));
       saved.push(
         await api<string>("attachments.paste", {
           id: task.id,
@@ -580,9 +649,6 @@ export default function App() {
       );
     }
     setAttachments((current) => [...current, ...saved].slice(0, 10));
-  }
-  async function patchSubagents(value: Partial<typeof subagents>) {
-    await patch({ subagents: { ...subagents, ...value } });
   }
   // Stable identities let the memoized chat rows and panel skip re-renders.
   const patch = useStable(async (value: Partial<Task>) => {
@@ -637,7 +703,7 @@ export default function App() {
     else
       void run(async () => {
         await selectInputImage(artifactId);
-        setDraft("Edite esta imagem: ");
+        setDraft(tr("Edite esta imagem: "));
       });
     setTab("Imagens");
     setPanel(true);
@@ -698,7 +764,8 @@ export default function App() {
     if (modal === "new") {
       const t = await api<Task>("task.create", {
         projectId,
-        title: title.trim() || (projectId ? "Nova tarefa" : "Nova conversa"),
+        title:
+          title.trim() || (projectId ? tr("Nova tarefa") : tr("Nova conversa")),
         agent: newAgent,
         worktree: !!projectId && worktree,
       });
@@ -711,9 +778,10 @@ export default function App() {
         patch: { title: title.trim() },
       });
     if (modal === "model") await patch({ model: title.trim() });
-    if (modal === "handoff" && task) {
+    if (modal === "handoff") {
+      if (!handoffSource || handoffLoading || !summary.trim()) return;
       const result = await api<{ task: Task; draft: string }>("task.handoff", {
-        id: task.id,
+        id: handoffSource.id,
         agent: newAgent,
         summary,
       });
@@ -727,23 +795,23 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <Code2 size={24} />
+          <CodebitMark size={24} />
           <span>Codebit</span>
         </div>
         <button
           className="primary new-task"
-          title="Nova tarefa (Ctrl+N)"
+          title={tr("Nova tarefa (Ctrl+N)")}
           onClick={() => newTask()}
         >
           <Plus size={17} />
-          Nova tarefa
+          {tr("Nova tarefa")}
         </button>
         <label className="search">
           <Search size={15} />
           <input
             ref={searchInput}
-            aria-label="Buscar tarefas"
-            placeholder="Buscar"
+            aria-label={tr("Buscar tarefas")}
+            placeholder={tr("Buscar")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
@@ -760,7 +828,7 @@ export default function App() {
           onClick={() => setView("board")}
         >
           <LayoutGrid size={17} />
-          Multitarefa
+          {tr("Multitarefa")}
           {(() => {
             const running = snapshot?.tasks.filter(
               (t) =>
@@ -781,16 +849,18 @@ export default function App() {
         </button>
         <button
           className={`board-link ${chatOpen ? "active-link" : ""}`}
-          title="Perguntas e execuções rápidas, sem histórico (Ctrl+J)"
+          title={tr("Perguntas e execuções rápidas, sem histórico (Ctrl+J)")}
           onClick={toggleChat}
         >
           <Zap size={17} />
-          Chat rápido
+          {tr("Chat rápido")}
           {quickChat && (
             <span
               className={`status-dot ${quickChat === "waiting" ? "amber" : ""}`}
               title={
-                quickChat === "waiting" ? "Aguardando você" : "Respondendo"
+                quickChat === "waiting"
+                  ? tr("Aguardando você")
+                  : tr("Respondendo")
               }
             />
           )}
@@ -800,12 +870,12 @@ export default function App() {
           {showArchived && (
             <div className="archived-note" role="status">
               <Archive size={13} />
-              Tarefas arquivadas
+              {tr("Tarefas arquivadas")}
               <button
                 className="text-button"
                 onClick={() => setShowArchived(false)}
               >
-                Voltar às ativas
+                {tr("Voltar às ativas")}
               </button>
             </div>
           )}
@@ -819,14 +889,14 @@ export default function App() {
             onNew={() => setPromptForm("new")}
           />
           <SectionLabel
-            label="CONVERSAS"
+            label={tr("CONVERSAS")}
             open={isOpen("conversas")}
             onToggle={() => toggleSection("conversas")}
           >
             <button
               className="icon"
-              title="Nova conversa sem projeto"
-              aria-label="Nova conversa sem projeto"
+              title={tr("Nova conversa sem projeto")}
+              aria-label={tr("Nova conversa sem projeto")}
               onClick={() => newTask("")}
             >
               <Plus size={15} />
@@ -856,11 +926,11 @@ export default function App() {
             </div>
           )}
           <div className="section-label">
-            <span>PROJETOS</span>
+            <span>{tr("PROJETOS")}</span>
             <button
               className="icon"
-              title="Adicionar projeto"
-              aria-label="Adicionar projeto"
+              title={tr("Adicionar projeto")}
+              aria-label={tr("Adicionar projeto")}
               onClick={() => void run(addProject)}
             >
               <Plus size={15} />
@@ -868,7 +938,7 @@ export default function App() {
           </div>
           {!snapshot?.projects.length && (
             <p className="sidebar-hint">
-              Abra uma pasta para começar seu primeiro projeto.
+              {tr("Abra uma pasta para começar seu primeiro projeto.")}
             </p>
           )}
           {snapshot?.projects.filter((p) => !p.hidden).map((p) => (
@@ -885,7 +955,9 @@ export default function App() {
                 <button
                   className="project-toggle"
                   aria-expanded={isOpen(`project:${p.id}`)}
-                  title={isOpen(`project:${p.id}`) ? "Recolher" : "Expandir"}
+                  title={
+                    isOpen(`project:${p.id}`) ? tr("Recolher") : tr("Expandir")
+                  }
                   onClick={() => toggleSection(`project:${p.id}`)}
                 >
                   {isOpen(`project:${p.id}`) ? (
@@ -898,15 +970,15 @@ export default function App() {
                 </button>
                 <button
                   className="icon on-hover"
-                  title="Nova tarefa neste projeto"
+                  title={tr("Nova tarefa neste projeto")}
                   onClick={() => newTask(p.id)}
                 >
                   <Plus size={14} />
                 </button>
                 <button
                   className="icon on-hover danger-icon"
-                  title="Remover o projeto do Codebit"
-                  aria-label={`Remover o projeto ${p.name}`}
+                  title={tr("Remover o projeto do Codebit")}
+                  aria-label={tr("Remover o projeto {name}", { name: p.name })}
                   onClick={() => projectAction(p, "delete")}
                 >
                   <Trash2 size={13} />
@@ -949,39 +1021,43 @@ export default function App() {
                   snapshot.source.waiting ? (
                     <>
                       <LoaderCircle size={13} className="spin" />
-                      <span>Reinicia quando as tarefas terminarem</span>
+                      <span>{tr("Reinicia quando as tarefas terminarem")}</span>
                       <button
                         className="text-button"
                         onClick={() => void run(() => api("source.cancel"))}
                       >
-                        Cancelar
+                        {tr("Cancelar")}
                       </button>
                     </>
                   ) : (
                     <button
-                      title="Fecha e reabre o Codebit com o código novo, esperando as tarefas terminarem. As conversas continuam na mesma sessão dos agentes."
+                      title={tr(
+                        "Fecha e reabre o Codebit com o código novo, esperando as tarefas terminarem. As conversas continuam na mesma sessão dos agentes.",
+                      )}
                       onClick={() => void run(() => api("source.restart"))}
                     >
                       <RefreshCw size={14} />
-                      App atualizado · Reiniciar
+                      {tr("App atualizado · Reiniciar")}
                     </button>
                   )
                 ) : snapshot.source.interface ? (
                   <button
-                    title="Recarrega a janela com a interface nova; os agentes continuam rodando."
+                    title={tr(
+                      "Recarrega a janela com a interface nova; os agentes continuam rodando.",
+                    )}
                     onClick={() => void run(() => api("source.reload"))}
                   >
                     <RefreshCw size={14} />
-                    Interface atualizada · Recarregar
+                    {tr("Interface atualizada · Recarregar")}
                   </button>
                 ) : snapshot.source.building ? (
                   <>
                     <LoaderCircle size={13} className="spin" />
-                    <span>Preparando o código novo…</span>
+                    <span>{tr("Preparando o código novo…")}</span>
                   </>
                 ) : (
                   <span title={snapshot.source.error}>
-                    Código com erro · a versão atual continua
+                    {tr("Código com erro · a versão atual continua")}
                   </span>
                 )}
               </div>
@@ -990,26 +1066,35 @@ export default function App() {
             <div className="update-pill" role="status">
               {snapshot.update.status === "idle" ? (
                 <button
-                  title="Espera as tarefas terminarem, abre a versão nova e fecha esta. As conversas continuam na mesma sessão dos agentes."
+                  title={tr(
+                    "Espera as tarefas terminarem, abre a versão nova e fecha esta. As conversas continuam na mesma sessão dos agentes.",
+                  )}
                   onClick={() => void run(() => api("update.apply"))}
                 >
-                  <Download size={14} />v{snapshot.update.available.version}{" "}
-                  disponível · Atualizar
+                  <Download size={14} />
+                  {tr("v{version} disponível · Atualizar", {
+                    version: snapshot.update.available.version,
+                  })}
                 </button>
               ) : (
                 <>
                   <LoaderCircle size={13} className="spin" />
                   <span>
                     {snapshot.update.status === "waiting"
-                      ? `Atualiza para v${snapshot.update.available.version} quando as tarefas terminarem`
-                      : `Abrindo a v${snapshot.update.available.version}…`}
+                      ? tr(
+                          "Atualiza para v{version} quando as tarefas terminarem",
+                          { version: snapshot.update.available.version },
+                        )
+                      : tr("Abrindo a v{version}…", {
+                          version: snapshot.update.available.version,
+                        })}
                   </span>
                   {snapshot.update.status === "waiting" && (
                     <button
                       className="text-button"
                       onClick={() => void run(() => api("update.cancel"))}
                     >
-                      Cancelar
+                      {tr("Cancelar")}
                     </button>
                   )}
                 </>
@@ -1019,13 +1104,15 @@ export default function App() {
           <div className="sidebar-footer">
             <span className="local-label" title={`Codebit v${appVersion}`}>
               <span className="status-dot" />
-              Seu workspace local
+              {tr("Seu workspace local")}
             </span>
             <button
               className={`icon ${showArchived ? "active-link" : ""}`}
-              title={showArchived ? "Mostrar tarefas ativas" : "Arquivadas"}
+              title={
+                showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
+              }
               aria-label={
-                showArchived ? "Mostrar tarefas ativas" : "Arquivadas"
+                showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
               }
               aria-pressed={showArchived}
               onClick={() => setShowArchived(!showArchived)}
@@ -1034,16 +1121,16 @@ export default function App() {
             </button>
             <button
               className={`icon ${view === "extensions" ? "active-link" : ""}`}
-              title="Skills e MCP"
-              aria-label="Skills e MCP"
+              title={tr("Skills e MCP")}
+              aria-label={tr("Skills e MCP")}
               onClick={() => setView("extensions")}
             >
               <Layers size={16} />
             </button>
             <button
               className={`icon ${view === "settings" ? "active-link" : ""}`}
-              title="Configurações"
-              aria-label="Configurações"
+              title={tr("Configurações")}
+              aria-label={tr("Configurações")}
               onClick={() => setView("settings")}
             >
               <SettingsIcon size={16} />
@@ -1057,7 +1144,7 @@ export default function App() {
             {view === "workspace" && task ? (
               <>
                 <h1
-                  title="Clique duas vezes para renomear"
+                  title={tr("Clique duas vezes para renomear")}
                   onDoubleClick={() => startRename(task)}
                 >
                   {task.title}
@@ -1069,23 +1156,23 @@ export default function App() {
                       {project.name}
                     </>
                   ) : (
-                    "Conversa sem projeto"
+                    tr("Conversa sem projeto")
                   )}
                   {task.worktree && <span className="badge">worktree</span>}
                   {task.parentId && (
-                    <span className="badge">tarefa vinculada</span>
+                    <span className="badge">{tr("tarefa vinculada")}</span>
                   )}
                 </span>
               </>
             ) : (
               <span className="title-subtle">
                 {view === "board"
-                  ? "Modo Multitarefa"
+                  ? tr("Modo Multitarefa")
                   : view === "gaming"
                     ? "Gaming Bench"
-                  : view === "workspace"
-                    ? "Seu próximo projeto começa aqui"
-                    : "Configurações"}
+                    : view === "workspace"
+                      ? tr("Seu próximo projeto começa aqui")
+                      : tr("Configurações")}
               </span>
             )}
           </div>
@@ -1095,7 +1182,9 @@ export default function App() {
                 <button
                   className={`quiet compact ${hideContext ? "toggled" : ""}`}
                   aria-pressed={hideContext}
-                  title="Mostra só a conversa, sem as execuções de ferramentas e aprovações respondidas"
+                  title={tr(
+                    "Mostra só a conversa, sem as execuções de ferramentas e aprovações respondidas",
+                  )}
                   onClick={() => {
                     localStorage.setItem(
                       "codebit.hideContext",
@@ -1106,13 +1195,17 @@ export default function App() {
                 >
                   {hideContext ? <Eye size={15} /> : <EyeOff size={15} />}
                   <span>
-                    {hideContext ? "Mostrar contexto" : "Ocultar contexto"}
+                    {hideContext
+                      ? tr("Mostrar contexto")
+                      : tr("Ocultar contexto")}
                   </span>
                 </button>
                 <button
                   className={`quiet compact ${hideThoughts ? "toggled" : ""}`}
                   aria-pressed={hideThoughts}
-                  title="Mostra ou esconde o que o agente pensa entre as ações"
+                  title={tr(
+                    "Mostra ou esconde o que o agente pensa entre as ações",
+                  )}
                   onClick={() => {
                     localStorage.setItem(
                       "codebit.hideThoughts",
@@ -1124,32 +1217,23 @@ export default function App() {
                   <Brain size={15} />
                   <span>
                     {hideThoughts
-                      ? "Mostrar pensamentos"
-                      : "Ocultar pensamentos"}
+                      ? tr("Mostrar pensamentos")
+                      : tr("Ocultar pensamentos")}
                   </span>
                 </button>
                 <button
                   className="quiet compact"
                   disabled={locked}
-                  title="Continuar com outro agente"
-                  onClick={() =>
-                    void run(async () => {
-                      setSummary(
-                        await api("task.handoffSummary", { id: task.id }),
-                      );
-                      setNewAgent(
-                        agentIds.find((a) => a !== task.agent) ?? "codex",
-                      );
-                      setModal("handoff");
-                    })
-                  }
+                  title={tr("Continuar com outro agente")}
+                  onClick={() => void prepareHandoff(task)}
                 >
                   <ArrowRightLeft size={15} />
-                  <span>Continuar com outro agente</span>
+                  <span>{tr("Continuar com outro agente")}</span>
                 </button>
+
                 <button
                   className="icon"
-                  title="Renomear tarefa"
+                  title={tr("Renomear tarefa")}
                   onClick={() => startRename(task)}
                   disabled={locked}
                 >
@@ -1157,9 +1241,15 @@ export default function App() {
                 </button>
                 <button
                   className="icon"
-                  title={task.archived ? "Restaurar tarefa" : "Arquivar tarefa"}
+                  title={
+                    task.archived
+                      ? tr("Restaurar tarefa")
+                      : tr("Arquivar tarefa")
+                  }
                   aria-label={
-                    task.archived ? "Restaurar tarefa" : "Arquivar tarefa"
+                    task.archived
+                      ? tr("Restaurar tarefa")
+                      : tr("Arquivar tarefa")
                   }
                   onClick={() =>
                     void run(() => patch({ archived: !task.archived }))
@@ -1176,10 +1266,10 @@ export default function App() {
                   className="icon danger-icon"
                   title={
                     locked
-                      ? "Interrompa a tarefa antes de excluí-la"
-                      : "Excluir tarefa"
+                      ? tr("Interrompa a tarefa antes de excluí-la")
+                      : tr("Excluir tarefa")
                   }
-                  aria-label="Excluir tarefa"
+                  aria-label={tr("Excluir tarefa")}
                   onClick={() => startDelete(task)}
                   disabled={locked}
                 >
@@ -1187,7 +1277,7 @@ export default function App() {
                 </button>
                 <button
                   className="icon"
-                  title="Alternar painel"
+                  title={tr("Alternar painel")}
                   onClick={() => setPanel(!panel)}
                 >
                   {panel ? (
@@ -1200,19 +1290,19 @@ export default function App() {
             )}
             <div className="window-actions">
               <button
-                aria-label="Minimizar"
+                aria-label={tr("Minimizar")}
                 onClick={() => void api("window.minimize")}
               >
                 <Minus size={15} />
               </button>
               <button
-                aria-label="Maximizar"
+                aria-label={tr("Maximizar")}
                 onClick={() => void api("window.maximize")}
               >
                 <Maximize2 size={13} />
               </button>
               <button
-                aria-label="Fechar"
+                aria-label={tr("Fechar")}
                 onClick={() => void api("window.close")}
               >
                 <X size={18} />
@@ -1240,7 +1330,7 @@ export default function App() {
             invokeSkill={(name) => {
               // Same syntax the "/" palette inserts for each agent.
               setDraft(
-                `${task?.agent === "codex" ? "$" : "/"}${name} ${draft}`,
+                `${task && codexCli(task.agent) ? "$" : "/"}${name} ${draft}`,
               );
               setView("workspace");
             }}
@@ -1248,23 +1338,25 @@ export default function App() {
         ) : !task ? (
           <div className="welcome">
             <div className="welcome-mark">
-              <Code2 size={42} />
+              <CodebitMark size={42} />
             </div>
-            <span className="eyebrow">UM WORKSPACE. SEUS AGENTES.</span>
-            <h2>O que vamos construir?</h2>
+            <span className="eyebrow">
+              {tr("UM WORKSPACE. SEUS AGENTES.")}
+            </span>
+            <h2>{tr("O que vamos construir?")}</h2>
             <p>
-              Codex, Claude, Devin e Antigravity, no mesmo lugar.
+              {tr("Codex, Claude, Devin e Antigravity, no mesmo lugar.")}
               <br />
-              Seu código, suas ferramentas e seus modelos de imagem.
+              {tr("Seu código, suas ferramentas e seus modelos de imagem.")}
             </p>
             <div className="button-row">
               <button className="primary" onClick={() => void run(addProject)}>
                 <FolderOpen size={18} />
-                Abrir um projeto
+                {tr("Abrir um projeto")}
               </button>
               <button className="quiet" onClick={() => newTask("")}>
                 <MessageSquare size={17} />
-                Conversa sem projeto
+                {tr("Conversa sem projeto")}
               </button>
             </div>
             <div className="welcome-providers">
@@ -1274,12 +1366,14 @@ export default function App() {
                     className={`status-dot ${a.selected ? "" : "muted-dot"}`}
                   />
                   {a.name}
-                  <small>{a.selected ? "Detectado" : "Não encontrado"}</small>
+                  <small>
+                    {a.selected ? tr("Detectado") : tr("Não encontrado")}
+                  </small>
                 </span>
               ))}
             </div>
             <button className="text-button" onClick={() => setView("settings")}>
-              Configurar agentes e imagens <ChevronRight size={14} />
+              {tr("Configurar agentes e imagens")} <ChevronRight size={14} />
             </button>
           </div>
         ) : (
@@ -1289,10 +1383,11 @@ export default function App() {
                 <div className="trust-banner">
                   <ShieldCheck size={19} />
                   <div>
-                    <strong>Confie nesta pasta para começar</strong>
+                    <strong>{tr("Confie nesta pasta para começar")}</strong>
                     <p>
-                      Os CLIs poderão carregar instruções, hooks e servidores
-                      MCP deste projeto.
+                      {tr(
+                        "Os CLIs poderão carregar instruções, hooks e servidores MCP deste projeto.",
+                      )}
                     </p>
                   </div>
                   <button
@@ -1306,7 +1401,7 @@ export default function App() {
                       )
                     }
                   >
-                    Confiar no projeto
+                    {tr("Confiar no projeto")}
                   </button>
                 </div>
               )}
@@ -1321,28 +1416,36 @@ export default function App() {
               >
                 {!entries.length && (
                   <div className="conversation-empty">
-                    <Code2 size={31} />
+                    <CodebitMark size={31} />
                     <h2>
                       {project
-                        ? `Vamos trabalhar em ${project.name}.`
-                        : "Uma conversa livre."}
+                        ? tr("Vamos trabalhar em {name}.", {
+                            name: project.name,
+                          })
+                        : tr("Uma conversa livre.")}
                     </h2>
                     <p>
-                      Descreva uma mudança, peça uma revisão ou crie uma imagem.
+                      {tr(
+                        "Descreva uma mudança, peça uma revisão ou crie uma imagem.",
+                      )}
                       <br />
                       {project
-                        ? "O agente usará a pasta deste projeto."
-                        : "Sem projeto, o agente usa uma pasta própria do Codebit."}
+                        ? tr("O agente usará a pasta deste projeto.")
+                        : tr(
+                            "Sem projeto, o agente usa uma pasta própria do Codebit.",
+                          )}
                     </p>
                     <div className="suggestions">
                       {(project
                         ? [
-                            "Explore o projeto e explique sua estrutura.",
-                            "Revise o código e identifique melhorias.",
+                            tr("Explore o projeto e explique sua estrutura."),
+                            tr("Revise o código e identifique melhorias."),
                           ]
                         : [
-                            "Me ajude a planejar uma nova ideia.",
-                            "Crie um script pequeno para automatizar uma tarefa.",
+                            tr("Me ajude a planejar uma nova ideia."),
+                            tr(
+                              "Crie um script pequeno para automatizar uma tarefa.",
+                            ),
                           ]
                       ).map((s) => (
                         <button key={s} onClick={() => setDraft(s)}>
@@ -1370,24 +1473,28 @@ export default function App() {
                 />
                 {task.status === "running" && (
                   <div className="working">
-                    <LoaderCircle size={15} className="spin" />O agente está
-                    trabalhando…
+                    <LoaderCircle size={15} className="spin" />
+                    {tr("O agente está trabalhando…")}
                   </div>
                 )}
                 {task.status === "idle" && !!task.background && (
                   <div className="working">
                     <LoaderCircle size={15} className="spin" />
                     {task.background === 1
-                      ? "1 comando ou sub-agente segue"
-                      : `${task.background} comandos ou sub-agentes seguem`}{" "}
-                    em segundo plano. A sessão fica aberta até terminarem.
+                      ? tr(
+                          "1 comando segue em segundo plano. A sessão fica aberta até terminar.",
+                        )
+                      : tr(
+                          "{count} comandos seguem em segundo plano. A sessão fica aberta até terminarem.",
+                          { count: task.background },
+                        )}
                     <button
                       className="text-button"
                       onClick={() =>
                         void run(() => api("task.interrupt", { id: task.id }))
                       }
                     >
-                      Interromper
+                      {tr("Interromper")}
                     </button>
                   </div>
                 )}
@@ -1401,7 +1508,7 @@ export default function App() {
                         void run(() => api("images.cancel", { id: task.id }))
                       }
                     >
-                      Cancelar
+                      {tr("Cancelar")}
                     </button>
                   </div>
                 )}
@@ -1419,20 +1526,20 @@ export default function App() {
                   >
                     <TriangleAlert size={14} />
                     <span className="truncate">
-                      O agente espera sua decisão:{" "}
+                      {tr("O agente espera sua decisão:")}{" "}
                       <strong>{pendingRequest.request?.title}</strong>
                     </span>
-                    <span className="pending-go">Ver</span>
+                    <span className="pending-go">{tr("Ver")}</span>
                   </button>
                 )}
                 <QueuePanel task={task} run={run} notify={setError} />
                 {task.images.inputImage && (
                   <div className="input-image-tag">
                     <ImageIcon size={13} />
-                    Imagem de referência selecionada
+                    {tr("Imagem de referência selecionada")}
                     <button
                       className="icon"
-                      title="Remover imagem de referência"
+                      title={tr("Remover imagem de referência")}
                       onClick={() => void run(() => selectInputImage())}
                     >
                       <X size={13} />
@@ -1456,7 +1563,7 @@ export default function App() {
                         {/\.(png|jpe?g|webp)$/i.test(a) && (
                           <button
                             className="icon"
-                            title="Usar imagem para edição"
+                            title={tr("Usar imagem para edição")}
                             onClick={() => void run(() => selectInputImage(a))}
                           >
                             <Pencil size={12} />
@@ -1464,7 +1571,7 @@ export default function App() {
                         )}
                         <button
                           className="icon"
-                          title="Remover anexo"
+                          title={tr("Remover anexo")}
                           onClick={() =>
                             setAttachments(attachments.filter((x) => x !== a))
                           }
@@ -1496,13 +1603,15 @@ export default function App() {
                     key={selected}
                     {...editorDraft.input}
                     onEdit={(text) => saveDraft(selected, text, attachments)}
-                    aria-label="Mensagem"
+                    aria-label={tr("Mensagem")}
                     placeholder={
                       active
-                        ? "Escreva a próxima mensagem; ela entra na fila…"
+                        ? tr("Escreva a próxima mensagem; ela entra na fila…")
                         : task.mode === "plan"
-                          ? "O que você quer planejar?"
-                          : "Peça uma alteração ou digite / para skills e comandos…"
+                          ? tr("O que você quer planejar?")
+                          : tr(
+                              "Peça uma alteração, / para skills e comandos…",
+                            )
                     }
                     onPaste={(e) => {
                       const images = [...e.clipboardData.files].filter((f) =>
@@ -1548,8 +1657,8 @@ export default function App() {
                   <div className="composer-bar">
                     <button
                       className="icon"
-                      title="Anexar arquivos"
-                      aria-label="Anexar arquivos"
+                      title={tr("Anexar arquivos")}
+                      aria-label={tr("Anexar arquivos")}
                       onClick={() =>
                         void run(async () => {
                           const a = await api<string[]>("attachments.add", {
@@ -1564,9 +1673,9 @@ export default function App() {
                     <div className="chip-wrap">
                       <button
                         className={`chip ${pop === "agent" ? "open" : ""}`}
-                        aria-label="Agente e modelo"
+                        aria-label={tr("Agente e modelo")}
                         aria-expanded={pop === "agent"}
-                        title={`${agentSummary}${task.model ? "" : " · modelo padrão do CLI"}`}
+                        title={`${agentSummary}${task.model ? "" : ` · ${tr("modelo padrão do CLI")}`}`}
                         onClick={() => setPop(pop === "agent" ? null : "agent")}
                       >
                         <AgentMark agent={task.agent} />
@@ -1581,15 +1690,15 @@ export default function App() {
                         <div
                           className="popover"
                           role="dialog"
-                          aria-label="Agente e modelo"
+                          aria-label={tr("Agente e modelo")}
                         >
                           <strong className="popover-title">
-                            Agente e modelo
+                            {tr("Agente e modelo")}
                           </strong>
                           <label>
-                            Agente
+                            {tr("Agente")}
                             <select
-                              aria-label="Agente"
+                              aria-label={tr("Agente")}
                               className="agent-select"
                               disabled={locked}
                               value={task.agent}
@@ -1613,14 +1722,37 @@ export default function App() {
                               ))}
                             </select>
                           </label>
+                          {(task.agent === "codex" || task.agent === "claude") && (
+                            <div>
+                              <label className="checkbox">
+                                <input
+                                  type="checkbox"
+                                  aria-label={tr("Priorizar API")}
+                                  checked={!!task.apiPriority?.[task.agent]}
+                                  disabled={locked}
+                                  onChange={(e) => void run(() => patch({
+                                    apiPriority: { ...task.apiPriority, [task.agent]: e.target.checked },
+                                  }))}
+                                />
+                                {tr("Priorizar API")}
+                              </label>
+                              <p className="help">{tr("Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.")}</p>
+                              {!snapshot?.secrets.some((s) => s.name === (task.agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY")) && (
+                                <p className="help">{tr("Cadastre a chave deste agente em Configurações → Agentes para usar a API.")}</p>
+                              )}
+                              {task.agentAccess?.agent === task.agent && <p className="help">
+                                {tr("Último acesso:")} {task.agentAccess.mode === "api" ? tr("API · cobrança por consumo") : tr("Assinatura")}
+                              </p>}
+                            </div>
+                          )}
                           <label>
-                            Modelo
+                            {tr("Modelo")}
                             <span className="field-row">
                               <select
-                                aria-label="Modelo do agente"
+                                aria-label={tr("Modelo do agente")}
                                 title={
                                   selectedModel?.description ||
-                                  "Selecione um modelo disponível no CLI"
+                                  tr("Selecione um modelo disponível no CLI")
                                 }
                                 disabled={locked}
                                 value={task.model}
@@ -1635,13 +1767,15 @@ export default function App() {
                                     );
                                 }}
                               >
-                                <option value="">Padrão do CLI</option>
+                                <option value="">{tr("Padrão do CLI")}</option>
                                 {selectedInfo?.catalogStatus === "loading" && (
-                                  <option disabled>Carregando modelos…</option>
+                                  <option disabled>
+                                    {tr("Carregando modelos…")}
+                                  </option>
                                 )}
                                 {selectedInfo?.catalogStatus === "error" && (
                                   <option disabled>
-                                    Catálogo indisponível · atualize ↻
+                                    {tr("Catálogo indisponível · atualize ↻")}
                                   </option>
                                 )}
                                 {selectedInfo?.models.map((m) => (
@@ -1661,19 +1795,19 @@ export default function App() {
                                     (m) => m.id === task.model,
                                   ) && (
                                     <option value={task.model}>
-                                      {task.model} · manual
+                                      {task.model} · {tr("manual")}
                                     </option>
                                   )}
                                 <option value="__manual">
-                                  Informar modelo…
+                                  {tr("Informar modelo…")}
                                 </option>
                               </select>
                               <button
                                 className="icon"
-                                aria-label="Atualizar modelos do agente"
+                                aria-label={tr("Atualizar modelos do agente")}
                                 title={
                                   selectedInfo?.catalogError ||
-                                  "Atualizar modelos disponíveis"
+                                  tr("Atualizar modelos disponíveis")
                                 }
                                 disabled={
                                   locked ||
@@ -1698,15 +1832,19 @@ export default function App() {
                             </span>
                           </label>
                           <label>
-                            Esforço
+                            {tr("Esforço")}
                             <select
-                              aria-label="Esforço do agente"
+                              aria-label={tr("Esforço do agente")}
                               title={
                                 !task.model
-                                  ? "Selecione um modelo para escolher o esforço"
+                                  ? tr("Selecione um modelo para escolher o esforço")
                                   : !efforts.length
-                                    ? "O CLI não informou níveis de esforço para este modelo"
-                                    : "Nível de raciocínio usado nas próximas mensagens"
+                                    ? tr(
+                                        "O CLI não informou níveis de esforço para este modelo",
+                                      )
+                                    : tr(
+                                        "Nível de raciocínio usado nas próximas mensagens",
+                                      )
                               }
                               disabled={
                                 locked ||
@@ -1722,43 +1860,62 @@ export default function App() {
                             >
                               <option value="">
                                 {!task.model
-                                  ? "Escolha um modelo"
+                                  ? tr("Escolha um modelo")
                                   : !efforts.length
-                                    ? "Padrão do CLI"
+                                    ? tr("Padrão do CLI")
                                     : selectedModel?.defaultEffort
-                                      ? `Padrão · ${effortLabel(selectedModel.defaultEffort)}`
-                                      : "Padrão do CLI"}
+                                      ? tr("Padrão · {effort}", {
+                                          effort: effortName(
+                                            selectedModel.defaultEffort,
+                                          ),
+                                        })
+                                      : tr("Padrão do CLI")}
                               </option>
                               {efforts.map((effort) => (
                                 <option key={effort} value={effort}>
-                                  {effortLabel(effort)} · {effort}
+                                  {effortName(effort)} · {effort}
                                 </option>
                               ))}
                               {task.effort &&
                                 !efforts.includes(task.effort) && (
                                   <option value={task.effort}>
-                                    {effortLabel(task.effort)} · indisponível
+                                    {effortName(task.effort)} ·{" "}
+                                    {tr("indisponível")}
                                   </option>
                                 )}
                             </select>
                           </label>
                           <p className="help">
                             {locked
-                              ? "Bloqueado enquanto o agente trabalha."
-                              : "Trocar de agente mantém esta conversa; o novo agente recebe o que perdeu."}
+                              ? tr("Bloqueado enquanto o agente trabalha.")
+                              : tr(
+                                  "Trocar de agente mantém esta conversa; o novo agente recebe o que perdeu.",
+                                )}
                           </p>
                         </div>
                       )}
                     </div>
+
                     <div className="chip-wrap">
                       <button
                         className={`chip compactable ${pop === "images" ? "open" : ""}`}
-                        aria-label="Configurar imagens"
+                        aria-label={tr("Configurar imagens")}
                         aria-expanded={pop === "images"}
-                        title={`Imagens: ${imageProviderNames[task.images.provider]} · ${imageSummary}`}
-                        onClick={() =>
-                          setPop(pop === "images" ? null : "images")
-                        }
+                        title={tr("Imagens: {provider} · {model}", {
+                          provider: imageProviderNames[task.images.provider],
+                          model: imageSummary,
+                        })}
+                        onClick={() => {
+                          // A list that failed or came empty is asked for
+                          // again whenever the popover opens.
+                          if (
+                            pop !== "images" &&
+                            !imageModelsLoad.loading &&
+                            (imageModelsLoad.error || !imageModels.length)
+                          )
+                            retryImageModels();
+                          setPop(pop === "images" ? null : "images");
+                        }}
                       >
                         {imageProgress ? (
                           <LoaderCircle size={13} className="spin" />
@@ -1772,13 +1929,15 @@ export default function App() {
                         <div
                           className="popover"
                           role="dialog"
-                          aria-label="Imagens"
+                          aria-label={tr("Imagens")}
                         >
-                          <strong className="popover-title">Imagens</strong>
+                          <strong className="popover-title">
+                            {tr("Imagens")}
+                          </strong>
                           <label>
-                            Provedor
+                            {tr("Provedor")}
                             <select
-                              aria-label="Provedor de imagem"
+                              aria-label={tr("Provedor de imagem")}
                               disabled={locked || !!imageProgress}
                               value={task.images.provider}
                               onChange={(e) =>
@@ -1787,11 +1946,14 @@ export default function App() {
                                     images: {
                                       ...task.images,
                                       provider: e.target.value as any,
+                                      outputFormat: "png",
+                                      frameCount: undefined,
+                                      frameDurationMs: undefined,
                                       model:
                                         e.target.value === "codex"
                                           ? "gpt-image"
                                           : e.target.value === "openai"
-                                            ? "gpt-image-2.5-flare"
+                                            ? "gpt-image-2.6-flare"
                                             : "",
                                       inputImage: undefined,
                                       workflow: "sdxl-text",
@@ -1800,17 +1962,24 @@ export default function App() {
                                 )
                               }
                             >
-                              <option value="codex">Codex · Login local</option>
-                              <option value="openai">
-                                OpenAI · Chave da API
+                              <option value="codex">
+                                Codex · {tr("Login local")}
                               </option>
-                              <option value="comfyui">ComfyUI · Local</option>
+                              <option value="openai">
+                                OpenAI · {tr("Chave da API")}
+                              </option>
+                              <option value="comfyui">
+                                ComfyUI · {tr("Local")}
+                              </option>
+                              <option value="venice">
+                                Venice · {tr("Chave da API")}
+                              </option>
                             </select>
                           </label>
                           <label>
-                            Modelo
+                            {tr("Modelo")}
                             <select
-                              aria-label="Modelo de imagem"
+                              aria-label={tr("Modelo de imagem")}
                               value={
                                 task.images.model + "|" + task.images.workflow
                               }
@@ -1823,6 +1992,7 @@ export default function App() {
                                     images: {
                                       ...task.images,
                                       model,
+                                      ...(task.images.provider === "openai" && !/^gpt-image-2\.6-(flare|sunburst)$/.test(model) ? { outputFormat: "png" as const, frameCount: undefined, frameDurationMs: undefined } : {}),
                                       workflow: workflow || "sdxl-text",
                                     },
                                   }),
@@ -1834,7 +2004,10 @@ export default function App() {
                                   task.images.model + "|" + task.images.workflow
                                 }
                               >
-                                {imageModelName || "Selecionar modelo"}
+                                {imageModelName ||
+                                  (imageModelsLoad.loading
+                                    ? tr("Carregando modelos…")
+                                    : tr("Selecionar modelo"))}
                               </option>
                               {imageModels.map((m) => (
                                 <option
@@ -1845,123 +2018,98 @@ export default function App() {
                                   disabled={!m.available}
                                 >
                                   {m.name}
-                                  {!m.available ? " · configurar" : ""}
+                                  {!m.available ? ` · ${tr("configurar")}` : ""}
                                 </option>
                               ))}
                             </select>
                           </label>
+                          {imageModelsLoad.loading &&
+                            task.images.provider === "comfyui" && (
+                              <p className="help">
+                                {tr(
+                                  "Consultando o ComfyUI; se ele estiver desligado, iniciá-lo pode levar alguns minutos.",
+                                )}
+                              </p>
+                            )}
+                          {imageModelsLoad.error && (
+                            <p className="help amber-text" role="alert">
+                              {tr("Não foi possível listar os modelos:")}{" "}
+                              {imageModelsLoad.error}{" "}
+                              <button
+                                className="text-button"
+                                onClick={retryImageModels}
+                              >
+                                {tr("Tentar de novo")}
+                              </button>
+                            </p>
+                          )}
                           <button
                             className="primary compact"
                             disabled={!draft.trim() || !!imageProgress}
-                            title="Gerar imagem diretamente com o modelo selecionado"
+                            title={tr(
+                              "Gerar imagem diretamente com o modelo selecionado",
+                            )}
                             onClick={() => {
                               setPop(null);
                               void run(generateImage);
                             }}
                           >
                             <ImageIcon size={14} />
-                            Gerar imagem
+                            {tr("Gerar imagem")}
                           </button>
                           <p className="help">
                             {draft.trim()
-                              ? "Usa o texto da mensagem como descrição da imagem."
-                              : "Escreva a descrição da imagem na mensagem para gerar."}{" "}
-                            Dimensões e qualidade ficam na aba Imagens do
-                            painel.
+                              ? tr(
+                                  "Usa o texto da mensagem como descrição da imagem.",
+                                )
+                              : tr(
+                                  "Escreva a descrição da imagem na mensagem para gerar.",
+                                )}{" "}
+                            {tr(
+                              "Dimensões e qualidade ficam na aba Imagens do painel.",
+                            )}
                           </p>
                         </div>
                       )}
                     </div>
-                    <div className="chip-wrap">
-                      <button
-                        className={`chip compactable ${subagents.enabled ? "on" : ""} ${pop === "subagents" ? "open" : ""}`}
-                        aria-label="Configurar sub-agentes"
-                        aria-expanded={pop === "subagents"}
-                        title="Sub-agentes"
-                        onClick={() =>
-                          setPop(pop === "subagents" ? null : "subagents")
-                        }
-                      >
-                        <Users size={13} />
-                        <span className="truncate">
-                          {subagents.enabled
-                            ? `${agentNames[subagents.agent]} · ${subagents.max}`
-                            : "Desligados"}
-                        </span>
-                        <ChevronDown size={12} />
-                      </button>
-                      {pop === "subagents" && (
-                        <div
-                          className="popover subagents-popover"
-                          role="dialog"
-                          aria-label="Sub-agentes"
-                        >
-                          <strong className="popover-title">Sub-agentes</strong>
-                          {synced && (
-                            <p className="help subagents-synced">
-                              Esta conversa segue os sub-agentes padrão,
-                              aplicados a todas as conversas. Mude em
-                              Configurações → Comportamento → Sub-agentes
-                              padrão.
-                            </p>
-                          )}
-                          <SubagentOptionsForm
-                            value={subagents}
-                            disabled={synced || locked}
-                            agents={snapshot?.agents ?? []}
-                            defaultModels={snapshot?.settings.defaultModels}
-                            onChange={(value) =>
-                              void run(() => patchSubagents(value))
-                            }
-                          />
-                          <p className="help">
-                            {locked
-                              ? "Bloqueado enquanto o agente trabalha."
-                              : task.agent === "devin"
-                                ? "O Devin CLI ainda não usa ferramentas MCP do Codebit como agente principal. Escolha Codex, Claude ou Antigravity para delegar; o Devin funciona como sub-agente."
-                                : "O agente principal recebe a ferramenta run_subagents. Os sub-agentes trabalham na mesma pasta e seguem o modo da tarefa."}
-                          </p>
-                          {task.subagents && !synced && !locked && (
-                            <button
-                              className="text-button"
-                              title="Esta conversa passa a seguir os sub-agentes padrão das Configurações."
-                              onClick={() =>
-                                void run(() => patch({ subagents: null }))
-                              }
-                            >
-                              Voltar ao padrão
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    <ReviewerControl task={task} agents={snapshot?.agents ?? []} settings={snapshot?.settings} disabled={locked} onChange={reviewer => void run(() => patch({ reviewer }))} onShow={() => { setPanel(true); setTab("Revisor"); }} />
                     <span className="composer-spacer" />
-                    <div className="mode-toggle" role="group" aria-label="Modo">
+                    <div
+                      className="mode-toggle"
+                      role="group"
+                      aria-label={tr("Modo")}
+                    >
                       <button
                         className={task.mode === "plan" ? "selected" : ""}
                         aria-pressed={task.mode === "plan"}
                         disabled={locked}
-                        title="O agente só lê e propõe um plano para você aprovar."
+                        title={tr(
+                          "O agente só lê e propõe um plano para você aprovar.",
+                        )}
                         onClick={() => void run(() => patch({ mode: "plan" }))}
                       >
-                        Planejar
+                        {tr("Planejar")}
                       </button>
                       <button
                         className={task.mode === "execute" ? "selected" : ""}
                         aria-pressed={task.mode === "execute"}
                         disabled={locked}
-                        title="O agente pede permissão antes de comandos e alterações sensíveis."
+                        title={tr(
+                          "O agente pede permissão antes de comandos e alterações sensíveis.",
+                        )}
                         onClick={() =>
                           void run(() => patch({ mode: "execute" }))
                         }
                       >
-                        Executar
+                        {tr("Executar")}
                       </button>
                       <button
                         className={`bypass ${task.mode === "bypass" ? "selected" : ""}`}
                         aria-pressed={task.mode === "bypass"}
                         disabled={locked}
-                        title="Executa comandos e altera arquivos sem pedir permissão. Use apenas em projetos em que você confia."
+                        title={tr(
+                          "Executa comandos e altera arquivos sem pedir permissão. Use apenas em projetos em que você confia.",
+                        )}
                         onClick={() =>
                           void run(() => patch({ mode: "bypass" }))
                         }
@@ -1972,8 +2120,8 @@ export default function App() {
                     {active && (
                       <button
                         className="send queue"
-                        title="Adicionar à fila (Enter)"
-                        aria-label="Adicionar à fila"
+                        title={tr("Adicionar à fila (Enter)")}
+                        aria-label={tr("Adicionar à fila")}
                         disabled={
                           submitting || (!draft.trim() && !attachments.length)
                         }
@@ -1985,8 +2133,8 @@ export default function App() {
                     {active ? (
                       <button
                         className="send stop"
-                        title="Interromper (Ctrl+.)"
-                        aria-label="Interromper"
+                        title={tr("Interromper (Ctrl+.)")}
+                        aria-label={tr("Interromper")}
                         onClick={() =>
                           void run(() => api("task.interrupt", { id: task.id }))
                         }
@@ -1996,8 +2144,8 @@ export default function App() {
                     ) : (
                       <button
                         className="send"
-                        title="Enviar (Enter) · Shift+Enter para nova linha"
-                        aria-label="Enviar mensagem"
+                        title={tr("Enviar (Enter) · Shift+Enter para nova linha")}
+                        aria-label={tr("Enviar mensagem")}
                         disabled={
                           submitting ||
                           (!draft.trim() && !attachments.length) ||
@@ -2038,7 +2186,7 @@ export default function App() {
             <span
               className={`status-dot ${task?.status === "waiting" ? "amber" : task?.status === "failed" ? "red" : ""}`}
             />
-            {view === "workspace" && task ? statusName(task) : "Pronto"}
+            {view === "workspace" && task ? statusName(task) : tr("Pronto")}
           </span>
           {task && view === "workspace" && (
             <>
@@ -2050,19 +2198,21 @@ export default function App() {
               >
                 <Folder size={13} />
                 {project
-                  ? `${project.name} / ${task.worktree ? "worktree isolada" : "pasta original"}`
-                  : "Pasta da conversa"}
+                  ? `${project.name} / ${task.worktree ? tr("worktree isolada") : tr("pasta original")}`
+                  : tr("Pasta da conversa")}
               </button>
               <span className="status-spacer" />
-              {selectedInfo && <QuotaMeter info={selectedInfo} run={run} />}
-              <span className="status-divider" />
-              <ContextMeter task={task} model={selectedModel} details />
-              <span className="status-divider" />
-              <span>{agentNames[task.agent]}</span>
+                <>
+                  {selectedInfo && <QuotaMeter info={selectedInfo} run={run} />}
+                  <span className="status-divider" />
+                  <ContextMeter task={task} model={selectedModel} details />
+                  <span className="status-divider" />
+                  <span>{agentNames[task.agent]}</span>
+                </>
               <span className="status-divider" />
               <span>
                 {imageProviderNames[task.images.provider]} ·{" "}
-                {task.images.model || "Configurar imagens"}
+                {task.images.model || tr("Configurar imagens")}
               </span>
             </>
           )}
@@ -2075,7 +2225,7 @@ export default function App() {
           <button
             className="icon"
             onClick={() => setError("")}
-            aria-label="Fechar aviso"
+            aria-label={tr("Fechar aviso")}
           >
             <X size={17} />
           </button>
@@ -2129,33 +2279,45 @@ export default function App() {
               <form
                 className="modal"
                 role="dialog"
-                aria-label="Remover projeto"
+                aria-label={tr("Remover projeto")}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void run(() => removeProject(removing));
                 }}
               >
                 <div className="modal-header">
-                  <h2>Remover “{removing.name}” do Codebit?</h2>
+                  <h2>
+                    {tr("Remover “{name}” do Codebit?", {
+                      name: removing.name,
+                    })}
+                  </h2>
                   <button
                     type="button"
                     className="icon"
-                    aria-label="Fechar"
+                    aria-label={tr("Fechar")}
                     onClick={() => setRemoving(undefined)}
                   >
                     <X size={19} />
                   </button>
                 </div>
                 <p className="help">
-                  O Codebit apaga o que guarda deste projeto:{" "}
-                  {count(chats, "conversa", "conversas")} (com imagens, anexos e
-                  planos), {count(prompts, "prompt salvo", "prompts salvos")} do
-                  projeto e as contas de redes sociais conectadas a ele. Não dá
-                  para desfazer.
+                  {tr(
+                    "O Codebit apaga o que guarda deste projeto: {chats} (com imagens, anexos e planos), {prompts} do projeto e as contas de redes sociais conectadas a ele. Não dá para desfazer.",
+                    {
+                      chats: count(chats, tr("conversa"), tr("conversas")),
+                      prompts: count(
+                        prompts,
+                        tr("prompt salvo"),
+                        tr("prompts salvos"),
+                      ),
+                    },
+                  )}
                 </p>
                 <p className="help">
-                  A pasta <code>{removing.path}</code> não é alterada: você pode
-                  abri-la de novo depois, como um projeto novo.
+                  {tr("A pasta")} <code>{removing.path}</code>{" "}
+                  {tr(
+                    "não é alterada: você pode abri-la de novo depois, como um projeto novo.",
+                  )}
                 </p>
                 {worktrees > 0 && (
                   <label className="checkbox">
@@ -2164,10 +2326,10 @@ export default function App() {
                       checked={removeWorktrees}
                       onChange={(e) => setRemoveWorktrees(e.target.checked)}
                     />
-                    Remover também as{" "}
-                    {count(worktrees, "worktree", "worktrees")} que o Codebit
-                    criou (alterações não commitadas nelas serão perdidas; os
-                    branches continuam no repositório)
+                    {tr(
+                      "Remover também as {worktrees} que o Codebit criou (alterações não commitadas nelas serão perdidas; os branches continuam no repositório)",
+                      { worktrees: count(worktrees, "worktree", "worktrees") },
+                    )}
                   </label>
                 )}
                 <div className="modal-actions">
@@ -2176,11 +2338,11 @@ export default function App() {
                     className="quiet"
                     onClick={() => setRemoving(undefined)}
                   >
-                    Cancelar
+                    {tr("Cancelar")}
                   </button>
                   <button className="primary danger-button" type="submit">
                     <Trash2 size={15} />
-                    Remover projeto
+                    {tr("Remover projeto")}
                   </button>
                 </div>
               </form>
@@ -2197,33 +2359,34 @@ export default function App() {
           <form
             className="modal"
             role="dialog"
-            aria-label="Excluir tarefa"
+            aria-label={tr("Excluir tarefa")}
             onSubmit={(e) => {
               e.preventDefault();
               void run(() => deleteTask(deleting));
             }}
           >
             <div className="modal-header">
-              <h2>Excluir “{deleting.title}”?</h2>
+              <h2>{tr("Excluir “{title}”?", { title: deleting.title })}</h2>
               <button
                 type="button"
                 className="icon"
-                aria-label="Fechar"
+                aria-label={tr("Fechar")}
                 onClick={() => setDeleting(undefined)}
               >
                 <X size={19} />
               </button>
             </div>
             <p className="help">
-              Apaga o histórico da conversa, os anexos copiados para ela, as
-              imagens geradas nela e o plano salvo. Não dá para desfazer; para
-              guardar uma imagem, exporte antes. Se só quiser tirá-la da lista,
-              use Arquivar.
+              {tr(
+                "Apaga o histórico da conversa, os anexos copiados para ela, as imagens geradas nela e o plano salvo. Não dá para desfazer; para guardar uma imagem, exporte antes. Se só quiser tirá-la da lista, use Arquivar.",
+              )}
             </p>
             <p className="help">
               {deleting.projectId
-                ? "Os arquivos do projeto não são alterados."
-                : "Conversas sem projeto trabalham numa pasta própria do Codebit."}
+                ? tr("Os arquivos do projeto não são alterados.")
+                : tr(
+                    "Conversas sem projeto trabalham numa pasta própria do Codebit.",
+                  )}
             </p>
             {deleting.worktree && (
               <label className="checkbox">
@@ -2232,8 +2395,9 @@ export default function App() {
                   checked={removeFolder}
                   onChange={(e) => setRemoveFolder(e.target.checked)}
                 />
-                Remover também a worktree da tarefa (alterações não commitadas
-                nela serão perdidas; o branch continua no repositório)
+                {tr(
+                  "Remover também a worktree da tarefa (alterações não commitadas nela serão perdidas; o branch continua no repositório)",
+                )}
               </label>
             )}
             {!deleting.projectId && (
@@ -2243,7 +2407,9 @@ export default function App() {
                   checked={removeFolder}
                   onChange={(e) => setRemoveFolder(e.target.checked)}
                 />
-                Apagar também a pasta da conversa, com os arquivos criados nela
+                {tr(
+                  "Apagar também a pasta da conversa, com os arquivos criados nela",
+                )}
               </label>
             )}
             <div className="modal-actions">
@@ -2252,11 +2418,11 @@ export default function App() {
                 className="quiet"
                 onClick={() => setDeleting(undefined)}
               >
-                Cancelar
+                {tr("Cancelar")}
               </button>
               <button className="primary danger-button" type="submit" autoFocus>
                 <Trash2 size={15} />
-                Excluir
+                {tr("Excluir")}
               </button>
             </div>
           </form>
@@ -2266,7 +2432,7 @@ export default function App() {
         <div
           className="modal-backdrop"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setModal(null);
+            if (e.target === e.currentTarget) closeModal();
           }}
         >
           <form
@@ -2279,17 +2445,17 @@ export default function App() {
             <div className="modal-header">
               <h2>
                 {modal === "new"
-                  ? "Nova tarefa"
+                  ? tr("Nova tarefa")
                   : modal === "rename"
-                    ? "Renomear tarefa"
+                    ? tr("Renomear tarefa")
                     : modal === "model"
-                      ? "Selecionar modelo manualmente"
-                      : "Continuar com outro agente"}
+                      ? tr("Selecionar modelo manualmente")
+                      : tr("Continuar com outro agente")}
               </h2>
               <button
                 type="button"
                 className="icon"
-                onClick={() => setModal(null)}
+                onClick={closeModal}
               >
                 <X size={19} />
               </button>
@@ -2297,12 +2463,12 @@ export default function App() {
             {modal === "new" && (
               <>
                 <label>
-                  Projeto
+                  {tr("Projeto")}
                   <select
                     value={projectId}
                     onChange={(e) => setProjectId(e.target.value)}
                   >
-                    <option value="">Sem projeto · conversa</option>
+                    <option value="">{tr("Sem projeto · conversa")}</option>
                     {snapshot?.projects.map((p) => (
                       <option value={p.id} key={p.id}>
                         {p.name}
@@ -2311,16 +2477,16 @@ export default function App() {
                   </select>
                 </label>
                 <label>
-                  Título
+                  {tr("Título")}
                   <input
                     autoFocus
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="O que vamos construir?"
+                    placeholder={tr("O que vamos construir?")}
                   />
                 </label>
                 <label>
-                  Agente
+                  {tr("Agente")}
                   <AgentSelect value={newAgent} onChange={setNewAgent} />
                 </label>
                 <label className="checkbox">
@@ -2332,20 +2498,26 @@ export default function App() {
                     }
                     onChange={(e) => setWorktree(e.target.checked)}
                   />
-                  Criar worktree isolada
+                  {tr("Criar worktree isolada")}
                 </label>
                 <p className="help">
                   {!projectId
-                    ? "A conversa usará uma pasta própria do Codebit, sem vínculo com projetos."
+                    ? tr(
+                        "A conversa usará uma pasta própria do Codebit, sem vínculo com projetos.",
+                      )
                     : worktree
-                      ? "A worktree parte do commit atual. Alterações ainda não commitadas ficam na pasta original."
-                      : "A tarefa trabalhará diretamente na pasta original do projeto."}
+                      ? tr(
+                          "A worktree parte do commit atual. Alterações ainda não commitadas ficam na pasta original.",
+                        )
+                      : tr(
+                          "A tarefa trabalhará diretamente na pasta original do projeto.",
+                        )}
                 </p>
               </>
             )}
             {modal === "rename" && (
               <label>
-                Título
+                {tr("Título")}
                 <input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -2357,37 +2529,59 @@ export default function App() {
             {modal === "model" && (
               <>
                 <label>
-                  Identificador do modelo
+                  {tr("Identificador do modelo")}
                   <input
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     required
                     autoFocus
-                    placeholder="Identificador aceito pelo CLI"
+                    placeholder={tr("Identificador aceito pelo CLI")}
                   />
                 </label>
                 <p className="help">
-                  A disponibilidade será verificada pelo agente na próxima
-                  execução. Para consultar o catálogo antes de executar, use
-                  Verificar acesso em Configurações.
+                  {tr(
+                    "A disponibilidade será verificada pelo agente na próxima execução. Para consultar o catálogo antes de executar, use Verificar acesso em Configurações.",
+                  )}
                 </p>
               </>
             )}
             {modal === "handoff" && (
               <>
                 <p className="help">
-                  Uma nova tarefa receberá o contexto abaixo. A conversa
-                  original será preservada.
+                  {tr(
+                    "A IA desta sessão revisa a conversa e prepara o prompt de transferência. Você pode editá-lo antes de criar a tarefa vinculada.",
+                  )}
                 </p>
+                {handoffLoading && (
+                  <p className="help handoff-progress" role="status">
+                    <LoaderCircle size={16} className="spin" />
+                    {tr("Revisando a conversa e preparando o prompt…")}
+                  </p>
+                )}
+                {handoffError && (
+                  <div className="error-card" role="alert">
+                    <p>{handoffError}</p>
+                    <button
+                      type="button"
+                      className="quiet"
+                      onClick={() => handoffSource && void prepareHandoff(handoffSource)}
+                    >
+                      {tr("Tentar de novo")}
+                    </button>
+                  </div>
+                )}
                 <label>
-                  Novo agente
+                  {tr("Novo agente")}
                   <AgentSelect value={newAgent} onChange={setNewAgent} />
                 </label>
                 <label>
-                  Contexto transferido
+                  {tr("Prompt de transferência")}
                   <textarea
                     className="handoff-text"
                     value={summary}
+                    disabled={handoffLoading}
+                    required
+                    maxLength={30000}
                     onChange={(e) => setSummary(e.target.value)}
                   />
                 </label>
@@ -2397,16 +2591,20 @@ export default function App() {
               <button
                 type="button"
                 className="quiet"
-                onClick={() => setModal(null)}
+                onClick={closeModal}
               >
-                Cancelar
+                {tr("Cancelar")}
               </button>
-              <button className="primary" type="submit">
+              <button
+                className="primary"
+                type="submit"
+                disabled={modal === "handoff" && (handoffLoading || !summary.trim())}
+              >
                 {modal === "handoff"
-                  ? "Criar tarefa vinculada"
+                  ? tr("Criar tarefa vinculada")
                   : modal === "new"
-                    ? "Criar tarefa"
-                    : "Salvar"}
+                    ? tr("Criar tarefa")
+                    : tr("Salvar")}
               </button>
             </div>
           </form>
@@ -2436,23 +2634,23 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
       <button
         className={`quota-meter ${level}`}
         aria-expanded={open}
-        title="Uso do plano do agente"
+        title={tr("Uso do plano do agente")}
         onClick={() => setOpen(!open)}
       >
         <Gauge size={13} />
         {quota?.windows.length
-          ? `Cota: ${Math.round(top)}% usada`
+          ? tr("Cota: {percent}% usada", { percent: Math.round(top) })
           : quota
-            ? `Plano: ${quota.plan ?? "sem dados"}`
+            ? tr("Plano: {plan}", { plan: quota.plan ?? tr("sem dados") })
             : info.quotaError
-              ? "Cota indisponível"
-              : "Cota…"}
+              ? tr("Cota indisponível")
+              : tr("Cota…")}
       </button>
       {open && (
         <div
           className="quota-popover"
           role="dialog"
-          aria-label="Cota do agente"
+          aria-label={tr("Cota do agente")}
         >
           <div className="quota-head">
             <strong>
@@ -2461,8 +2659,8 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
             </strong>
             <button
               className="icon"
-              title="Atualizar"
-              aria-label="Atualizar cota"
+              title={tr("Atualizar")}
+              aria-label={tr("Atualizar cota")}
               onClick={() => void run(() => load(true))}
             >
               <RefreshCw size={13} className={loading ? "spin" : undefined} />
@@ -2484,18 +2682,22 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
                 />
               </span>
               <small>
-                {Math.round(w.usedPercent)}% usado
+                {tr("{percent}% usado", {
+                  percent: Math.round(w.usedPercent),
+                })}
                 {w.resetsAt
-                  ? ` · renova ${new Date(w.resetsAt * 1000).toLocaleString(
-                      "pt-BR",
-                      {
-                        weekday: "short",
-                        day: "2-digit",
-                        month: "short",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      },
-                    )}`
+                  ? ` · ${tr("renova {date}", {
+                      date: new Date(w.resetsAt * 1000).toLocaleString(
+                        uiLocale(),
+                        {
+                          weekday: "short",
+                          day: "2-digit",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        },
+                      ),
+                    })}`
                   : ""}
               </small>
             </div>
@@ -2504,10 +2706,11 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
           {info.quotaError && <p className="help">{info.quotaError}</p>}
           {quota && (
             <small>
-              Consultado às{" "}
-              {new Date(quota.checkedAt).toLocaleTimeString("pt-BR", {
-                hour: "2-digit",
-                minute: "2-digit",
+              {tr("Consultado às {time}", {
+                time: new Date(quota.checkedAt).toLocaleTimeString(
+                  uiLocale(),
+                  { hour: "2-digit", minute: "2-digit" },
+                ),
               })}
             </small>
           )}
@@ -2546,14 +2749,16 @@ function CommandPalette({
     <div
       className="command-palette"
       role="listbox"
-      aria-label="Skills e comandos"
+      aria-label={tr("Skills e comandos")}
     >
       <div className="command-palette-head">
-        <span>Skills e comandos · {agentNames[agent]}</span>
+        <span>
+          {tr("Skills e comandos")} · {agentNames[agent]}
+        </span>
         <button
           className="icon"
-          title="Atualizar lista"
-          aria-label="Atualizar skills e comandos"
+          title={tr("Atualizar lista")}
+          aria-label={tr("Atualizar skills e comandos")}
           onMouseDown={(e) => e.preventDefault()}
           onClick={onRefresh}
         >
@@ -2561,13 +2766,15 @@ function CommandPalette({
         </button>
       </div>
       {!trusted ? (
-        <p className="help">Confie no projeto para listar as skills dele.</p>
+        <p className="help">
+          {tr("Confie no projeto para listar as skills dele.")}
+        </p>
       ) : loading ? (
-        <p className="help">Consultando o CLI…</p>
+        <p className="help">{tr("Consultando o CLI…")}</p>
       ) : error ? (
         <p className="help">{error}</p>
       ) : !matches.length ? (
-        <p className="help">Nenhuma skill ou comando encontrado.</p>
+        <p className="help">{tr("Nenhuma skill ou comando encontrado.")}</p>
       ) : (
         matches.map((c, i) => (
           <button
@@ -2582,12 +2789,12 @@ function CommandPalette({
             onClick={() => onChoose(c)}
           >
             <strong>
-              {agent === "codex" ? "$" : "/"}
+              {codexCli(agent) ? "$" : "/"}
               {c.name}
             </strong>
             {c.hint && <code>{c.hint}</code>}
             <span className="badge">
-              {c.kind === "skill" ? "skill" : "comando"}
+              {c.kind === "skill" ? "skill" : tr("comando")}
             </span>
             <small>{c.description}</small>
           </button>
@@ -2611,10 +2818,16 @@ const EntryView = memo(
     onOpenImage,
     onOpenPath,
     onShowPlan,
+    who,
+    toText,
   }: {
     entry: Entry;
     // A thought still arriving.
     live?: boolean;
+    // The member of a former team or specialist who wrote it, by handle.
+    who?: string;
+    // Who a message of the user went to, in a former team conversation.
+    toText?: string;
     agent: AgentId;
     taskId: string;
     artifact?: Artifact;
@@ -2627,6 +2840,7 @@ const EntryView = memo(
     onOpenPath: (path: string) => Promise<void>;
     onShowPlan: () => void;
   }) {
+    useLanguage();
     return (
       <div className={`entry entry-${e.kind}`} id={`entry-${e.id}`}>
         {["user", "assistant"].includes(e.kind) && (
@@ -2635,7 +2849,7 @@ const EntryView = memo(
               className={`avatar ${e.kind === "assistant" ? `agent-avatar ${e.agent ?? agent}` : ""}`}
             >
               {e.kind === "user" ? (
-                "V"
+                tr("Você")[0]
               ) : (e.agent ?? agent) === "codex" ? (
                 <Code2 size={18} />
               ) : (
@@ -2645,10 +2859,12 @@ const EntryView = memo(
             <div className="entry-body">
               <div className="entry-meta">
                 <strong>
-                  {e.kind === "user" ? "Você" : agentNames[e.agent ?? agent]}
+                  {e.kind === "user" ? tr("Você") : agentNames[e.agent ?? agent]}
                 </strong>
+                {who && <MemberBadge handle={who} />}
+                {toText && <span className="entry-to">{toText}</span>}
                 <time>
-                  {new Date(e.createdAt).toLocaleTimeString("pt-BR", {
+                  {new Date(e.createdAt).toLocaleTimeString(uiLocale(), {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
@@ -2678,7 +2894,7 @@ const EntryView = memo(
                           className="chat-image"
                           src={fileUrl(taskId, path)}
                           alt={alt ?? ""}
-                          title="Abrir no painel lateral"
+                          title={tr("Abrir no painel lateral")}
                           onClick={() => onOpenImage(path)}
                         />
                       ) : (
@@ -2696,7 +2912,7 @@ const EntryView = memo(
                     key={a}
                     href="#"
                     className="attachment"
-                    title="Abrir no painel lateral"
+                    title={tr("Abrir no painel lateral")}
                     onClick={(ev) => {
                       ev.preventDefault();
                       onOpenImage(a);
@@ -2724,6 +2940,7 @@ const EntryView = memo(
           <>
             <ActivityIcon text={e.text} ok={e.ok} />
             <span>
+              {who && <MemberBadge handle={who} />}
               <LinkedText
                 text={e.text}
                 onOpen={(path) => void run(() => onOpenPath(path))}
@@ -2738,7 +2955,7 @@ const EntryView = memo(
           <div className="warning-card" role="status">
             <TriangleAlert size={18} />
             <div>
-              <strong>{e.title ?? "Conflito com outra conversa"}</strong>
+              <strong>{e.title ?? tr("Conflito com outra conversa")}</strong>
               <p>{e.text.charAt(0).toUpperCase() + e.text.slice(1)}</p>
             </div>
           </div>
@@ -2784,7 +3001,7 @@ const EntryView = memo(
                     onClick={() => onImage("edit", a.id)}
                   >
                     <Pencil size={13} />
-                    Editar
+                    {tr("Editar")}
                   </button>
                   <button
                     className="quiet compact"
@@ -2793,7 +3010,7 @@ const EntryView = memo(
                     }
                   >
                     <Download size={13} />
-                    Exportar
+                    {tr("Exportar")}
                   </button>
                 </div>
               </div>
@@ -2811,7 +3028,9 @@ const EntryView = memo(
     a.entry.agent === b.entry.agent &&
     a.agent === b.agent &&
     a.taskId === b.taskId &&
-    a.artifact?.id === b.artifact?.id,
+    a.artifact?.id === b.artifact?.id &&
+    a.who === b.who &&
+    a.toText === b.toText,
 );
 // Keep typing independent of history length: memoizing individual rows still
 // creates and compares thousands of elements on every composer keystroke.
@@ -2820,7 +3039,10 @@ const EntryList = memo(function EntryList({
   artifacts,
   liveId,
   ...props
-}: Omit<ComponentProps<typeof EntryView>, "entry" | "artifact" | "live"> & {
+}: Omit<
+  ComponentProps<typeof EntryView>,
+  "entry" | "artifact" | "live" | "who" | "toText"
+> & {
   entries: Entry[];
   artifacts: Artifact[];
   liveId?: string;
@@ -2831,12 +3053,16 @@ const EntryList = memo(function EntryList({
   );
   // Containment per row still makes Chromium visit thousands of boxes on
   // layout. Group them so offscreen layout can skip whole sections at once.
+  // The last two batches, at least 100 rows, are always drawn: opening a
+  // chat scrolls to its end before Chromium measures new batches, and an
+  // estimated height there left the view in the middle of the last one.
+  const recent = Math.floor((entries.length - 1) / 100) * 100 - 100;
   const batches: ReactNode[] = [];
   for (let i = 0; i < entries.length; i += 100) {
     const batch = entries.slice(i, i + 100);
     batches.push(
       <div
-        className="entry-batch"
+        className={`entry-batch ${i >= recent ? "recent" : ""}`}
         key={batch[0].id}
         style={{ containIntrinsicBlockSize: `auto ${batch.length * 80}px` }}
       >
@@ -2847,6 +3073,14 @@ const EntryList = memo(function EntryList({
             entry={entry}
             artifact={entry.artifactId ? byId.get(entry.artifactId) : undefined}
             live={entry.kind === "thought" && entry.id === liveId}
+            who={entry.member}
+            toText={
+              entry.kind === "user" && entry.to?.length
+                ? entry.to.includes("*")
+                  ? tr("para todos")
+                  : `→ ${entry.to.map((id) => "@" + id).join(" ")}`
+                : undefined
+            }
           />
         ))}
       </div>,
@@ -2872,7 +3106,7 @@ function ThoughtView({ text, live }: { text: string; live: boolean }) {
         onClick={() => setOpen(!shown)}
       >
         <Brain size={13} aria-hidden />
-        <strong>{live ? "Pensando…" : "Pensamento"}</strong>
+        <strong>{live ? tr("Pensando…") : tr("Pensamento")}</strong>
         {!shown && <span className="thought-preview">{first}</span>}
         {shown ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </button>
@@ -2896,15 +3130,16 @@ function ThoughtView({ text, live }: { text: string; live: boolean }) {
 // A known cause as the error card title; otherwise a general one.
 function errorTitle(text: string) {
   if (/cota|quota|rate limit|usage limit|limite de uso/i.test(text))
-    return "Limite de uso atingido";
+    return tr("Limite de uso atingido");
   if (/ENOTFOUND|resolve host|ECONNREFUSED|ECONNRESET|sem conexão/i.test(text))
-    return "Falha de rede";
-  if (/tempo esgotado|timed out|timeout/i.test(text)) return "Tempo esgotado";
+    return tr("Falha de rede");
+  if (/tempo esgotado|timed out|timeout/i.test(text))
+    return tr("Tempo esgotado");
   if (/CLI não encontrado|ENOENT|not recognized/i.test(text))
-    return "CLI não encontrado";
+    return tr("CLI não encontrado");
   if (/not logged|unauthori[sz]ed|login necessário/i.test(text))
-    return "Login necessário";
-  return "A execução precisa de atenção";
+    return tr("Login necessário");
+  return tr("A execução precisa de atenção");
 }
 function AgentSelect({
   value,
@@ -2947,11 +3182,17 @@ function QueuePanel({
     void save(next);
   };
   return (
-    <div className="queue-panel" role="list" aria-label="Fila de mensagens">
+    <div
+      className="queue-panel"
+      role="list"
+      aria-label={tr("Fila de mensagens")}
+    >
       <div className="queue-head">
         <ListOrdered size={14} />
-        <strong>Fila · {queue.length}</strong>
-        <small>Enviadas em ordem quando o agente terminar.</small>
+        <strong>
+          {tr("Fila")} · {queue.length}
+        </strong>
+        <small>{tr("Enviadas em ordem quando o agente terminar.")}</small>
       </div>
       {queue.map((q, i) => (
         <div
@@ -2973,7 +3214,7 @@ function QueuePanel({
           <span className="queue-index">{i + 1}</span>
           {editing?.id === q.id ? (
             <textarea
-              aria-label="Editar mensagem da fila"
+              aria-label={tr("Editar mensagem da fila")}
               autoFocus
               rows={2}
               value={editing.text}
@@ -2992,7 +3233,7 @@ function QueuePanel({
             />
           ) : (
             <p title={q.text}>
-              {q.text || "Somente anexos"}
+              {q.text || tr("Somente anexos")}
               {q.attachments.length > 0 && (
                 <span className="queue-attachments">
                   <Paperclip size={11} />
@@ -3004,8 +3245,8 @@ function QueuePanel({
           <div className="queue-actions">
             <button
               className="icon"
-              title="Enviar agora"
-              aria-label="Enviar agora"
+              title={tr("Enviar agora")}
+              aria-label={tr("Enviar agora")}
               onClick={() =>
                 void run(async () => {
                   const result = await api<string>("task.sendQueued", {
@@ -3014,7 +3255,10 @@ function QueuePanel({
                   });
                   if (result === "next")
                     notify(
-                      `${agentNames[task.agent]} responde uma mensagem por vez. Ela será enviada assim que a resposta atual terminar.`,
+                      tr(
+                        "{agent} responde uma mensagem por vez. Ela será enviada assim que a resposta atual terminar.",
+                        { agent: agentNames[task.agent] },
+                      ),
                     );
                 })
               }
@@ -3023,8 +3267,8 @@ function QueuePanel({
             </button>
             <button
               className="icon"
-              title="Mover para cima"
-              aria-label="Mover para cima"
+              title={tr("Mover para cima")}
+              aria-label={tr("Mover para cima")}
               disabled={i === 0}
               onClick={() => move(i, i - 1)}
             >
@@ -3032,8 +3276,8 @@ function QueuePanel({
             </button>
             <button
               className="icon"
-              title="Mover para baixo"
-              aria-label="Mover para baixo"
+              title={tr("Mover para baixo")}
+              aria-label={tr("Mover para baixo")}
               disabled={i === queue.length - 1}
               onClick={() => move(i, i + 1)}
             >
@@ -3041,16 +3285,16 @@ function QueuePanel({
             </button>
             <button
               className="icon"
-              title="Editar"
-              aria-label="Editar"
+              title={tr("Editar")}
+              aria-label={tr("Editar")}
               onClick={() => setEditing({ id: q.id, text: q.text })}
             >
               <Pencil size={13} />
             </button>
             <button
               className="icon"
-              title="Remover da fila"
-              aria-label="Remover da fila"
+              title={tr("Remover da fila")}
+              aria-label={tr("Remover da fila")}
               onClick={() => void save(items.filter((x) => x.id !== q.id))}
             >
               <X size={14} />
@@ -3064,14 +3308,14 @@ function QueuePanel({
 // How long ago, short enough for the sidebar.
 function ago(iso: string) {
   const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
-  if (minutes < 1) return "agora";
+  if (minutes < 1) return tr("agora");
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} h`;
   const days = Math.floor(hours / 24);
   return days < 30
     ? `${days} d`
-    : new Date(iso).toLocaleDateString("pt-BR", {
+    : new Date(iso).toLocaleDateString(uiLocale(), {
         day: "2-digit",
         month: "short",
       });
@@ -3105,7 +3349,7 @@ function TaskItem({
     >
       <button
         className={`task-item ${selected ? "selected" : ""}`}
-        title={`${task.title} · ${agentNames[task.agent]} · ${statusNames[task.status]}`}
+        title={`${task.title} · ${agentNames[task.agent]} · ${tr(statusNames[task.status])}`}
         onClick={onSelect}
         draggable
         onDragStart={(e) => {
@@ -3116,7 +3360,7 @@ function TaskItem({
         <AgentMark agent={task.agent} />
         <span className="task-title">{task.title}</span>
         {draft && (
-          <span className="task-draft" title="Mensagem não enviada">
+          <span className="task-draft" title={tr("Mensagem não enviada")}>
             <Pencil size={11} aria-hidden />
           </span>
         )}
@@ -3135,8 +3379,8 @@ function TaskItem({
         <span className="task-actions">
           <button
             className="icon"
-            title={task.archived ? "Restaurar" : "Arquivar"}
-            aria-label={task.archived ? "Restaurar" : "Arquivar"}
+            title={task.archived ? tr("Restaurar") : tr("Arquivar")}
+            aria-label={task.archived ? tr("Restaurar") : tr("Arquivar")}
             onClick={() => onAction(task, "archive")}
           >
             {task.archived ? (
@@ -3147,8 +3391,8 @@ function TaskItem({
           </button>
           <button
             className="icon danger-icon"
-            title="Excluir"
-            aria-label="Excluir"
+            title={tr("Excluir")}
+            aria-label={tr("Excluir")}
             onClick={() => onAction(task, "delete")}
           >
             <Trash2 size={14} />

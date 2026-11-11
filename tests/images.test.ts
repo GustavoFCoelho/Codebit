@@ -1,3 +1,5 @@
+import { animatedGif } from "./fixtures/animated-gif";
+import { imageInfo } from "../src/main/image-info";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, readFile, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,6 +55,7 @@ async function setup(key?: string, installation?: Installation) {
       devin: "",
       antigravity: "",
       deepseek: "",
+      venice: "",
     },
     mcp: [],
     workflows: [],
@@ -142,15 +145,88 @@ describe("provedores de imagem", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({})));
     const service = await setup();
     const models = await service.models("comfyui");
-    expect(models).toHaveLength(2);
+    expect(models).toHaveLength(3);
     expect(
       models.every((m) => !m.available && m.reason?.includes("Nós ausentes")),
     ).toBe(true);
+  });
+  it("com o ComfyUI desligado, lista os modelos da última consulta sem iniciá-lo", async () => {
+    // What the FLUX GGUF preset needs, with the model files of the moment.
+    const node = (required: Record<string, unknown> = {}) => ({
+      input: { required },
+    });
+    const info = (unets: string[]) => ({
+      UnetLoaderGGUF: node({ unet_name: [unets] }),
+      ...Object.fromEntries(
+        [
+          "DualCLIPLoader",
+          "VAELoader",
+          "CLIPTextEncode",
+          "ConditioningZeroOut",
+          "EmptySD3LatentImage",
+          "KSampler",
+          "VAEDecode",
+          "SaveImage",
+        ].map((n) => [n, node()]),
+      ),
+    });
+    const comfy = { up: true, broken: false, info: info(["qwen.gguf"]) };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: any) => {
+      calls.push(String(url));
+      if (!comfy.up) throw new TypeError("fetch failed");
+      if (String(url).endsWith("/system_stats"))
+        return new Response(JSON.stringify({ system: {} }));
+      if (String(url).endsWith("/object_info"))
+        return comfy.broken
+          ? new Response("{}", { status: 500 })
+          : new Response(JSON.stringify(comfy.info));
+      throw new Error("Requisição inesperada");
+    });
+    const root = await mkdtemp(join(tmpdir(), "codebit-image-test-"));
+    roots.push(root);
+    // A remote address: if the code tried to start ComfyUI, it would fail
+    // instead of spawning the one installed on this computer.
+    const settings = {
+      comfyUrl: "http://comfy.test:8188",
+      workflows: [],
+    } as unknown as Settings;
+    const service = () =>
+      new ImageService(
+        root,
+        () => settings,
+        () => undefined,
+        () => {},
+      );
+    const listed = async (s: ImageService) =>
+      (await s.models("comfyui")).filter((m) => m.available).map((m) => m.id);
+    const first = service();
+    expect(await listed(first)).toEqual(["qwen.gguf"]);
+    // Off: the saved answer, from memory and, in a new start, from disk.
+    comfy.up = false;
+    calls.length = 0;
+    expect(await listed(first)).toEqual(["qwen.gguf"]);
+    expect(await listed(service())).toEqual(["qwen.gguf"]);
+    expect(calls.every((u) => u.endsWith("/system_stats"))).toBe(true);
+    // An explicit check does not settle for the saved list.
+    await expect(first.models("comfyui", { fresh: true })).rejects.toThrow(
+      "servidor local",
+    );
+    // Up but failing to answer, the saved list still serves.
+    comfy.up = true;
+    comfy.broken = true;
+    expect(await listed(first)).toEqual(["qwen.gguf"]);
+    // Up again, new model files show up.
+    comfy.broken = false;
+    comfy.info = info(["qwen.gguf", "flux-dev.gguf"]);
+    expect(await listed(first)).toEqual(["qwen.gguf", "flux-dev.gguf"]);
   });
   it("submete um workflow ComfyUI e recupera apenas seu resultado", async () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: any, init: any) => {
       urls.push(String(url));
+      if (String(url).endsWith("/system_stats"))
+        return new Response(JSON.stringify({ system: {}, devices: [] }));
       if (String(url).endsWith("/prompt"))
         return new Response(JSON.stringify({ prompt_id: "my-job" }));
       if (String(url).includes("/history/"))
@@ -178,6 +254,10 @@ describe("provedores de imagem", () => {
     });
     expect(a.provider).toBe("comfyui");
     expect(urls).toContain("http://127.0.0.1:8188/history/my-job");
+    // The saved model list is refreshed from the server already up, during
+    // the generation; nothing is left to start ComfyUI afterwards.
+    expect(urls).toContain("http://127.0.0.1:8188/object_info");
+    expect(urls.filter((u) => u.endsWith("/system_stats")).length).toBe(1);
     expect(await readFile(a.path)).toEqual(png);
   });
   it("cancelar interrompe o cliente sem repetir a solicitação OpenAI", async () => {
@@ -330,5 +410,101 @@ describe("imagens pelo Codex CLI", () => {
     await new Promise((r) => setTimeout(r, 300));
     service.cancel("t");
     await expect(promise).rejects.toThrow("cancelada");
+  });
+});
+
+describe("GIF animado", () => {
+  const options: ImageOptions = {
+    ...openaiImages,
+    model: "gpt-image-2.6-flare",
+    outputFormat: "gif",
+    size: "auto",
+    frameCount: 2,
+    frameDurationMs: 100,
+  };
+  it("preserva bytes, extensão e parâmetros em geração e edição", async () => {
+    const calls: any[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      calls.push({ url, ...init });
+      return new Response(
+        JSON.stringify({
+          data: [{ b64_json: animatedGif.toString("base64") }],
+        }),
+      );
+    });
+    const service = await setup("test-key");
+    const result = await service.generate(
+      "gif",
+      "Luz piscando em loop",
+      options,
+    );
+    expect(result.path).toMatch(/\.gif$/);
+    expect(await readFile(result.path)).toEqual(animatedGif);
+    expect(imageInfo(animatedGif)).toMatchObject({
+      format: "gif",
+      width: 1,
+      height: 1,
+      frames: 2,
+      durationMs: 200,
+    });
+    expect(JSON.parse(calls[0].body)).toMatchObject({
+      output_format: "gif",
+      frame_count: 2,
+      frame_duration_ms: 100,
+      size: "auto",
+      n: 1,
+    });
+    const ref = join(roots.at(-1)!, "ref.png");
+    await writeFile(ref, png);
+    await service.generate("gif", "Anime a luz", options, [ref]);
+    expect(calls[1].url).toMatch(/edits$/);
+    expect(calls[1].body.get("output_format")).toBe("gif");
+    expect(calls[1].body.get("frame_count")).toBe("2");
+    expect(calls[1].body.get("frame_duration_ms")).toBe("100");
+    expect(calls[1].body.getAll("image[]")).toHaveLength(1);
+  });
+  it("rejeita opções incompatíveis antes de chamar a API", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const service = await setup("test-key");
+    for (const patch of [
+      { model: "gpt-image-2.5-flare" },
+      { provider: "comfyui" },
+      { background: "transparent" },
+      { frameCount: 17 },
+      { frameDurationMs: 25 },
+      { outputFormat: "png" },
+    ])
+      await expect(
+        service.generate("gif", "Teste", {
+          ...options,
+          ...patch,
+        } as ImageOptions),
+      ).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(() => imageInfo(animatedGif.subarray(0, -2))).toThrow();
+  });
+  it("não apresenta PNG como GIF e informa o pedido ao Codex", async () => {
+    const service = await setup("test-key", codex);
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }),
+        ),
+    );
+    await expect(service.generate("gif", "Teste", options)).rejects.toThrow(
+      "formato solicitado",
+    );
+    expect(codexImageText("Luz em loop", options, 0)).toContain(
+      "GIF animado, 2 quadros, 100 ms",
+    );
+    await expect(
+      service.generate("gif", "Teste", {
+        ...options,
+        provider: "codex",
+        model: "gpt-image",
+      }),
+    ).rejects.toThrow("formato solicitado");
   });
 });

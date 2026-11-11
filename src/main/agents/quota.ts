@@ -2,6 +2,7 @@ import type { AgentQuota, Installation, QuotaWindow } from "../../shared/types";
 import { Channel } from "./protocol";
 import { capture } from "../process";
 import { appVersion } from "../../shared/types";
+import { veniceAccount } from "../venice";
 const windowLabel = (mins?: number | null) =>
   mins === 300
     ? "Sessão (5 horas)"
@@ -192,6 +193,18 @@ export async function probeQuota(
       windows: [],
       note: "API DeepSeek: cobrança por consumo, descontada do saldo da plataforma. Consulte platform.deepseek.com para saldo e gastos.",
     }),
+    venice: async (i: Installation) => {
+      const key = i.env?.VENICE_API_KEY;
+      const balance = key ? await veniceAccount(key).catch(() => undefined) : undefined;
+      const money = [
+        balance?.usd !== undefined && `US$ ${balance.usd.toFixed(2)}`,
+        balance?.diem !== undefined && `${balance.diem.toFixed(2)} DIEM`,
+      ].filter(Boolean);
+      return {
+        windows: [],
+        note: `API Venice: cobrança por consumo.${money.length ? ` Saldo: ${money.join(" · ")}.` : ""}`,
+      };
+    },
   }[installation.agent](installation, cwd);
   return { ...quota, checkedAt: new Date().toISOString() };
 }

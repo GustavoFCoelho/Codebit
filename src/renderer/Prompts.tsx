@@ -18,6 +18,7 @@ import { agentNames } from "../shared/types";
 import { api } from "./api";
 import { RequestCard, SectionLabel } from "./parts";
 import { MarkdownLink, markdownUrl } from "./mentions";
+import { tr } from "./i18n";
 // Saved prompts: quick requests in the sidebar, run apart from the chats.
 const modeNames: Record<Task["mode"], string> = {
   plan: "Só leitura",
@@ -57,8 +58,8 @@ export function PromptList({
       <SectionLabel label="PROMPTS" open={open} onToggle={onToggle}>
         <button
           className="icon"
-          title="Novo prompt salvo"
-          aria-label="Novo prompt salvo"
+          title={tr("Novo prompt salvo")}
+          aria-label={tr("Novo prompt salvo")}
           onClick={onNew}
         >
           <Plus size={15} />
@@ -70,7 +71,7 @@ export function PromptList({
             <button
               className="task-item"
               title={p.text}
-              aria-label={`Executar ${p.name}`}
+              aria-label={tr("Executar {name}", { name: p.name })}
               onClick={() => onRun(p)}
             >
               <Zap size={15} />
@@ -79,8 +80,8 @@ export function PromptList({
             </button>
             <button
               className="icon on-hover"
-              title="Editar prompt"
-              aria-label={`Editar ${p.name}`}
+              title={tr("Editar prompt")}
+              aria-label={tr("Editar {name}", { name: p.name })}
               onClick={() => onEdit(p)}
             >
               <Pencil size={13} />
@@ -89,7 +90,7 @@ export function PromptList({
         ))}
         {!visible.length && (
           <p className="sidebar-hint">
-            Salve pedidos rápidos para rodar sem sair da conversa.
+            {tr("Salve pedidos rápidos para rodar sem sair da conversa.")}
           </p>
         )}
       </div>

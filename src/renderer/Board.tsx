@@ -16,6 +16,8 @@ import { api, artifactUrl } from "./api";
 import { getDraft, saveDraft } from "./drafts";
 import { ActivityIcon, AgentMark, RequestCard, statusName } from "./parts";
 import { ContextMeter } from "./Context";
+import { MemberBadge } from "./MemberBadge";
+import { useLanguage } from "./i18n";
 export const taskMime = "application/x-codebit-task";
 const busy = ["running", "waiting", "queued"];
 // Several tasks side by side; tasks in different folders run in parallel.
@@ -116,6 +118,7 @@ const BoardCardView = memo(
     run: any;
     onOpen: (taskId: string) => void;
   }) {
+    useLanguage();
     const { task, artifact } = card;
     const [text, setText] = useState("");
     const log = useRef<HTMLDivElement>(null);
@@ -219,6 +222,7 @@ const BoardCardView = memo(
                     <>
                       <AgentMark agent={e.agent ?? task.agent} />
                       {agentNames[e.agent ?? task.agent]}
+                      {e.member && <MemberBadge handle={e.member} />}
                     </>
                   )}
                 </span>

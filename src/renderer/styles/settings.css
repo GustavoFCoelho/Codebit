@@ -88,9 +88,6 @@ input.narrow {
 .settings-card > .checkbox {
   margin-bottom: 4px;
 }
-.subagents-defaults .subagent-fields {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
 .settings-heading {
   display: flex;
   align-items: flex-start;
@@ -150,6 +147,10 @@ input.narrow {
 .provider-monogram.deepseek {
   background: var(--deepseek-bg);
   color: var(--deepseek);
+}
+.provider-monogram.venice {
+  background: var(--venice-bg);
+  color: var(--venice);
 }
 .provider-monogram.antigravity {
   background: var(--antigravity-bg);
@@ -572,6 +573,11 @@ input.switch:disabled {
 .handoff-text {
   min-height: 320px;
   font-size: 12px;
+}
+.handoff-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .json-editor {
   width: 100%;

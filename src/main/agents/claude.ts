@@ -5,6 +5,7 @@ import { Channel } from "./protocol";
 import { nativeModels } from "./models";
 import { claudeCommands } from "./catalog";
 import { claudeWindows } from "./quota";
+import { quotaFailure } from "./subscription-fallback";
 import { codebitInstructions } from "../extensions";
 import { claudeContext } from "./context";
 import { newer } from "../updater";
@@ -37,6 +38,8 @@ export class ClaudeSession implements AgentSession {
   private thoughtSeen = false;
   private model = "";
   private used = 0;
+  private quotaRejected = false;
+  private quotaResetsAt?: number;
   // Messages sent but not yet taken by Claude, which echoes each one it
   // accepts (--replay-user-messages).
   private pending = new Set<string>();
@@ -75,7 +78,9 @@ export class ClaudeSession implements AgentSession {
       "Agent",
       "Task",
     ];
-    if (task.mode === "bypass")
+    // Permit switching after explicit plan approval; the initial mode above
+    // still controls permissions until the user approves.
+    if (task.mode === "bypass" || task.mode === "plan")
       args.push("--allow-dangerously-skip-permissions");
     // Without it a non-interactive session leaves the thinking text out.
     // Older versions refuse the flag, so they go without thoughts.
@@ -97,18 +102,19 @@ export class ClaudeSession implements AgentSession {
     // user, even in Bypass: the hook runs before Claude's own permissions.
     // A long timeout, since a hook that
     // times out lets the command through.
+    const preToolUse = [
+      ...(inspect
+        ? [
+            {
+              matcher: "Bash|PowerShell",
+              hookCallbackIds: ["codebit-blast"],
+              timeout: 86400,
+            },
+          ]
+        : []),
+    ];
     this.ready = this.channel.request("initialize", {
-      hooks: inspect
-        ? {
-            PreToolUse: [
-              {
-                matcher: "Bash|PowerShell",
-                hookCallbackIds: ["codebit-blast"],
-                timeout: 86400,
-              },
-            ],
-          }
-        : {},
+      hooks: preToolUse.length ? { PreToolUse: preToolUse } : {},
     });
     this.ready.then(
       (r) => emit({ type: "commands", commands: claudeCommands(r.commands) }),
@@ -133,8 +139,17 @@ export class ClaudeSession implements AgentSession {
       this.emit({ type: "background", count: (msg.tasks || []).length });
     // Sub-agent messages share the stream; only their tool use is shown.
     const subagent = !!msg.parent_tool_use_id;
-    if (msg.type === "rate_limit_event")
+    if (msg.type === "rate_limit_event") {
+      const info = msg.rate_limit_info;
+      this.quotaRejected = info?.status === "rejected" && /five_hour|seven_day/.test(info?.rateLimitType || "");
+      this.quotaResetsAt = typeof info?.resetsAt === "number" ? info.resetsAt : undefined;
       this.emit({ type: "quota", windows: claudeWindows(msg.rate_limit_info) });
+    }
+    if (msg.type === "assistant" && !subagent && msg.error === "rate_limit") {
+      const text = (msg.message?.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n") || "O Claude informou rate_limit.";
+      this.emit({ type: "error", text, quotaExceeded: this.quotaRejected || quotaFailure(text), resetsAt: this.quotaResetsAt });
+      return;
+    }
     // The latest API call's input plus output is what the context holds now.
     const usage = msg.type === "assistant" && !subagent && msg.message?.usage;
     if (usage)
@@ -217,6 +232,8 @@ export class ClaudeSession implements AgentSession {
         this.emit({
           type: "error",
           text: (msg.errors || [msg.result || "Falha no Claude."]).join("\n"),
+          quotaExceeded: this.quotaRejected,
+          resetsAt: this.quotaResetsAt,
         });
       } else
         void this.readContext(used, size).finally(() =>

@@ -38,7 +38,9 @@ test("imagens: seleção independente, anexo, edição e exportação", async ()
   const graphs: any[] = [];
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
-    if (req.url === "/object_info") {
+    // Codebit checks that ComfyUI is up before using it.
+    if (req.url === "/system_stats") res.end(JSON.stringify({ system: {} }));
+    else if (req.url === "/object_info") {
       const nodes: any = Object.fromEntries(
         [
           "CheckpointLoaderSimple",
@@ -151,8 +153,15 @@ test("imagens: seleção independente, anexo, edição e exportação", async ()
     await page
       .getByLabel("Mensagem", { exact: true })
       .fill("Uma variação azul");
-    // Image generation lives in the images chip of the composer.
+    // Image generation lives in the images chip of the composer, with the
+    // models ComfyUI reports.
     await page.getByRole("button", { name: "Configurar imagens" }).click();
+    for (const workflow of ["sdxl-text", "sdxl-edit"])
+      await expect(
+        page
+          .getByLabel("Modelo de imagem")
+          .locator(`option[value="sdxl-test.safetensors|${workflow}"]`),
+      ).not.toHaveCount(0);
     await page
       .getByRole("dialog", { name: "Imagens" })
       .getByRole("button", { name: "Gerar imagem", exact: true })
@@ -282,33 +291,14 @@ test("fluxo desktop: projeto, confiança, tarefa, configurações e persistênci
   await expect(
     page.getByRole("dialog", { name: "Agente e modelo" }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Configurar sub-agentes" }).click();
-  const subagents = page.getByRole("dialog", { name: "Sub-agentes" });
-  // Controlled by the saved task, so it turns checked after the IPC round trip.
-  const delegate = subagents.getByLabel(
-    "Permitir que o agente delegue a sub-agentes",
-  );
-  await delegate.click();
-  await expect(delegate).toBeChecked();
-  await subagents.getByLabel("Quantidade de sub-agentes").fill("3");
-  await expect(
-    page.getByRole("button", { name: "Configurar sub-agentes" }),
-  ).toHaveText(/Codex · 3/);
-  // Back to the default (off), then the chat's own choice again.
-  await subagents.getByRole("button", { name: "Voltar ao padrão" }).click();
-  await expect(
-    page.getByRole("button", { name: "Configurar sub-agentes" }),
-  ).toHaveText(/Desligados/);
-  await expect(
-    subagents.getByRole("button", { name: "Voltar ao padrão" }),
-  ).toHaveCount(0);
-  await delegate.click();
-  await expect(delegate).toBeChecked();
-  await subagents.getByLabel("Quantidade de sub-agentes").fill("3");
-  await expect(
-    page.getByRole("button", { name: "Configurar sub-agentes" }),
-  ).toHaveText(/Codex · 3/);
-  await page.getByRole("button", { name: "Configurar sub-agentes" }).click();
+  await expect(page.getByRole("button", { name: "Configurar sub-agentes" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Configurar execução coordenada" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Configurar Revisor" }).click();
+  const reviewer = page.getByRole("dialog", { name: "Revisor", exact: true });
+  const enabledReviewer = reviewer.getByRole("switch", { name: "Revisar ao concluir a execução" });
+  await enabledReviewer.click();
+  await expect(enabledReviewer).toBeChecked();
+  await page.getByRole("button", { name: "Configurar Revisor" }).click();
   // New tasks start in Bypass, with no warning; the toggle shows the mode.
   const modes = page.locator(".chat .mode-toggle");
   await expect(
@@ -384,47 +374,7 @@ test("fluxo desktop: projeto, confiança, tarefa, configurações e persistênci
   ).toBe("Sempre rode os testes.");
   await page.getByRole("button", { name: "Restaurar padrão" }).click();
   await expect(guidelines).toHaveValue(/desatualizada/);
-  // Loop guard: on by default, with limits that can be changed.
-  await expect(
-    page.getByLabel(
-      "Parar o agente quando ele insistir numa ação que não funciona",
-    ),
-  ).toBeChecked();
-  const repeats = page.getByLabel("Mesma ação, sem editar arquivos");
-  await expect(repeats).toHaveValue("4");
-  await expect(page.getByLabel("Falhas seguidas")).toHaveValue("6");
-  await repeats.fill("3");
-  await repeats.blur();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        async () =>
-          (await window.codebit.call<any>("snapshot")).settings.loopGuard
-            ?.repeats,
-      ),
-    )
-    .toBe(3);
-  // Default sub-agents, then applied to every chat.
-  const defaults = page.locator(".subagents-defaults");
-  const delegateByDefault = defaults.getByLabel(
-    "Permitir que o agente delegue a sub-agentes",
-  );
-  await delegateByDefault.click();
-  await expect(delegateByDefault).toBeChecked();
-  await defaults.getByLabel("Quantidade de sub-agentes").fill("5");
-  await page.getByLabel("Aplicar a todas as conversas automaticamente").click();
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const s = (await window.codebit.call<any>("snapshot")).settings;
-        return [
-          s.defaultSubagents?.enabled,
-          s.defaultSubagents?.max,
-          s.syncSubagents,
-        ];
-      }),
-    )
-    .toEqual([true, 5, true]);
+  await expect(page.getByRole("heading", { name: "Revisor padrão", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Imagens", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Geração de imagens" }),
@@ -447,8 +397,7 @@ test("fluxo desktop: projeto, confiança, tarefa, configurações e persistênci
     (t: any) => t.title === "Revisar autenticação",
   );
   expect(review.cwd).toBe(project);
-  // The chat keeps its own choice, used again if the sync is turned off.
-  expect(review.subagents).toMatchObject({ enabled: true, max: 3 });
+  expect(review.reviewer).toMatchObject({ enabled: true });
   expect(review.mode).toBe("execute");
   expect(
     snapshot.tasks.find((t: any) => t.title === "Ideias soltas").projectId,
@@ -466,17 +415,8 @@ test("fluxo desktop: projeto, confiança, tarefa, configurações e persistênci
   await expect(
     reopened.getByRole("heading", { name: "Ideias soltas", exact: true }),
   ).toBeVisible();
-  // Synced: the chat shows the default and cannot change it on its own.
-  const synced = reopened.getByRole("button", {
-    name: "Configurar sub-agentes",
-  });
-  await expect(synced).toHaveText(/Codex · 5/);
-  await synced.click();
-  const syncedDialog = reopened.getByRole("dialog", { name: "Sub-agentes" });
-  await expect(syncedDialog).toContainText("segue os sub-agentes padrão");
-  await expect(
-    syncedDialog.getByLabel("Quantidade de sub-agentes"),
-  ).toBeDisabled();
+  await expect(reopened.getByRole("button", { name: "Configurar sub-agentes" })).toHaveCount(0);
+  await expect(reopened.getByRole("button", { name: "Configurar Revisor" })).toBeVisible();
   // Renderer must not have Node or unrestricted IPC access.
   expect(await reopened.evaluate(() => typeof (window as any).require)).toBe(
     "undefined",

@@ -15,6 +15,7 @@ const agentTitles: Record<AgentId, string> = {
   devin: "Devin CLI",
   antigravity: "Antigravity CLI",
   deepseek: "DeepSeek Harness",
+  venice: "Venice · Codex CLI",
 };
 // Antigravity CLI's executable is agy.
 const binaries: Record<AgentId, string> = {
@@ -23,6 +24,8 @@ const binaries: Record<AgentId, string> = {
   devin: "devin",
   antigravity: "agy",
   deepseek: "dsh",
+  // The Venice agent is the Codex CLI pointed at Venice's API.
+  venice: "codex",
 };
 // Runs `--version`; undefined when the CLI does not answer.
 export async function readVersion(spec: { command: string; args: string[] }) {
@@ -90,7 +93,7 @@ function candidates(agent: AgentId, override?: string) {
     join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "npm"),
     join(homedir(), ".cargo", "bin"),
   );
-  if (agent === "codex") {
+  if (agent === "codex" || agent === "venice") {
     const bundled = join(
       process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),
       "OpenAI",
@@ -172,7 +175,7 @@ export async function discover(settings: Settings): Promise<AgentInfo[]> {
     }),
   );
 }
-export async function checkAuth(agent: AgentInfo): Promise<AgentInfo> {
+export async function checkAuth(agent: AgentInfo, env?: Record<string, string>): Promise<AgentInfo> {
   if (!agent.selected)
     return {
       ...agent,
@@ -188,6 +191,12 @@ export async function checkAuth(agent: AgentInfo): Promise<AgentInfo> {
         auth: "unknown",
         authMessage:
           "O Codebit verifica a chave DeepSeek consultando o catálogo oficial.",
+      };
+    if (agent.id === "venice")
+      return {
+        ...agent,
+        auth: "unknown",
+        authMessage: "O Codebit verifica a chave da Venice consultando a API.",
       };
     // Antigravity CLI has no status command; listing models needs the login.
     if (agent.id === "antigravity") {
@@ -218,6 +227,7 @@ export async function checkAuth(agent: AgentInfo): Promise<AgentInfo> {
       ],
       process.cwd(),
       15000,
+      { env },
     );
     if (agent.id === "claude") {
       const data = JSON.parse(r.stdout);

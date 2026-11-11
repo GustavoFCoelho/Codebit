@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { animatedGif } from "./fixtures/animated-gif";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mkdtemp,
   mkdir,
@@ -21,17 +22,13 @@ import { CodexSession } from "../src/main/agents/codex";
 import { ClaudeSession } from "../src/main/agents/claude";
 import { DevinSession } from "../src/main/agents/devin";
 import { Runtime } from "../src/main/runtime";
-import { LoopGuard } from "../src/main/guard";
 import { codebitInstructions, mcpFor } from "../src/main/extensions";
 import { parseClaudeUsage } from "../src/main/agents/quota";
 import {
   appVersion,
   defaultGuidelines,
   defaultImages,
-  defaultSubagents,
   defaultDeleteGuard,
-  subagentLabel,
-  subagentsFor,
   type AgentEvent,
   type AgentId,
   type AgentSession,
@@ -137,7 +134,7 @@ describe("protocolo dos agentes", () => {
       await session.send("APPROVE", []);
       await eventually(() => events.some((e) => e.type === "request"));
       expect(events.some((e) => e.type === "done")).toBe(false);
-      expect(await session.models()).toMatchObject([
+      expect((await session.models()).slice(0, 1)).toMatchObject([
         agent === "devin"
           ? {
               id: "swe-2-high",
@@ -184,6 +181,32 @@ describe("protocolo dos agentes", () => {
       await eventually(() => done);
       expect(JSON.parse(text)).toEqual(expected);
     });
+  it.each(["high", "max"])("Devin converte a variante Flash %s em modelo ACP e raciocínio", async (effort) => {
+    let text = "";
+    let done = false;
+    const session = new DevinSession(installation("devin"), {
+      ...task(await temp(), "devin"), model: `swe-2-flash-${effort}`,
+    }, {}, (e) => {
+      if (e.type === "text") text += e.text;
+      if (e.type === "done") done = true;
+    });
+    cleanups.push(() => session.close());
+    await session.send("MODE", []);
+    await eventually(() => done);
+    expect(JSON.parse(text)).toEqual({ mode: "accept-edits", model: "swe-2-flash-medium", effort });
+  });
+  it("Devin rejeita modelos desconhecidos sem trocar de família", async () => {
+    const session = new DevinSession(installation("devin"), {
+      ...task(await temp(), "devin"), model: "missing-high",
+    }, {}, () => {});
+    cleanups.push(() => session.close());
+    await expect(session.send("MODE", [])).rejects.toThrow('O modelo "missing-high" não está disponível');
+  });
+  it("ACP preserva o detalhe de parâmetros inválidos", async () => {
+    const channel = new Channel(installation("devin"), ["acp"], await temp(), "acp", () => {}, () => {});
+    cleanups.push(() => channel.close());
+    await expect(channel.request("session/set_config_option", { configId: "model", value: "missing" })).rejects.toThrow("Invalid params: Invalid model: missing");
+  });
   it("Codex separa as mensagens de um mesmo turno", async () => {
     let text = "";
     let done = false;
@@ -503,212 +526,6 @@ describe("runtime: agentes, conversas e sub-agentes", () => {
     expect(lastReply(rt, t.id).text).toMatch(
       /atendeu\):\n\nUsuário: ECHO segunda\n\nDevin: /,
     );
-  });
-  it("sub-agentes respeitam o limite simultâneo e devolvem as respostas", async () => {
-    const rt = await runtime(["codex", "devin"]);
-    const parent = await rt.createTask({ title: "Pai", agent: "codex" });
-    rt.updateTask(parent.id, {
-      subagents: {
-        enabled: true,
-        agent: "devin",
-        model: "",
-        effort: "",
-        max: 2,
-      },
-    });
-    await rt.send(parent.id, "HOLD");
-    await eventually(() => rt.task(parent.id).status === "running");
-    const result = await rt.subagentTool(parent.id, {
-      tasks: [{ prompt: "SLOW 1" }, { prompt: "SLOW 2" }, { prompt: "SLOW 3" }],
-    });
-    const rows = JSON.parse(result.content[0].text);
-    expect(rows.map((r: any) => r.response)).toEqual(
-      Array(3).fill("Olá, ação concluída."),
-    );
-    const log = rt.store
-      .entries(parent.id)
-      .filter((e) => e.kind === "activity")
-      .map((e) => e.text);
-    const started = log.flatMap((t, i) => (t.endsWith("iniciado") ? [i] : []));
-    const finished = log.findIndex((t) => t.endsWith("concluído"));
-    expect(started).toHaveLength(3);
-    expect(started[2]).toBeGreaterThan(finished);
-    await rt.interrupt(parent.id);
-  });
-  it("aprovação de sub-agente aparece no chat pai e volta ao sub-agente", async () => {
-    const rt = await runtime(["codex", "devin"]);
-    const parent = await rt.createTask({ title: "Pai", agent: "codex" });
-    rt.updateTask(parent.id, {
-      subagents: {
-        enabled: true,
-        agent: "devin",
-        model: "",
-        effort: "",
-        max: 1,
-      },
-    });
-    await rt.send(parent.id, "HOLD");
-    await eventually(() => rt.task(parent.id).status === "running");
-    const call = rt.subagentTool(parent.id, { tasks: [{ prompt: "APPROVE" }] });
-    await eventually(() =>
-      rt.store.entries(parent.id).some((e) => e.kind === "request"),
-    );
-    expect(rt.task(parent.id).status).toBe("waiting");
-    const request = rt.store
-      .entries(parent.id)
-      .find((e) => e.kind === "request")!;
-    rt.respond(parent.id, request.id, { decision: "accept" });
-    const rows = JSON.parse((await call).content[0].text);
-    expect(rows[0].response).toBe("Olá, ação concluída.");
-    expect(
-      rt.store
-        .entries(parent.id)
-        .some((e) => e.text.endsWith("decision:allow")),
-    ).toBe(true);
-    await rt.interrupt(parent.id);
-  });
-  it("sub-agentes desligados ou tarefa parada recusam a chamada", async () => {
-    const rt = await runtime(["codex", "devin"]);
-    const t = await rt.createTask({ title: "Sem", agent: "codex" });
-    await expect(
-      rt.subagentTool(t.id, { tasks: [{ prompt: "x" }] }),
-    ).rejects.toThrow("desligados");
-    rt.updateTask(t.id, {
-      subagents: {
-        enabled: true,
-        agent: "devin",
-        model: "",
-        effort: "",
-        max: 1,
-      },
-    });
-    const rows = JSON.parse(
-      (await rt.subagentTool(t.id, { tasks: [{ prompt: "x" }] })).content[0]
-        .text,
-    );
-    expect(rows[0].error).toContain("encerrada");
-  });
-  it("sub-agentes padrão valem para conversas sem ajuste e, sincronizados, para todas", async () => {
-    const own = {
-      enabled: true,
-      agent: "codex",
-      model: "m",
-      effort: "",
-      max: 1,
-    } as const;
-    const fallback = { ...own, agent: "devin", max: 4 } as const;
-    expect(subagentsFor({}, {})).toEqual(defaultSubagents);
-    expect(subagentsFor({}, { defaultSubagents: fallback })).toBe(fallback);
-    expect(
-      subagentsFor({ subagents: own }, { defaultSubagents: fallback }),
-    ).toBe(own);
-    expect(
-      subagentsFor(
-        { subagents: own },
-        { defaultSubagents: fallback, syncSubagents: true },
-      ),
-    ).toBe(fallback);
-    const rt = await runtime(["codex", "devin"]);
-    const servers: string[][] = [];
-    const create = (rt as any).createSession.bind(rt);
-    (rt as any).createSession = (...args: any[]) => {
-      servers.push(Object.keys(args[2]));
-      return create(...args);
-    };
-    const plain = await rt.createTask({ title: "Sem ajuste", agent: "codex" });
-    const custom = await rt.createTask({ title: "Ajustada", agent: "codex" });
-    rt.updateTask(custom.id, { subagents: { ...own, enabled: false } });
-    rt.store.saveSettings({
-      ...rt.store.settings(),
-      defaultSubagents: { ...fallback, model: "" },
-    });
-    const turn = async (id: string) => {
-      await rt.send(id, "Oi");
-      await idle(rt, id);
-      return servers.at(-1);
-    };
-    expect(await turn(plain.id)).toContain("codebit_agents");
-    expect(await turn(custom.id)).not.toContain("codebit_agents");
-    await expect(
-      rt.subagentTool(custom.id, { tasks: [{ prompt: "x" }] }),
-    ).rejects.toThrow("desligados");
-    rt.store.saveSettings({ ...rt.store.settings(), syncSubagents: true });
-    expect(await turn(custom.id)).toContain("codebit_agents");
-    // The chat keeps its own choice for when the sync is turned off.
-    expect(rt.task(custom.id).subagents?.enabled).toBe(false);
-    rt.store.saveSettings({
-      ...rt.store.settings(),
-      defaultSubagents: { ...fallback, enabled: false },
-    });
-    expect(await turn(plain.id)).not.toContain("codebit_agents");
-  });
-  it("os agentes sabem quando delegar, e o Claude recebe a ferramenta carregada", async () => {
-    const options = {
-      enabled: true,
-      agent: "codex",
-      model: "gpt-6-luna",
-      effort: "xhigh",
-      max: 4,
-    } as const;
-    const label = subagentLabel(options);
-    expect(label).toBe(
-      "Codex · gpt-6-luna · esforço xhigh, até 4 ao mesmo tempo",
-    );
-    expect(
-      subagentLabel({ agent: "devin", model: "", effort: "", max: 1 }),
-    ).toBe("Devin · modelo padrão, um por vez");
-    const env = { CODEBIT_SUBAGENTS: JSON.stringify(options) };
-    const text = codebitInstructions({ codebit_agents: { env } });
-    expect(text).toContain(`em paralelo com ${label},`);
-    expect(text).toContain(
-      "prefira run_subagents aos seus sub-agentes nativos",
-    );
-    expect(text).toContain("faça você mesmo");
-    // A project that forbids delegation keeps its rule.
-    expect(text).toContain("proibirem sub-agentes ou delegação, elas valem");
-    expect(codebitInstructions({})).not.toContain("run_subagents");
-    // Claude Code would defer them behind its tool search.
-    const internal = { codebit_agents: { command: "x", args: [], env } };
-    const user = {
-      id: "u",
-      name: "meu",
-      agent: "both",
-      enabled: true,
-      transport: "stdio",
-      command: "c",
-      args: [],
-      env: {},
-    } as any;
-    const claude = mcpFor("claude", [user], internal);
-    expect(claude.codebit_agents.alwaysLoad).toBe(true);
-    expect(claude.codebit_meu).not.toHaveProperty("alwaysLoad");
-    const codex = mcpFor("codex", [], internal);
-    expect(codex.codebit_agents).toMatchObject({ tool_timeout_sec: 3600 });
-    expect(codex.codebit_agents).not.toHaveProperty("alwaysLoad");
-    // Each session carries the sub-agents of the moment.
-    const rt = await runtime(["codex"]);
-    rt.store.saveSettings({
-      ...rt.store.settings(),
-      defaultSubagents: options,
-    });
-    rt.bridgeConfig = (_id, kind, extra = {}) => ({
-      command: "node",
-      args: [kind],
-      env: extra,
-    });
-    const configs: any[] = [];
-    const create = (rt as any).createSession.bind(rt);
-    (rt as any).createSession = (...args: any[]) => {
-      configs.push(args[2]);
-      return create(...args);
-    };
-    const t = await rt.createTask({ title: "Delegar", agent: "codex" });
-    await rt.send(t.id, "GUIDE");
-    await idle(rt, t.id);
-    expect(JSON.parse(configs[0].codebit_agents.env.CODEBIT_SUBAGENTS)).toEqual(
-      options,
-    );
-    expect(lastReply(rt, t.id).text).toContain(label);
   });
   it("excluir apaga histórico, imagens, anexos e plano; pastas só quando pedido", async () => {
     const rt = await runtime(["codex"]);
@@ -1120,6 +937,19 @@ describe("confirmação antes de apagar", () => {
   });
 });
 describe("imagens pelos agentes", () => {
+  it("MCP salva GIF sem converter a animação e retorna seus metadados", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "GIF", agent: "codex" });
+    rt.images.generate = async (id, prompt, options) => rt.images.save(id, prompt, options, animatedGif);
+    const result = await rt.imageTool(t.id, { prompt: "Piscar", outputFormat: "gif", frameCount: 2, frameDurationMs: 100, saveAs: "animacoes/luz" });
+    const info = JSON.parse(result.content[0].text!);
+    expect(info).toMatchObject({ format: "gif", frames: 2, durationMs: 200 });
+    expect(info.savedTo).toMatch(/luz\.gif$/);
+    expect(await readFile(info.savedTo)).toEqual(animatedGif);
+    expect(result.content).toHaveLength(1);
+    await expect(rt.imageTool(t.id, { prompt: "Piscar", outputFormat: "gif", saveAs: "luz.png" })).rejects.toThrow(".gif");
+  });
+
   // A 1×1 grayscale PNG with no alpha channel.
   const opaque = () => {
     const bytes = Buffer.from(
@@ -1309,147 +1139,67 @@ describe("chat rápido", () => {
     expect(rt.quickRuns()).toHaveLength(0);
   });
 });
-describe("proteção contra repetição", () => {
-  const warnings = (rt: Runtime, id: string) =>
-    rt.store.entries(id).filter((e) => e.kind === "warning");
-  it("conta tentativas iguais sem edição e falhas seguidas", () => {
-    const g = new LoopGuard({ enabled: true, repeats: 3, failures: 3 });
-    const download = "Terminal · curl -O https://x.com/a.zip";
-    expect(g.action(download, download, false)).toBeUndefined();
-    expect(g.action(download, download, false)).toBeUndefined();
-    // Editing a file is progress: the count starts over.
-    expect(g.action("Edit · a.ts", "Edit · a.ts", true)).toBeUndefined();
-    expect(g.action(download, download, false)).toBeUndefined();
-    expect(g.action(download, download, false)).toBeUndefined();
-    expect(g.action(download, download, false)).toContain("3 vezes");
-    // Reading or polling repeats freely.
-    for (let i = 0; i < 5; i++)
-      expect(g.action("Read · {}", "Read · a.ts", false)).toBeUndefined();
-    expect(g.outcome(false)).toBeUndefined();
-    expect(g.outcome(false)).toBeUndefined();
-    expect(g.outcome(true)).toBeUndefined();
-    expect(g.outcome(false)).toBeUndefined();
-    expect(g.outcome(false)).toBeUndefined();
-    expect(g.outcome(false)).toContain("3 ações seguidas falharam");
-  });
-  it("Codex repetindo o mesmo download é parado e o motivo vai na próxima mensagem", async () => {
-    const rt = await runtime(["codex"]);
-    const notices: string[] = [];
-    rt.attention = (n) => notices.push(n.body);
-    const t = await rt.createTask({ title: "Download", agent: "codex" });
-    await rt.send(t.id, "LOOP");
-    await eventually(() => rt.task(t.id).status === "interrupted");
-    const [warning] = warnings(rt, t.id);
-    expect(warning.title).toBe("Ação interrompida pelo Codebit");
-    expect(warning.text).toContain("tentada 4 vezes");
-    expect(warning.text).toContain(
-      "Start-Process https://exemplo.com/arquivo.zip",
-    );
-    // It stopped at the limit, not after all six attempts.
-    const attempts = rt.store
-      .entries(t.id)
-      .filter(
-        (e) => e.kind === "activity" && e.text.includes("Start-Process"),
-      ).length;
-    expect(attempts).toBe(4);
-    expect(notices).toContain(
-      "Parei o agente: uma ação se repetia sem sucesso.",
-    );
-    await rt.send(t.id, "ECHO baixe você mesmo");
-    await idle(rt, t.id);
-    expect(lastReply(rt, t.id).text).toContain(
-      "[Codebit] Sua execução anterior foi interrompida automaticamente porque a mesma ação foi tentada 4 vezes",
-    );
-    expect(rt.task(t.id).guardNote).toBeUndefined();
-  });
-  it("rodar os testes de novo depois de cada edição não é repetição", async () => {
-    const rt = await runtime(["codex"]);
-    const t = await rt.createTask({ title: "TDD", agent: "codex" });
-    await rt.send(t.id, "TDD");
-    await idle(rt, t.id);
-    expect(warnings(rt, t.id)).toHaveLength(0);
-  });
-  it("o resultado de cada ação marca a linha dela na conversa", async () => {
-    const rows = (rt: Runtime, id: string) =>
-      rt.store.entries(id).filter((e) => e.kind === "activity");
-    const codex = await runtime(["codex"]);
-    const ok = await codex.createTask({ title: "TDD", agent: "codex" });
-    await codex.send(ok.id, "TDD");
-    await idle(codex, ok.id);
-    expect(rows(codex, ok.id).length).toBeGreaterThan(0);
-    expect(rows(codex, ok.id).every((e) => e.ok === true)).toBe(true);
-    const claude = await runtime(["claude"]);
-    const failed = await claude.createTask({
-      title: "Falhas",
-      agent: "claude",
-    });
-    await claude.send(failed.id, "FAILS");
-    await eventually(() => claude.task(failed.id).status === "interrupted");
-    const settled = rows(claude, failed.id).filter((e) => e.ok !== undefined);
-    expect(settled.length).toBeGreaterThanOrEqual(6);
-    expect(settled.every((e) => e.ok === false)).toBe(true);
-  });
-  it("Claude repetindo o comando com descrições diferentes é parado", async () => {
-    const rt = await runtime(["claude"]);
-    const t = await rt.createTask({ title: "Repete", agent: "claude" });
-    await rt.send(t.id, "REPEAT");
-    await eventually(() => rt.task(t.id).status === "interrupted");
-    expect(warnings(rt, t.id)[0].text).toContain("tentada 4 vezes");
-  });
-  it("Claude com falhas seguidas é parado", async () => {
-    const rt = await runtime(["claude"]);
-    const t = await rt.createTask({ title: "Falhas", agent: "claude" });
-    await rt.send(t.id, "FAILS");
-    await eventually(() => rt.task(t.id).status === "interrupted");
-    expect(warnings(rt, t.id)[0].text).toContain("6 ações seguidas falharam");
-  });
-  it("sub-agente preso é parado e o agente principal é orientado a perguntar", async () => {
-    const rt = await runtime(["codex"]);
-    const parent = await rt.createTask({ title: "Pai", agent: "codex" });
-    rt.updateTask(parent.id, {
-      subagents: {
-        enabled: true,
-        agent: "codex",
-        model: "",
-        effort: "",
-        max: 1,
-      },
-    });
-    await rt.send(parent.id, "HOLD");
-    await eventually(() => rt.task(parent.id).status === "running");
-    const result = await rt.subagentTool(parent.id, {
-      tasks: [{ prompt: "LOOP" }],
-    });
-    const [row] = JSON.parse(result.content[0].text);
-    expect(row.error).toContain("O Codebit interrompeu este sub-agente");
-    expect(row.error).toContain("explique o problema ao usuário");
-    expect(warnings(rt, parent.id)[0].title).toBe(
-      "Sub-agente interrompido pelo Codebit",
-    );
-    await rt.interrupt(parent.id);
-  });
-  it("desligada nas configurações, não interrompe", async () => {
-    const rt = await runtime(["codex"]);
-    rt.store.saveSettings({
-      ...rt.store.settings(),
-      loopGuard: { enabled: false, repeats: 4, failures: 6 },
-    });
-    const t = await rt.createTask({ title: "Livre", agent: "codex" });
-    await rt.send(t.id, "LOOP");
-    await eventually(
-      () =>
-        rt.store
-          .entries(t.id)
-          .filter(
-            (e) => e.kind === "activity" && e.text.includes("Start-Process"),
-          ).length === 6,
-    );
-    expect(rt.task(t.id).status).toBe("running");
-    expect(warnings(rt, t.id)).toHaveLength(0);
-    await rt.interrupt(t.id);
-  });
-});
 describe("plano no modo Planejar", () => {
+  it("falha ao mudar permissões mantém plano pendente e permite nova aprovação", async () => {
+    const rt = await runtime(["claude"]);
+    const t = await rt.createTask({ title: "Plano", agent: "claude" });
+    rt.updateTask(t.id, { mode: "plan" });
+    await rt.send(t.id, "PLAN");
+    await eventually(() => rt.task(t.id).status === "waiting" && !!rt.task(t.id).plan);
+    const session = (rt as any).sessions.get(t.id) as AgentSession;
+    const change = vi.spyOn(session, "setMode").mockRejectedValue(new Error("Modo não disponível"));
+    const revision = rt.task(t.id).plan!.revision!;
+    await expect(rt.approvePlan(t.id, revision)).rejects.toThrow("Modo não disponível");
+    expect(rt.task(t.id).mode).toBe("plan");
+    expect(rt.task(t.id).status).toBe("waiting");
+    expect(rt.store.entries(t.id).some(e => e.request?.plan && !e.resolved)).toBe(true);
+    change.mockRestore();
+    await rt.approvePlan(t.id, revision);
+    await idle(rt, t.id);
+    expect(rt.task(t.id).mode).toBe("bypass");
+  });
+  it("Claude: após pedir mudanças, aprova o plano revisado sem novo ExitPlanMode", async () => {
+    const rt = await runtime(["claude"]);
+    const t = await rt.createTask({ title: "Revisar plano", agent: "claude" });
+    rt.updateTask(t.id, { mode: "plan" });
+    await rt.send(t.id, "PLAN");
+    await eventually(() => rt.task(t.id).status === "waiting" && !!rt.task(t.id).plan);
+    const original = rt.task(t.id).plan!;
+    const request = rt.store.entries(t.id).findLast(e => e.request?.plan)!;
+    rt.respond(t.id, request.id, { decision: "decline" });
+    await idle(rt, t.id);
+    await rt.send(t.id, "ECHO # Plano revisado\n\n1. Preservar os dados\n2. Conferir o resultado");
+    await idle(rt, t.id);
+    const revised = rt.task(t.id).plan!;
+    expect(revised.text).toContain("Preservar os dados");
+    expect(revised.revision).not.toBe(original.revision);
+    expect(rt.store.entries(t.id).filter(e => e.request?.plan && !e.resolved)).toHaveLength(0);
+    await expect(rt.approvePlan(t.id, original.revision!)).rejects.toThrow("mudou");
+    await rt.approvePlan(t.id, revised.revision!);
+    expect(rt.task(t.id).mode).toBe("bypass");
+    await idle(rt, t.id);
+    expect(rt.store.entries(t.id).filter(e => e.kind === "user").at(-1)?.text).toContain(revised.text);
+    await rt.send(t.id, "MODE");
+    await idle(rt, t.id);
+    expect(JSON.parse(lastReply(rt, t.id).text).permissionMode).toBe("bypassPermissions");
+  });
+  it("Codex: aprova plano salvo e recusa aprovação enquanto há mudanças em andamento", async () => {
+    const rt = await runtime(["codex"]);
+    rt.store.saveSettings({ ...rt.store.settings(), defaultMode: "plan" });
+    const t = await rt.createTask({ title: "Plano", agent: "codex" });
+    await rt.send(t.id, "Planeje");
+    await idle(rt, t.id);
+    const revision = rt.task(t.id).plan!.revision!;
+    await rt.send(t.id, "HOLD");
+    await expect(rt.approvePlan(t.id, revision)).rejects.toThrow("Aguarde");
+    await rt.interrupt(t.id);
+    await expect(rt.approvePlan(t.id, revision)).rejects.toThrow("última orientação");
+    await rt.send(t.id, "ECHO # Plano atual");
+    await idle(rt, t.id);
+    await rt.approvePlan(t.id, rt.task(t.id).plan!.revision!);
+    expect(rt.task(t.id).mode).toBe("execute");
+    await idle(rt, t.id);
+  });
   it("Claude: o plano vai para o painel como .md e aprovar muda o modo", async () => {
     const rt = await runtime(["claude"]);
     const shown: string[] = [];
@@ -1884,6 +1634,186 @@ describe("workflows de imagens", () => {
     expect(bound["3"].inputs.latent_image).toEqual(["11", 0]);
   });
 });
+describe("transferência de contexto", () => {
+  it.each(["codex", "claude", "devin"] as const)(
+    "%s: o agente de origem prepara o prompt antes da criação da tarefa",
+    async (agent) => {
+      const rt = await runtime([agent]);
+      const t = await rt.createTask({ title: "Trabalho em andamento", agent });
+      await rt.send(t.id, "Precisamos preservar as decisões da conversa.");
+      await idle(rt, t.id);
+      const nativeId = rt.task(t.id).nativeId;
+      const before = rt.store.entries(t.id);
+      const summary = await rt.handoffSummary(t.id);
+      expect(summary).toContain(`Prompt preparado pelo agente ${agent}`);
+      expect(summary).not.toContain("Contexto visível");
+      expect(rt.task(t.id)).toMatchObject({ status: "idle", nativeId, agent });
+      expect(rt.store.entries(t.id).slice(0, before.length)).toEqual(before);
+      expect(rt.store.all<Task>("task")).toHaveLength(1);
+      const edited = summary + "\nComece pelos testes pendentes.";
+      const result = await rt.handoff(
+        t.id,
+        agent === "codex" ? "claude" : "codex",
+        edited,
+      );
+      expect(result.draft).toBe(edited);
+      expect(result.task).toMatchObject({
+        parentId: t.id,
+        cwd: t.cwd,
+        status: "idle",
+      });
+      expect(result.task.nativeId).toBeUndefined();
+      expect(
+        rt.store.entries(result.task.id).some((e) => e.kind === "user"),
+      ).toBe(false);
+    },
+  );
+  it("retoma a sessão nativa da origem e preserva seu plano", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "HANDOFF_INSPECT", agent: "codex" });
+    const request = rt.entry(t.id, "user", "Prepare um plano.");
+    const plan = {
+      text: "Plano original aprovado para revisão",
+      path: "original.md",
+      agent: "codex" as const,
+      at: "hoje",
+      sourceEntryId: request.id,
+    };
+    rt.updateTask(t.id, { nativeId: "original-thread", mode: "plan", plan });
+    const result = JSON.parse(await rt.handoffSummary(t.id));
+    expect(result.resumed).toBe("original-thread");
+    expect(result.mode.sandbox).toBe("read-only");
+    expect(result.prompt).toContain(plan.text);
+    expect(rt.task(t.id).plan).toEqual(plan);
+    expect(rt.task(t.id).mode).toBe("plan");
+    await rt.approvePlan(t.id, plan.at);
+    await idle(rt, t.id);
+    expect(rt.task(t.id).mode).toBe("bypass");
+  });
+  it("sem sessão nativa, inclui o início da conversa e exclui pensamentos internos", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "HANDOFF_INSPECT", agent: "codex" });
+    rt.entry(
+      t.id,
+      "user",
+      "Requisito inicial: preservar compatibilidade da API.",
+    );
+    rt.entry(t.id, "thought", "PENSAMENTO_INTERNO_NAO_TRANSFERIR");
+    for (let i = 0; i < 12; i++)
+      rt.entry(t.id, "assistant", `Decisão ${i}: ${"x".repeat(2000)}`, {
+        agent: "codex",
+      });
+    const result = JSON.parse(await rt.handoffSummary(t.id));
+    expect(result.prompt).toContain(
+      "Requisito inicial: preservar compatibilidade da API.",
+    );
+    expect(result.prompt).toContain("Decisão 11");
+    expect(result.prompt).not.toContain("PENSAMENTO_INTERNO_NAO_TRANSFERIR");
+  });
+  it("inclui o contexto que a origem ainda não viu depois de uma troca de agente", async () => {
+    const rt = await runtime(["codex", "claude"]);
+    const t = await rt.createTask({ title: "HANDOFF_INSPECT", agent: "codex" });
+    rt.updateTask(t.id, { nativeId: "original-thread" });
+    rt.entry(t.id, "assistant", "Primeira decisão", { agent: "codex" });
+    rt.updateTask(t.id, { agent: "claude" });
+    rt.entry(t.id, "user", "Nova orientação: priorize a correção do login.");
+    rt.entry(t.id, "assistant", "Correção de login preparada", {
+      agent: "claude",
+    });
+    rt.updateTask(t.id, { agent: "codex" });
+    const result = JSON.parse(await rt.handoffSummary(t.id));
+    expect(result.resumed).toBe("original-thread");
+    expect(result.prompt).toContain(
+      "Nova orientação: priorize a correção do login.",
+    );
+    expect(result.prompt).toContain("Correção de login preparada");
+    expect(rt.task(t.id).contextPending).toBe(false);
+  });
+  it("pede o prompt de transferência sem iniciar o Revisor", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({
+      title: "Preparar transferência",
+      agent: "codex",
+    });
+    rt.updateTask(t.id, { reviewer: { enabled: true, agent: "devin", model: "", effort: "" } });
+    expect(await rt.handoffSummary(t.id)).toContain(
+      "Prompt preparado pelo agente codex",
+    );
+    expect(rt.task(t.id).review).toBeUndefined();
+    expect(rt.task(t.id).reviewer?.enabled).toBe(true);
+  });
+  it("bloqueia cliques e envios concorrentes e permite cancelar e tentar novamente", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "HOLD", agent: "codex" });
+    const pending = rt.handoffSummary(t.id);
+    const rejected = expect(pending).rejects.toThrow("cancelada");
+    await eventually(() => !!rt.task(t.id).nativeId);
+    await expect(rt.handoffSummary(t.id)).rejects.toThrow("Encerre o turno");
+    await expect(rt.send(t.id, "Outro pedido")).rejects.toThrow(
+      "Aguarde a geração",
+    );
+    await rt.cancelHandoff(t.id);
+    await rejected;
+    expect(rt.task(t.id).status).toBe("interrupted");
+    rt.updateTask(t.id, { title: "Nova tentativa" });
+    expect(await rt.handoffSummary(t.id)).toContain(
+      "Prompt preparado pelo agente codex",
+    );
+  });
+  it("ignora respostas tardias de uma geração cancelada ao tentar novamente", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "Transferência", agent: "codex" });
+    const receive: ((event: AgentEvent) => void)[] = [];
+    vi.spyOn(rt as any, "createSession").mockImplementation(
+      (...args: any[]) => {
+        receive.push(args[3]);
+        return {
+          send: async () => {},
+          models: async () => [],
+          interrupt: async () => {},
+          close() {},
+        };
+      },
+    );
+    const first = rt.handoffSummary(t.id);
+    const rejected = expect(first).rejects.toThrow("cancelada");
+    await rt.cancelHandoff(t.id);
+    await rejected;
+    const second = rt.handoffSummary(t.id);
+    receive[0]({ type: "text", text: "Prompt antigo" });
+    receive[0]({ type: "done" });
+    expect(rt.task(t.id).status).toBe("running");
+    receive[1]({ type: "text", text: "Prompt da nova tentativa" });
+    receive[1]({ type: "done" });
+    expect(await second).toBe("Prompt da nova tentativa");
+  });
+  it("não substitui uma falha ou resposta vazia por um prompt automático", async () => {
+    const rt = await runtime(["codex"]);
+    const t = await rt.createTask({ title: "HANDOFF_EMPTY", agent: "codex" });
+    await expect(rt.handoffSummary(t.id)).rejects.toThrow(
+      "não retornou um prompt",
+    );
+    rt.updateTask(t.id, { title: "FAILTURN" });
+    await expect(rt.handoffSummary(t.id)).rejects.toThrow();
+    expect(rt.task(t.id).status).toBe("failed");
+    expect(rt.store.all<Task>("task")).toHaveLength(1);
+    await expect(rt.handoff(t.id, "claude", " ")).rejects.toThrow("está vazio");
+  });
+  it("respeita a confiança no projeto antes de pedir o prompt ao agente", async () => {
+    const rt = await runtime(["codex"]);
+    const project = await rt.project(await temp());
+    const t = await rt.createTask({
+      title: "Transferência",
+      agent: "codex",
+      projectId: project.id,
+    });
+    await expect(rt.handoffSummary(t.id)).rejects.toThrow(
+      "Confirme a confiança",
+    );
+    expect(rt.task(t.id).status).toBe("idle");
+    expect(rt.store.entries(t.id)).toHaveLength(0);
+  });
+});
 describe("pensamentos", () => {
   it("cada agente mostra o que pensa antes da resposta, numa entrada à parte", async () => {
     const rt = await runtime(["codex", "claude", "devin"]);
@@ -1905,8 +1835,6 @@ describe("pensamentos", () => {
         kinds.lastIndexOf("assistant"),
       );
       expect(lastReply(rt, t.id).text).not.toContain("Vou responder");
-      // Thoughts stay out of what goes to another agent.
-      expect(rt.handoffSummary(t.id)).not.toContain("Vou responder");
     }
   });
 });

@@ -89,6 +89,24 @@ const contextUsage = {
   },
 };
 const respondTo = (text, mode) => {
+  if (text.includes("REVIEW_FIXTURE")) {
+    if (text.includes("Revise a entrega concluída nesta pasta.")) {
+      const result = readFileSync(join(process.cwd(), "review-result.txt"), "utf8");
+      responseText = result === "42" ? "Resultado: aprovado\n\nVerificado: review-result.txt contém 42.\n\nLimitação: não foram executados testes adicionais." : "Resultado: requer correções\n\nO arquivo não contém 42.";
+    } else {
+      writeFileSync(join(process.cwd(), "review-result.txt"), "42");
+      responseText = "Entrega concluída. O arquivo review-result.txt contém 42.";
+    }
+    return 30;
+  }
+  if (text.includes("O usuário clicou em Continuar com outro agente no Codebit.")) {
+    responseText = text.includes("HANDOFF_EMPTY") ? ""
+      : text.includes("HANDOFF_INSPECT")
+        ? JSON.stringify({ agent: dialect, resumed: threadParams.threadId ?? null, mode, prompt: text })
+        : `Continue o trabalho a partir das decisões desta conversa. Prompt preparado pelo agente ${dialect}.`;
+    return text.includes("SLOW") ? 600 : 30;
+  }
+  if (text.includes("ACCESS_CHECK")) responseText = `access:${(dialect === "codex" ? process.env.CODEX_API_KEY : process.env.ANTHROPIC_API_KEY) ? "api" : "subscription"}`;
   if (text.includes("MODE")) responseText = JSON.stringify(mode);
   if (text.includes("ECHO")) responseText = text;
   // ENVVAR:NAME answers with that variable of the agent's process.
@@ -162,9 +180,9 @@ if (dialect === "devin" && process.argv[3] === "skills") {
   );
   process.exit(0);
 }
-const devin = { mode: "accept-edits", model: "swe-2-high", prompt: null };
+const devin = { mode: "accept-edits", model: "swe-2-high", prompt: null, effort: "" };
 const devinModels = [
-  { id: "model", options: [{ value: "swe-2-high", name: "SWE-2 High" }] },
+  { id: "model", options: [{ value: "swe-2-high", name: "SWE-2 High" }, { value: "swe-2-flash-medium", name: "SWE-2 Flash" }] },
 ];
 // THINK in the prompt: the answer comes after a thought in two parts.
 let thinking = false;
@@ -503,8 +521,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       reply({ configOptions: devinModels });
     }
     if (m.method === "session/set_config_option") {
-      devin.model = m.params.value;
-      reply({ configOptions: devinModels });
+      if (m.params.configId === "model") {
+        if (!devinModels[0].options.some(o => o.value === m.params.value)) {
+          out({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "Invalid params", data: `Invalid model: ${m.params.value}` } });
+          return;
+        }
+        devin.model = m.params.value;
+      } else devin.effort = m.params.value;
+      reply({ configOptions: [...devinModels, { id: "thought_level", options: ["medium", "high", "max"].map(value => ({ value })) }] });
     }
     if (m.method === "session/set_mode") {
       devin.mode = m.params.modeId;
@@ -513,7 +537,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (m.method === "session/prompt") {
       devin.prompt = m.id;
       const text = m.params.prompt[0].text;
-      const delay = respondTo(text, { mode: devin.mode, model: devin.model });
+      const delay = respondTo(text, { mode: devin.mode, model: devin.model, ...(devin.effort ? { effort: devin.effort } : {}) });
       if (text.includes("EDIT"))
         devinUpdate({
           sessionUpdate: "tool_call",
@@ -730,6 +754,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       out({ id: m.id, result: { turn: { id: "turn-1" } } });
       out({ method: "turn/started", params: { turn: { id: "turn-1" } } });
       const text = m.params.input[0].text;
+      if (text.includes("SUBSCRIPTION_QUOTA") && !process.env.CODEX_API_KEY) {
+        out({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error: { message: "Subscription exhausted", codexErrorInfo: "usageLimitExceeded" } } } });
+        return;
+      }
       if (text.includes("OPTIONS"))
         responseText = JSON.stringify({
           model: m.params.model,
@@ -741,6 +769,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       if (text.includes("GUIDE"))
         responseText = threadParams.developerInstructions;
+      // The model provider of the thread and the -c overrides it came with.
+      if (text.includes("PROVIDER"))
+        responseText = JSON.stringify({
+          modelProvider: threadParams.modelProvider,
+          model: m.params.model ?? threadParams.model ?? null,
+          overrides: process.argv.filter((_, i, all) => all[i - 1] === "-c"),
+          keyInEnv: !!process.env.VENICE_API_KEY,
+        });
       if (text.includes("WHERE"))
         responseText = JSON.stringify({
           resumed: threadParams.threadId ?? null,
@@ -1003,6 +1039,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         model: "test-model",
       });
       userMessages++;
+      if (text.includes("SUBSCRIPTION_QUOTA") && !process.env.ANTHROPIC_API_KEY) {
+        out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: Math.floor(Date.now() / 1000) + 60 } });
+        out({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "Subscription exhausted" }] } });
+        out({ type: "result", is_error: true, errors: ["Subscription exhausted"] });
+        return;
+      }
       if (text.includes("COUNT")) responseText = `mensagens:${userMessages}`;
       const flag = (name) =>
         process.argv.includes(name)

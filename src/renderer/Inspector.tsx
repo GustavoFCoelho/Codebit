@@ -27,6 +27,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, artifactUrl, fileName, fileUrl } from "./api";
 import { MarkdownLink, markdownUrl } from "./mentions";
+import { tr, useLanguage } from "./i18n";
 import type { Artifact, Task } from "../shared/types";
 import { agentNames, imageProviderNames } from "../shared/types";
 (self as any).MonacoEnvironment = {
@@ -159,6 +160,7 @@ function decorateDiff(
   }
   return editor.createDecorationsCollection(decorations);
 }
+import { ReviewerPanel } from "./Reviewer";
 export function Inspector({
   task,
   artifacts,
@@ -196,6 +198,7 @@ export function Inspector({
   setDraft: (s: string) => void;
   imageProgress: string;
 }) {
+  useLanguage();
   const [diff, setDiff] = useState({
     git: false,
     diff: "",
@@ -274,16 +277,17 @@ export function Inspector({
   return (
     <aside className="inspector">
       <div className="panel-tabs">
-        {["Alterações", "Arquivos", "Terminal", "Imagens", "Plano"].map((t) => (
+        {["Alterações", "Arquivos", "Terminal", "Imagens", "Plano", "Revisor"].map((t) => (
           <button
             key={t}
             className={tab === t ? "selected" : ""}
             onClick={() => setTab(t)}
           >
-            {t}
+            {tr(t)}
           </button>
         ))}
       </div>
+      {tab === "Revisor" && <ReviewerPanel task={task} run={run} />}
       {tab === "Alterações" && (
         <div className="diff-panel">
           <div className="panel-heading">
@@ -568,9 +572,10 @@ export function Inspector({
                   Copiar
                 </button>
               </div>
-              {planRequest && (
+              {(planRequest || (task.mode === "plan" && ["idle", "interrupted"].includes(task.status))) && (
                 <div className="plan-decision">
-                  <span>O agente espera sua decisão sobre este plano.</span>
+                  <span>{planRequest ? "O agente espera sua decisão sobre este plano." : "Revise esta versão. Você pode aprovar ou enviar novas mudanças pela conversa."}</span>
+                  {planRequest && (
                   <button
                     className="quiet compact"
                     onClick={() =>
@@ -585,14 +590,14 @@ export function Inspector({
                   >
                     Continuar planejando
                   </button>
+                  )}
                   <button
                     className="primary compact"
                     onClick={() =>
                       void run(() =>
-                        api("task.respond", {
+                        api("task.approvePlan", {
                           id: task.id,
-                          entryId: planRequest,
-                          value: { decision: "accept" },
+                          revision: task.plan!.revision ?? task.plan!.at,
                         }),
                       )
                     }
@@ -749,10 +754,33 @@ export function Inspector({
               <span>Modelo</span>
               <strong>{task.images.model || "Não selecionado"}</strong>
             </div>
-            <div className="property">
-              <span>Formato</span>
-              <strong>PNG</strong>
-            </div>
+            <label>
+              Formato de saída
+              <select aria-label="Formato de saída" value={task.images.outputFormat ?? "png"}
+                onChange={(e) => void run(() => patch({ images: {
+                  ...task.images, outputFormat: e.target.value as "png" | "gif",
+                  frameCount: undefined, frameDurationMs: undefined,
+                  ...(e.target.value === "gif" ? { size: "auto", background: "opaque" as const } : {}),
+                } }))}>
+                <option value="png">PNG · Imagem estática</option>
+                <option value="gif" disabled={task.images.provider === "comfyui" || task.images.provider === "venice" || (task.images.provider === "openai" && !/^gpt-image-2\.6-(flare|sunburst)$/.test(task.images.model))}>GIF · Animação</option>
+              </select>
+            </label>
+            {task.images.outputFormat === "gif" && <>
+              <label>Quadros do GIF
+                <select aria-label="Quadros do GIF" value={task.images.frameCount ?? 9}
+                  onChange={(e) => void run(() => patch({ images: { ...task.images, frameCount: Number(e.target.value) } }))}>
+                  {Array.from({ length: 15 }, (_, i) => i + 2).map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              <label>Duração por quadro (ms)
+                <select aria-label="Duração por quadro (ms)" value={task.images.frameDurationMs ?? 200}
+                  onChange={(e) => void run(() => patch({ images: { ...task.images, frameDurationMs: Number(e.target.value) } }))}>
+                  {Array.from({ length: 199 }, (_, i) => 20 + i * 10).map((n) => <option key={n} value={n}>{n} ms</option>)}
+                </select>
+              </label>
+              <p className="help">Descreva o movimento e o loop no prompt. Use dimensões automáticas para respeitar o limite de pixels. Na API, requer acesso a GIF no GPT Image 2.6; pelo Codex, depende do CLI e da conta.</p>
+            </>}
             <label>
               Dimensões
               <select
@@ -788,12 +816,14 @@ export function Inspector({
                   }
                 >
                   <option value="auto">Automático</option>
-                  <option value="transparent">Transparente</option>
+                  <option value="transparent" disabled={task.images.outputFormat === "gif"}>Transparente</option>
                   <option value="opaque">Opaco</option>
                 </select>
               </label>
             )}
-            {task.images.provider === "openai" && (
+            {/* Venice: only the models that offer quality levels use it. */}
+            {(task.images.provider === "openai" ||
+              task.images.provider === "venice") && (
               <label>
                 Qualidade
                 <select

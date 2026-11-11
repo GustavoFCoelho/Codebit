@@ -1,5 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { launch } from "../process";
+import { apiAuthArgs } from "./api-auth";
+import { quotaFailure } from "./subscription-fallback";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Installation } from "../../shared/types";
 export class JsonLines {
@@ -53,7 +55,7 @@ export class Channel {
     receive: (v: any) => void,
     fail: (e: Error) => void,
   ) {
-    this.child = launch(i.command, [...i.args, ...args], cwd, i.env);
+    this.child = launch(i.command, [...i.args, ...args, ...apiAuthArgs(i)], cwd, i.env);
     // Codex App Server and ACP are both JSON-RPC; ACP requires the version tag.
     const rpc = dialect !== "claude";
     const lines = new JsonLines((msg) => {
@@ -71,11 +73,14 @@ export class Channel {
         clearTimeout(p.timer);
         if (response.error || response.subtype === "error")
           p.reject(
-            new Error(
+            Object.assign(new Error(
               typeof response.error === "string"
                 ? response.error
-                : response.error?.message || "O CLI recusou a solicitação.",
-            ),
+                : [response.error?.message || "O CLI recusou a solicitação.",
+                    this.dialect === "acp" && typeof response.error?.data === "string"
+                      ? response.error.data.replace(/(?:sk-|Bearer\s+)\S+/g, "[segredo omitido]")
+                      : ""].filter(Boolean).join(": "),
+            ), { quotaExceeded: quotaFailure(response.error?.message || "", response.error?.data?.codexErrorInfo ?? response.error?.codexErrorInfo) }),
           );
         else p.resolve(rpc ? response.result : response.response);
         return;

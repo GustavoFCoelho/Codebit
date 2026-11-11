@@ -2,6 +2,7 @@ import { Channel } from "./protocol";
 import { nativeModels } from "./models";
 import { codexSkills } from "./catalog";
 import { codexWindows } from "./quota";
+import { quotaFailure } from "./subscription-fallback";
 import { codebitInstructions } from "../extensions";
 import type {
   AgentEvent,
@@ -25,8 +26,10 @@ export class CodexSession implements AgentSession {
   private commands = new Set<string>();
   private children = new Set<string>();
   private background = 0;
+  // Files of each change Codex announced, to check its approval.
+  private changes = new Map<string, string[]>();
   constructor(
-    i: Installation,
+    private i: Installation,
     private task: Task,
     mcp: Record<string, any>,
     private emit: (event: AgentEvent) => void,
@@ -52,6 +55,12 @@ export class CodexSession implements AgentSession {
     });
     this.channel.send({ method: "initialized" });
     const params = {
+      modelProvider:
+        this.i.agent === "venice"
+          ? "codebit_venice"
+          : this.i.env?.CODEX_API_KEY
+            ? "codebit_api"
+            : "openai",
       cwd: this.task.cwd,
       model: this.task.model || null,
       approvalPolicy: this.task.mode === "bypass" ? "never" : "on-request",
@@ -70,6 +79,10 @@ export class CodexSession implements AgentSession {
           // Delegation is provided only by Codebit's gated MCP tool.
           ["agents.enabled", false],
           ["features.multi_agent", false],
+          // Threads created by earlier Codebit builds may retain this MCP.
+          ["mcp_servers.codebit_agents.enabled", false],
+          // Codex still requires a valid transport for a disabled server.
+          ["mcp_servers.codebit_agents.command", process.execPath],
         ],
       ),
       developerInstructions: codebitInstructions(mcp, this.guidelines),
@@ -220,6 +233,7 @@ export class CodexSession implements AgentSession {
         });
       if (i?.type === "fileChange") {
         const files = (i.changes || []).map((c: any) => c.path);
+        this.changes.set(i.id, files);
         this.emit({
           type: "activity",
           text: `Alterar arquivos · ${files.join(", ")}`,
@@ -272,7 +286,12 @@ export class CodexSession implements AgentSession {
         data: p.item.result || undefined,
         path: p.item.savedPath,
       });
-    if (msg.method === "account/rateLimits/updated" && p.rateLimits)
+    // The limits of the ChatGPT login, which the Venice agent does not use.
+    if (
+      msg.method === "account/rateLimits/updated" &&
+      p.rateLimits &&
+      this.i.agent !== "venice"
+    )
       this.emit({ type: "quota", windows: codexWindows(p.rateLimits) });
     if (msg.method === "thread/tokenUsage/updated" && p.tokenUsage?.last)
       this.emit({
@@ -293,11 +312,11 @@ export class CodexSession implements AgentSession {
       // the session open.
       this.reportBackground();
       if (p.turn?.error)
-        this.emit({ type: "error", text: p.turn.error.message });
+        this.emit({ type: "error", text: p.turn.error.message, quotaExceeded: quotaFailure(p.turn.error.message, p.turn.error.codexErrorInfo) });
       else this.emit({ type: "done" });
     }
     if (msg.method === "error" && !p.willRetry)
-      this.emit({ type: "error", text: p.error?.message || "Falha no Codex." });
+      this.emit({ type: "error", text: p.error?.message || "Falha no Codex.", quotaExceeded: quotaFailure(p.error?.message || "", p.error?.codexErrorInfo) });
   }
   private child(msg: any) {
     const p = msg.params;
@@ -406,6 +425,8 @@ export class CodexSession implements AgentSession {
     this.requests.delete(id);
   }
   async models(): Promise<Model[]> {
+    // The CLI lists OpenAI's models; the Venice catalog comes from its API.
+    if (this.i.agent === "venice") return [];
     await this.ready;
     const all: Model[] = [];
     let cursor: string | null = null;

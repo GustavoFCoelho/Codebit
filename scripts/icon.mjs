@@ -1,6 +1,8 @@
-// Draws the Codebit mark (the green </> used in the app) as build/icon.svg,
-// build/icon.png (256 px) and build/icon.ico (16–256 px). Small sizes get a
-// bigger, bolder glyph so it stays readable in the taskbar.
+// Draws the Codebit mark as build/icon.svg, build/icon.png (256 px) and
+// build/icon.ico (16–256 px): a "C" shaped like the code bracket "<" with one
+// glowing bit in its opening. Small sizes get a bigger glyph, without the
+// border and the glow, so it stays readable in the taskbar. The app draws
+// the same glyph in src/renderer/Mark.tsx.
 // Run with: npm run icon
 import { app, BrowserWindow } from "electron";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -10,22 +12,26 @@ const out = join(dirname(fileURLToPath(import.meta.url)), "..", "build");
 const sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 function svg(size) {
   const small = size <= 32;
-  // Glyph box inside the 256 canvas and stroke width in lucide's 24 units.
-  const pad = small ? 34 : 48;
-  const stroke = size <= 20 ? 3.1 : small ? 2.7 : size <= 64 ? 2.3 : 2;
-  const scale = (256 - pad * 2) / 24;
+  // The glyph grows around the center of the 256 canvas.
+  const scale = size <= 20 ? 1.22 : small ? 1.14 : 1;
+  const glow = small
+    ? ""
+    : `<rect x="150" y="113" width="30" height="30" rx="6" fill="#64ce8e" opacity="0.55" filter="url(#glow)"/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#1c2b24"/>
       <stop offset="1" stop-color="#0f1417"/>
     </linearGradient>
+    <filter id="glow" x="-1" y="-1" width="3" height="3">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
   </defs>
-  <rect x="6" y="6" width="244" height="244" rx="${small ? 44 : 56}" fill="url(#bg)" stroke="#2f5a42" stroke-width="${small ? 0 : 3}"/>
-  <g transform="translate(${pad} ${pad}) scale(${scale})" fill="none" stroke="#64ce8e" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m18 16 4-4-4-4"/>
-    <path d="m6 8-4 4 4 4"/>
-    <path d="m14.5 4-5 16"/>
+  <rect x="6" y="6" width="244" height="244" rx="${small ? 48 : 56}" fill="url(#bg)" stroke="#2f5a42" stroke-width="${small ? 0 : 3}"/>
+  <g transform="translate(128 128) scale(${scale}) translate(-128 -128)">
+    <path d="M161 68 92 112v32l69 44" fill="none" stroke="#64ce8e" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+    ${glow}
+    <rect x="150" y="113" width="30" height="30" rx="6" fill="#7fe0a6"/>
   </g>
 </svg>`;
 }

@@ -4,6 +4,8 @@ import { nativeModels } from "./models";
 import { capture } from "../process";
 import { appVersion } from "../../shared/types";
 import { deepseekModels } from "./deepseek-api";
+import { veniceTextModels } from "../venice";
+import { codexCli } from "../../shared/types";
 // Short-lived CLI process used only to query catalogs, without a conversation.
 async function probe<T>(
   installation: Installation,
@@ -12,7 +14,7 @@ async function probe<T>(
   use: (channel: Channel, init: any) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const isCodex = installation.agent === "codex";
+  const isCodex = codexCli(installation.agent);
   const channel = new Channel(
     installation,
     isCodex
@@ -31,7 +33,7 @@ async function probe<T>(
           "--strict-mcp-config",
         ],
     cwd,
-    installation.agent === "codex" ? "codex" : "claude",
+    isCodex ? "codex" : "claude",
     () => {},
     () => {},
   );
@@ -89,6 +91,11 @@ export async function probeModels(
   if (installation.agent === "deepseek")
     return deepseekModels(
       installation.env?.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY,
+      signal,
+    );
+  if (installation.agent === "venice")
+    return veniceTextModels(
+      installation.env?.VENICE_API_KEY || process.env.VENICE_API_KEY,
       signal,
     );
   if (installation.agent === "antigravity") {
@@ -179,7 +186,7 @@ export async function probeCommands(
     );
   }
   return probe(installation, cwd, undefined, (channel, init) =>
-    installation.agent === "codex"
+    codexCli(installation.agent)
       ? codexSkills(channel, cwd)
       : Promise.resolve(claudeCommands(init.commands)),
   );

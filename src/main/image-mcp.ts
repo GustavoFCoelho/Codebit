@@ -2,11 +2,13 @@ import { createInterface } from "node:readline";
 import { appVersion } from "../shared/types";
 import { answerHook } from "./agy-hook";
 import { postBridge } from "./bridge-client";
+import { discordTools } from "./discord-tools";
 const send = (id: any, result: any) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
-// The same helper serves the image, subagent or social tools of a task.
-const agents = process.env.CODEBIT_TOOLS === "agents";
+if (process.env.CODEBIT_TOOLS && !["images", "social", "discord", "hook"].includes(process.env.CODEBIT_TOOLS))
+  throw new Error("Esta ferramenta interna foi removida do Codebit.");
 const social = process.env.CODEBIT_TOOLS === "social";
+const discord = process.env.CODEBIT_TOOLS === "discord";
 const imageList = {
   type: "array",
   maxItems: 10,
@@ -16,6 +18,9 @@ const imageList = {
 };
 // What a call may choose; the provider and model stay the user's choice.
 const imageOptions = {
+  outputFormat: { type: "string", enum: ["png", "gif"], description: "Formato do arquivo. GIF animado requer GPT Image 2.6 via OpenAI; pelo Codex depende do CLI e da conta. Descreva o movimento e o loop no prompt." },
+  frameCount: { type: "integer", minimum: 2, maximum: 16, description: "Quadros do GIF (padrão 9). Use apenas com outputFormat gif." },
+  frameDurationMs: { type: "integer", minimum: 20, maximum: 2000, multipleOf: 10, description: "Milissegundos por quadro do GIF (padrão 200)." },
   aspect: {
     type: "string",
     enum: ["square", "landscape", "portrait"],
@@ -31,7 +36,7 @@ const imageOptions = {
   saveAs: {
     type: "string",
     description:
-      "Caminho .png na pasta da tarefa onde salvar uma cópia (ex.: concepts/armadura.png). Pastas são criadas e um arquivo existente é substituído.",
+      "Caminho .png ou .gif, conforme outputFormat, na pasta da tarefa onde salvar uma cópia. Pastas são criadas e um arquivo existente é substituído.",
   },
 };
 const socialTools = [
@@ -111,37 +116,10 @@ const socialTools = [
     },
   },
 ];
-const tools = social
-  ? socialTools
-  : agents
-    ? [
-        {
-          name: "run_subagents",
-          description:
-            "Delega tarefas a sub-agentes do Codebit em paralelo usando a configuração da tarefa. O Codebit verifica a permissão efetiva a cada chamada e rejeita quando a delegação está bloqueada. Use apenas para partes independentes. Os sub-agentes trabalham na mesma pasta e não veem esta conversa: descreva cada tarefa por completo, com contexto, arquivos e o que entregar, e não deixe dois editarem o mesmo arquivo. Retorna a resposta final de cada um.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              tasks: {
-                type: "array",
-                minItems: 1,
-                maxItems: 20,
-                items: {
-                  type: "object",
-                  properties: {
-                    title: { type: "string" },
-                    prompt: { type: "string" },
-                  },
-                  required: ["prompt"],
-                  additionalProperties: false,
-                },
-              },
-            },
-            required: ["tasks"],
-            additionalProperties: false,
-          },
-        },
-      ]
+const tools = discord
+  ? discordTools.map(({ risk: _, ...tool }) => tool)
+  : social
+    ? socialTools
     : [
         {
           name: "generate_image",
@@ -207,10 +185,10 @@ input?.on("line", async (line) => {
         protocolVersion: msg.params.protocolVersion,
         capabilities: { tools: {} },
         serverInfo: {
-          name: social
-            ? "codebit-social"
-            : agents
-              ? "codebit-agents"
+          name: discord
+            ? "codebit-discord"
+            : social
+              ? "codebit-social"
               : "codebit-images",
           version: appVersion,
         },
@@ -221,21 +199,22 @@ input?.on("line", async (line) => {
       if (!tools.some((t) => t.name === msg.params.name))
         throw new Error("Ferramenta desconhecida.");
       const args = msg.params.arguments;
-      if (social) {
+      if (social || discord) {
         const { ok, data } = await postBridge(
           process.env.CODEBIT_TOOL_URL!,
           process.env.CODEBIT_TOOL_TOKEN,
           JSON.stringify({ tool: msg.params.name, args: args ?? {} }),
-          // The user approves each post, which can take a while.
+          // The user approves each post and each risky Discord action,
+          // which can take a while.
           3_600_000,
         );
         if (!ok) throw new Error(data.error || "O Codebit recusou o pedido.");
         send(msg.id, data);
         return;
       }
-      if (agents ? !args?.tasks?.length : !args?.prompt)
+      if (!args?.prompt)
         throw new Error(
-          agents ? "Informe ao menos uma tarefa." : "Informe o prompt.",
+          "Informe o prompt.",
         );
       if (
         msg.params.name === "edit_image" &&
@@ -247,8 +226,8 @@ input?.on("line", async (line) => {
         process.env.CODEBIT_TOOL_URL!,
         process.env.CODEBIT_TOOL_TOKEN,
         JSON.stringify(args),
-        // Subagents can run for a long time; image jobs stop after 16 min.
-        agents ? 3_600_000 : 960000,
+        // Image jobs stop after 16 min.
+        960000,
       );
       if (!ok) throw new Error(data.error || "O Codebit recusou o pedido.");
       send(msg.id, data);

@@ -23,7 +23,6 @@ import { answerHook } from "../src/main/agy-hook";
 import { ImageBridge } from "../src/main/bridge";
 import { checkAuth, discover } from "../src/main/discovery";
 import { mcpFor, nativeMcp } from "../src/main/extensions";
-import { LoopGuard } from "../src/main/guard";
 import * as processes from "../src/main/process";
 import { Runtime } from "../src/main/runtime";
 import { Store } from "../src/main/store";
@@ -462,7 +461,6 @@ describe("AntigravitySession: decisões do hook", () => {
     const ctx = await createSession();
     for (const ServerName of [
       "codebit_images",
-      "codebit_agents",
       "codebit_social",
     ])
       expect(
@@ -1168,7 +1166,7 @@ describe("Antigravity: bridge e Runtime", () => {
   });
 });
 
-describe("Antigravity: extensões e proteção contra repetição", () => {
+describe("Antigravity: extensões", () => {
   it("mcpFor usa {url} para HTTP e preserva stdio, servidores internos e filtros", () => {
     const internal = {
       codebit_images: { command: "node", args: ["images.cjs"], env: {} },
@@ -1232,24 +1230,5 @@ describe("Antigravity: extensões e proteção contra repetição", () => {
       { name: "probe", agent: "antigravity", source: path },
       { name: "images", agent: "antigravity", source: path },
     ]);
-  });
-  it.each([
-    "read_file · x",
-    "list_dir",
-    'read_file {"Path":"x"}',
-    "list_dir: x",
-  ])("LoopGuard deixa leituras repetirem: %s", (key) => {
-    const guard = new LoopGuard({ enabled: true, repeats: 2, failures: 2 });
-    for (let i = 0; i < 5; i++)
-      expect(guard.action(key, key, false)).toBeUndefined();
-  });
-  it.each([
-    "read_file_extra · x",
-    "list_directory · x",
-    "run_command npm test",
-  ])("LoopGuard exige a fronteira do nome da ferramenta: %s", (key) => {
-    const guard = new LoopGuard({ enabled: true, repeats: 2, failures: 2 });
-    expect(guard.action(key, key, false)).toBeUndefined();
-    expect(guard.action(key, key, false)).toContain("2 vezes");
   });
 });

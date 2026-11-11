@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 export interface CaptureOptions {
+  env?: Record<string, string>;
   maxOutputBytes?: number;
   truncate?: boolean;
 }
@@ -40,7 +41,7 @@ export function capture(
   options: CaptureOptions = {},
 ): Promise<CaptureResult> {
   return new Promise((resolve, reject) => {
-    const child = launch(command, args, cwd);
+    const child = launch(command, args, cwd, options.env);
     const limit = options.maxOutputBytes ?? 8_000_000;
     const chunks: Buffer[] = [];
     let size = 0;

@@ -95,6 +95,9 @@
 .entry-batch {
   content-visibility: auto;
 }
+.entry-batch.recent {
+  content-visibility: visible;
+}
 .entry {
   margin-bottom: 22px;
   min-width: 0;
@@ -134,6 +137,10 @@
 .agent-avatar.deepseek {
   background: var(--deepseek-bg);
   color: var(--deepseek);
+}
+.agent-avatar.venice {
+  background: var(--venice-bg);
+  color: var(--venice);
 }
 .agent-avatar.antigravity {
   background: var(--antigravity-bg);
@@ -699,33 +706,6 @@
 .field-row > select {
   flex: 1;
   min-width: 0;
-}
-.subagents-popover {
-  width: 320px;
-}
-.subagent-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px 12px;
-  margin-top: 4px;
-}
-.subagent-fields label {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-2);
-}
-.subagent-fields select,
-.subagent-fields input {
-  height: 36px;
-  padding-top: 0;
-  padding-bottom: 0;
-  font-size: 13px;
-}
-.subagent-fields input[type="number"] {
-  max-width: 96px;
-}
-.settings-card .subagent-fields {
-  margin: 12px 0 0;
 }
 .settings-card > .setting-row:only-child {
   padding: 0;

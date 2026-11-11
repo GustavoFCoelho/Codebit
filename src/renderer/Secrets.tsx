@@ -20,7 +20,8 @@ const asName = (text: string) =>
     .replace(/[^A-Z0-9_]+/g, "_");
 // The agents a secret does not reach, because it would change their login.
 const blocked = (name: string): AgentId[] =>
-  agentIds.filter((agent) => secretBlockedFor(name, agent));
+  name === "CODEX_API_KEY" || name === "CLAUDE_API_KEY" ? [] :
+    agentIds.filter((agent) => secretBlockedFor(name, agent));
 export function SecretsSettings({
   snapshot,
   run,
@@ -53,7 +54,7 @@ export function SecretsSettings({
           <h3>Seus secrets</h3>
           <p className="help">
             Chaves de API e outros valores sensíveis que todas as sessões dos
-            agentes recebem como variáveis de ambiente, inclusive sub-agentes,
+            agentes recebem como variáveis de ambiente, inclusive o Revisor,
             chat rápido e o terminal do painel. O agente
             conhece só o nome e a descrição; usa o valor pela variável, como{" "}
             <code>$env:NOME</code>.
@@ -70,6 +71,9 @@ export function SecretsSettings({
           <div>
             <strong className="secret-name">{s.name}</strong>
             <small>{s.description || "Sem descrição"}</small>
+            {(s.name === "CODEX_API_KEY" || s.name === "CLAUDE_API_KEY") && (
+              <small>API do agente: usada quando a assinatura esgotar ou com Priorizar API marcado. Cobrança por consumo.</small>
+            )}
             {blocked(s.name).length > 0 && (
               <small className="amber-text">
                 Não vai para{" "}

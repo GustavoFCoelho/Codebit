@@ -36,19 +36,19 @@ import type {
   QuickRun,
   QuotaWindow,
   SavedPrompt,
-  SubagentOptions,
   Task,
 } from "../shared/types";
 import {
   agentNames,
+  codexCli,
   defaultDeleteGuard,
   defaultImages,
-  defaultLoopGuard,
   socialNetworkNames,
-  subagentsFor,
 } from "../shared/types";
-import type { SocialPreview } from "../shared/types";
+import type { RequestPrompt, SocialPreview } from "../shared/types";
 import type { SocialService } from "./social";
+import { discordReply, type DiscordService } from "./discord";
+import { discordRisk } from "./discord-tools";
 import type { SecretVault } from "./secrets";
 import { Store } from "./store";
 import { discover, checkAuth, readVersion } from "./discovery";
@@ -57,25 +57,43 @@ import { ClaudeSession } from "./agents/claude";
 import { DevinSession } from "./agents/devin";
 import { DeepseekSession } from "./agents/deepseek";
 import { deepseekModels } from "./agents/deepseek-api";
+import { veniceTextModels } from "./venice";
 import { AntigravitySession, type HookDecision } from "./agents/antigravity";
 import { probeCommands, probeModels } from "./agents/catalog";
 import { probeQuota } from "./agents/quota";
+import { SubscriptionFallback, type AccessMode } from "./agents/subscription-fallback";
+import { agentSessionEnv } from "./agents/api-auth";
 import { createWorktree, isGit, removeWorktree } from "./workspace";
-import { codexImageModel, ImageService, pngInfo } from "./images";
+import { codexImageModel, ImageService } from "./images";
+import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
 import { mcpFor } from "./extensions";
-import { LoopGuard } from "./guard";
+import { reviewSession } from "./reviewer";
+import { reviewerFor, type ReviewRun } from "../shared/reviewer";
 import type { BridgeKind } from "./bridge";
 const sessionTypes = {
   codex: CodexSession,
   claude: ClaudeSession,
   devin: DevinSession,
+  // The Codex CLI with Venice as the model provider.
+  venice: CodexSession,
 };
+// The conversation a separate read-only session belongs to.
+const roomOf = (id: string) => id.split("#")[0];
+interface HandoffSummary {
+  text: string;
+  error?: string;
+  resolve: (text: string) => void;
+  reject: (error: Error) => void;
+}
 export class Runtime {
+  private subscriptionExhaustedUntil = new Map<AgentId, number>();
   agents: AgentInfo[] = [];
   images: ImageService;
   // Social networks of the projects; set by the app, absent in some tests.
   social?: SocialService;
+  // The projects' Discord bots, like social.
+  discord?: DiscordService;
   // The user's secrets, given to every agent session; set by the app.
   secrets?: SecretVault;
   // What an agent sees of the image it made: the app sends a reduced copy,
@@ -84,25 +102,18 @@ export class Runtime {
     mimeType: "image/png",
     data: bytes.toString("base64"),
   });
-  // Posts waiting for the user's approval, by their chat request id.
-  private socialRequests = new Map<
+  // Posts and Discord actions waiting for the user's approval, by their
+  // chat request id.
+  private approvals = new Map<
     string,
     { taskId: string; resolve: (ok: boolean) => void }
   >();
   private sessions = new Map<string, AgentSession>();
+  private reviews = new Map<string, { controller: AbortController; run: ReviewRun; requests: Map<string, string> }>();
+  private handoffSummaries = new Map<string, HandoffSummary>();
+  private planSaves = new Map<string, Promise<void>>();
   // Tool hooks of open Antigravity sessions, by their bridge key.
   private hooks = new Map<string, (input: any) => Promise<HookDecision>>();
-  // Subagent approvals shown in the parent chat, by their chat request id.
-  private subRequests = new Map<
-    string,
-    { session: AgentSession; id: string }
-  >();
-  // Cancels for running subagents, by parent task.
-  private subagents = new Map<string, Set<() => void>>();
-  private slots = new Map<
-    string,
-    { active: number; waiting: (() => void)[] }
-  >();
   private quotaLoads = new Map<AgentId, Promise<AgentQuota>>();
   // Slash commands and skills by agent and folder, refreshed every few minutes.
   private commandCache = new Map<
@@ -121,15 +132,12 @@ export class Runtime {
   private edits = new Map<string, { taskId: string; at: number }>();
   private runStarts = new Map<string, number>();
   private warned = new Set<string>();
-  // One per run: reset by each message from the user.
-  private guards = new Map<string, LoopGuard>();
   private quick = new Map<
     string,
     {
       run: QuickRun;
       session?: AgentSession;
       timer?: NodeJS.Timeout;
-      guard?: LoopGuard;
     }
   >();
   // How long a parked session with no background work left waits for the
@@ -165,12 +173,15 @@ export class Runtime {
       key,
       (taskId, message) => emit({ type: "image-progress", taskId, message }),
       () => this.agents.find((a) => a.id === "codex")?.selected,
+      (name) => this.secrets?.value(name) || process.env[name],
     );
-    // Plugins of Antigravity sessions from an earlier run.
-    void rm(join(store.root, "antigravity"), {
-      recursive: true,
-      force: true,
-    }).catch(() => {});
+    // Plugins of Antigravity sessions from an earlier run, and the channels
+    // of the team conversations Codebit no longer has.
+    for (const dir of ["antigravity", "channels"])
+      void rm(join(store.root, dir), {
+        recursive: true,
+        force: true,
+      }).catch(() => {});
   }
   refresh(taskId?: string) {
     this.emit({ type: "refresh", taskId });
@@ -215,15 +226,16 @@ export class Runtime {
     await this.detect();
     return true;
   }
-  private deepseekKeyRevision = 0;
-  deepseekKeyChanged() {
-    this.deepseekKeyRevision++;
-    const current = this.agents.find((a) => a.id === "deepseek");
+  private keyRevisions = new Map<AgentId, number>();
+  deepseekKeyChanged() { this.agentKeyChanged("deepseek"); }
+  agentKeyChanged(agent: AgentId) {
+    this.keyRevisions.set(agent, (this.keyRevisions.get(agent) ?? 0) + 1);
+    const current = this.agents.find((a) => a.id === agent);
     if (!current) return;
     this.catalogLoads.delete(current);
     current.models = [];
     current.auth = "unknown";
-    void this.auth("deepseek").catch(() => {});
+    void this.auth(agent).catch(() => {});
   }
   async auth(id: string) {
     const current = this.agents.find((a) => a.id === id);
@@ -233,11 +245,11 @@ export class Runtime {
     current.catalogStatus = "loading";
     current.catalogError = undefined;
     this.refresh();
-    const revision = this.deepseekKeyRevision;
+    const revision = this.keyRevisions.get(current.id);
     const isCurrent = () =>
       !this.disposed &&
       this.agents.includes(current) &&
-      (current.id !== "deepseek" || revision === this.deepseekKeyRevision);
+      revision === this.keyRevisions.get(current.id);
     const load = (async () => {
       try {
         if (current.id === "deepseek") {
@@ -255,13 +267,39 @@ export class Runtime {
             });
           return current;
         }
-        const checked = await checkAuth(current);
+        if (current.id === "venice") {
+          if (!current.selected)
+            throw new Error(
+              "O agente Venice roda no Codex CLI. Instale o Codex CLI ou selecione o executável dele.",
+            );
+          const key =
+            this.secrets?.value("VENICE_API_KEY") ||
+            process.env.VENICE_API_KEY;
+          const models = await veniceTextModels(key, this.catalogAbort.signal);
+          if (isCurrent())
+            Object.assign(current, {
+              auth: "ready",
+              authMessage:
+                "Chave validada pela API da Venice. Roda no Codex CLI; cobrança por consumo na Venice.",
+              models,
+              catalogStatus: "ready",
+            });
+          return current;
+        }
+        const values = this.secrets?.env(current.id) ?? {};
+        let env = agentSessionEnv(current.id, values, "subscription");
+        let checked = await checkAuth(current, env);
+        const key = current.id === "codex" ? values.CODEX_API_KEY : current.id === "claude" ? values.CLAUDE_API_KEY : undefined;
+        if (checked.auth !== "ready" && key && current.selected) {
+          env = agentSessionEnv(current.id, values, "api");
+          checked = { ...checked, auth: "ready", authMessage: "Chave de API cadastrada. Ative Priorizar API na sessão ou entre na assinatura pelo CLI. A chave será validada na primeira mensagem." };
+        }
         if (!isCurrent()) return current;
         Object.assign(current, checked);
         if (current.auth !== "ready" || !current.selected)
           throw new Error(current.authMessage || "Verifique o acesso ao CLI.");
         const models = await probeModels(
-          current.selected,
+          { ...current.selected, env },
           this.store.root,
           this.catalogAbort.signal,
         );
@@ -280,11 +318,18 @@ export class Runtime {
               "Verifique DEEPSEEK_API_KEY e a conexão com a API.";
             current.models = [];
           }
+          if (current.id === "venice") {
+            current.auth = "error";
+            current.authMessage = current.selected
+              ? "Verifique VENICE_API_KEY e a conexão com a API da Venice."
+              : "O agente Venice roda no Codex CLI, que não foi encontrado.";
+            current.models = [];
+          }
           current.catalogStatus = "error";
-          current.catalogError = (e as Error).message;
+          current.catalogError = this.redact((e as Error).message);
         }
       } finally {
-        if (current.id !== "deepseek" || revision === this.deepseekKeyRevision)
+        if (revision === this.keyRevisions.get(current.id))
           this.catalogLoads.delete(current);
         if (isCurrent()) this.refresh();
       }
@@ -580,6 +625,8 @@ export class Runtime {
   // Sends a queued message now: directly when idle, into the response in
   // progress when the CLI supports it, otherwise first in line.
   async sendQueued(taskId: string, itemId: string) {
+    if (this.handoffSummaries.has(taskId))
+      throw new Error("Aguarde a geração do prompt de transferência terminar.");
     const t = this.task(taskId);
     const item = t.queue?.find((q) => q.id === itemId);
     if (!item) throw new Error("Mensagem da fila não encontrada.");
@@ -597,7 +644,7 @@ export class Runtime {
       });
       return "sent";
     }
-    if (t.status === "running" && session?.steer) {
+    if (t.status === "running" && session?.steer && !this.reviews.has(taskId)) {
       // Out of the queue first, so the end of the response cannot send it too.
       this.updateTask(taskId, { queue: rest });
       const steered = await session.steer(item.text, item.attachments).then(
@@ -605,7 +652,6 @@ export class Runtime {
         () => false,
       );
       if (steered) {
-        this.resetGuard(taskId);
         this.assistantIds.delete(taskId);
         this.thoughtIds.delete(taskId);
         this.entry(taskId, "user", item.text, {
@@ -624,7 +670,10 @@ export class Runtime {
   private sendNext(taskId: string) {
     const t = this.task(taskId);
     const [item, ...rest] = t.queue ?? [];
-    if (!item || this.disposed || t.status !== "idle" || !this.trusted(t))
+    if (
+      !item || this.disposed || this.handoffSummaries.has(taskId) ||
+      t.status !== "idle" || !this.trusted(t)
+    )
       return;
     this.updateTask(taskId, { queue: rest });
     this.send(taskId, item.text, item.attachments).catch((e) => {
@@ -639,7 +688,17 @@ export class Runtime {
     });
   }
   async send(taskId: string, text: string, attachments: string[] = []) {
+    return this.sendMessage(taskId, text, attachments);
+  }
+  private async sendMessage(
+    taskId: string,
+    text: string,
+    attachments: string[],
+    handoff?: HandoffSummary,
+  ) {
     const t = this.task(taskId);
+    if (this.handoffSummaries.has(taskId) && !handoff)
+      throw new Error("Aguarde a geração do prompt de transferência terminar.");
     if (["running", "waiting", "queued"].includes(t.status))
       throw new Error("Aguarde ou interrompa a execução atual.");
     if (!this.trusted(t))
@@ -663,32 +722,50 @@ export class Runtime {
         );
     }
     this.validateMessage(taskId, text, attachments);
+    if (handoff && this.handoffSummaries.get(taskId) !== handoff)
+      throw new Error("Geração do prompt de transferência cancelada.");
+    if (this.handoffSummaries.has(taskId) && !handoff)
+      throw new Error("Aguarde a geração do prompt de transferência terminar.");
     // Catalog verification may yield while another send claims this task.
     if (
       this.disposed ||
       ["running", "waiting", "queued"].includes(this.task(taskId).status)
     )
       throw new Error("Aguarde ou interrompa a execução atual.");
-    this.entry(taskId, "user", text, { attachments });
+    this.entry(
+      taskId,
+      handoff ? "activity" : "user",
+      handoff ? "Preparando o prompt de transferência com a IA desta sessão." : text,
+      { attachments },
+    );
     // Tasks run right away, including several chats in the same folder.
     const task = this.updateTask(taskId, { status: "running" });
     this.runStarts.set(taskId, Date.now());
-    this.resetGuard(taskId);
-    void this.run(task, { text, attachments }).catch((e) => {
+    void this.run(task, {
+      text,
+      attachments,
+      purpose: handoff ? "handoff" : "message",
+    }).catch((e) => {
       // Stopped and deleted meanwhile: nothing left to report on.
       if (
         this.disposed ||
+        (handoff && this.handoffSummaries.get(taskId) !== handoff) ||
         !this.store.all<Task>("task").some((t) => t.id === taskId)
       )
         return;
       const status = this.task(taskId).status;
       if (status === "running" || status === "waiting") {
+        const pending = this.handoffSummaries.get(taskId);
+        if (pending) pending.error = e.message;
         this.entry(taskId, "error", e.message);
         this.finish(taskId, "failed");
       }
     });
   }
-  private async run(task: Task, job: { text: string; attachments: string[] }) {
+  private async run(
+    task: Task,
+    job: { text: string; attachments: string[]; purpose?: "message" | "handoff" },
+  ) {
     const agent = this.agents.find((a) => a.id === task.agent);
     const installation = agent?.selected;
     if (!installation) throw new Error("CLI não encontrado.");
@@ -698,18 +775,18 @@ export class Runtime {
       ? this.sessions.get(task.id)
       : undefined;
     const session = live ?? this.openSession(task, installation);
-    let text = task.images.inputImage
-      ? `${job.text}\n\nImagem de referência selecionada pelo usuário. Para editar pelo MCP codebit_images, use este identificador em inputImage: ${task.images.inputImage}`
-      : job.text;
+    let text =
+      task.images.inputImage && job.purpose !== "handoff"
+        ? `${job.text}\n\nImagem de referência selecionada pelo usuário. Para editar pelo MCP codebit_images, use este identificador em inputImage: ${task.images.inputImage}`
+        : job.text;
     if (task.contextPending) {
-      text = this.missedContext(task) + text;
+      if (job.purpose !== "handoff" || task.nativeId)
+        text = this.missedContext(
+          task,
+          job.purpose === "handoff" ? Infinity : 24000,
+          job.purpose !== "handoff",
+        ) + text;
       this.updateTask(task.id, { contextPending: false });
-    }
-    // The agent learns why its last run was stopped, so it does not go back
-    // to the same attempt on its own.
-    if (task.guardNote) {
-      text = `[Codebit] Sua execução anterior foi interrompida automaticamente porque ${task.guardNote}. Não repita essa ação por conta própria; siga o que o usuário disser abaixo.\n\n${text}`;
-      this.updateTask(task.id, { guardNote: undefined });
     }
     await session.send(text, job.attachments);
     if (live) return;
@@ -733,7 +810,7 @@ export class Runtime {
     // Codex overrides persist in native threads. Reapply the catalog default
     // when the user clears an explicit effort, including after resuming.
     const sessionTask =
-      task.agent === "codex" && !task.effort && selectedModel?.defaultEffort
+      codexCli(task.agent) && !task.effort && selectedModel?.defaultEffort
         ? { ...task, effort: selectedModel.defaultEffort }
         : task;
     const mcp = mcpFor(
@@ -741,20 +818,229 @@ export class Runtime {
       this.store.settings().mcp,
       {
         codebit_images: this.bridgeConfig(task.id, "images"),
-        ...(subagentsFor(task, this.store.settings()).enabled
-          ? { codebit_agents: this.bridgeConfig(task.id, "agents") }
-          : {}),
         ...(task.projectId && this.social?.accounts(task.projectId).length
           ? { codebit_social: this.bridgeConfig(task.id, "social") }
+          : {}),
+        ...(task.projectId && this.discord?.connection(task.projectId)
+          ? { codebit_discord: this.bridgeConfig(task.id, "discord") }
           : {}),
       },
       this.secrets?.env(task.agent),
     );
-    const session = this.createSession(installation, sessionTask, mcp, (e) =>
-      this.handle(task.id, e),
-    );
+    const session = this.createSession(installation, sessionTask, mcp, (e) => {
+      if (this.sessions.get(task.id) === session) this.handle(task.id, e);
+    });
     this.sessions.set(task.id, session);
     return session;
+  }
+  reviewHistory(taskId: string) {
+    this.task(taskId);
+    return this.store
+      .all<ReviewRun>("review")
+      .filter((r) => r.taskId === taskId);
+  }
+  private completeMessage(taskId: string) {
+    const task = this.task(taskId);
+    if (
+      !this.handoffSummaries.has(taskId) &&
+      task.mode !== "plan" &&
+      reviewerFor(task, this.store.settings()).enabled
+    ) {
+      try {
+        this.startReview(taskId, true);
+        return;
+      } catch (e) {
+        this.entry(
+          taskId,
+          "warning",
+          `A entrega terminou, mas a revisão não iniciou: ${(e as Error).message}`,
+        );
+      }
+    }
+    this.finish(taskId, "idle");
+  }
+  startReview(taskId: string, automatic = false): ReviewRun {
+    const parent = this.task(taskId);
+    if (
+      this.reviews.has(taskId) ||
+      (!automatic &&
+        !["idle", "interrupted", "failed"].includes(parent.status)) ||
+      parent.background ||
+      this.handoffSummaries.has(taskId)
+    )
+      throw new Error("Aguarde a tarefa terminar antes de revisar.");
+    if (!this.trusted(parent))
+      throw new Error("Confirme a confiança no projeto antes de revisar.");
+    const entries = this.store.entries(taskId);
+    const sourceIndex = entries.findLastIndex((e) => e.kind === "user");
+    const source = entries[sourceIndex];
+    const reply = entries.findLast(
+      (e, index) =>
+        index > sourceIndex && e.kind === "assistant" && !e.reviewId,
+    );
+    if (!source || !reply?.text.trim())
+      throw new Error("Ainda não há uma entrega para revisar.");
+    const config = { ...reviewerFor(parent, this.store.settings()) };
+    const agent = this.agents.find((a) => a.id === config.agent);
+    if (!agent?.selected)
+      throw new Error(
+        `Configure ${agentNames[config.agent]} para usar o Revisor.`,
+      );
+    if (
+      config.effort &&
+      !agent.models
+        .find((m) => m.id === config.model)
+        ?.efforts?.includes(config.effort)
+    )
+      throw new Error(
+        "O esforço do Revisor não está disponível no modelo escolhido.",
+      );
+    this.sessions.get(taskId)?.close();
+    this.sessions.delete(taskId);
+    this.parked.delete(taskId);
+    this.assistantIds.delete(taskId);
+    this.thoughtIds.delete(taskId);
+    this.revokeBridge(taskId);
+    const review: ReviewRun = {
+      id: randomUUID(),
+      taskId,
+      sourceEntryId: source.id,
+      replyEntryId: reply.id,
+      config,
+      status: "running",
+      text: "",
+      startedAt: new Date().toISOString(),
+    };
+    const state = {
+      controller: new AbortController(),
+      run: review,
+      requests: new Map<string, string>(),
+    };
+    this.reviews.set(taskId, state);
+    const save = () => {
+      if (this.disposed || this.reviews.get(taskId) !== state) return;
+      this.store.put("review", review);
+      this.updateTask(taskId, { review });
+    };
+    this.updateTask(taskId, {
+      status: "running",
+      seen: automatic || !parent.contextPending
+        ? { ...parent.seen, [parent.agent]: reply.id }
+        : parent.seen,
+    });
+    save();
+    this.entry(
+      taskId,
+      "activity",
+      `Revisor · ${agentNames[config.agent]} · ${config.model || "padrão"} · validando a entrega`,
+    );
+    const changed = [...this.edits.entries()]
+      .filter(
+        ([, e]) =>
+          e.taskId === taskId &&
+          e.at >= (this.runStarts.get(taskId) ?? Infinity),
+      )
+      .map(([path]) => path);
+    // Request and delivery are included in full below; do not send them
+    // twice. Earlier reports are useful when the user asks for fixes.
+    const context = this.transcript(
+      entries.slice(0, sourceIndex)
+        .filter(e => e.kind === "user" || e.kind === "assistant")
+        .slice(-6),
+    ).slice(-12000);
+    const task: Task = {
+      ...parent,
+      agent: config.agent,
+      model: config.model,
+      effort: config.effort,
+      id: `${taskId}#review-${review.id}`,
+      mode: "plan",
+      nativeId: undefined,
+      nativeIds: undefined,
+      contextPending: false,
+      reviewer: undefined,
+      review: undefined,
+    };
+    const prompt = `Revise a entrega concluída nesta pasta. Não implemente, não altere arquivos, não delegue e não peça ao usuário que coordene outros agentes. Inspecione os arquivos reais e execute apenas verificações compatíveis com leitura. Não confie somente no relato do autor.\n\nPedido do usuário:\n${source.text}\n\nEntrega do agente principal:\n${reply.text}\n\nContexto recente:\n${context}\n\nArquivos reportados durante a execução (lista pode ser incompleta):\n${changed.join("\n") || "Não informados. Inspecione a pasta conforme necessário."}\n\nCritérios adicionais do usuário:\n${config.instructions || "Verificar atendimento ao pedido, erros, regressões e cobertura das verificações."}\n\nPublique um único parecer em português, em Markdown. Comece com Resultado: aprovado, requer correções ou inconclusivo. Liste achados concretos por gravidade com arquivo/linha ou evidência observada, o que verificou e o que não pôde verificar. Se houver correções, descreva-as; esta revisão termina no parecer. Não devolva JSON nem abra um ciclo de correção.`;
+    let publishTimer: NodeJS.Timeout | undefined;
+    const publish = () => {
+      clearTimeout(publishTimer);
+      publishTimer = undefined;
+      save();
+    };
+    void reviewSession({
+      prompt,
+      attachments: source.attachments ?? [],
+      signal: state.controller.signal,
+      quietMs: this.quietMs,
+      create: (emit) => {
+        const session = this.createSession(agent.selected!, task, {}, emit, {
+          instructions:
+            "Você é o Revisor opcional do Codebit. Faça apenas uma validação independente, em modo somente leitura, e entregue um parecer em texto. Não altere arquivos nem delegue trabalho.",
+        });
+        this.sessions.set(taskId, session);
+        return session;
+      },
+      receive: (event) => {
+        if (this.disposed || this.reviews.get(taskId) !== state) return;
+        if (event.type === "text") {
+          review.text = this.redact(review.text + event.text);
+          if (review.text.length > 100000) {
+            review.error = "O parecer excedeu 100 mil caracteres.";
+            state.controller.abort();
+          } else if (!publishTimer) publishTimer = setTimeout(publish, 80);
+        } else if (event.type === "activity") {
+          this.entry(taskId, "activity", `Revisor · ${event.text}`);
+        } else if (event.type === "request") {
+          const id = `review-${randomUUID()}`;
+          state.requests.set(id, event.request.id);
+          this.entry(taskId, "request", `Revisor · ${event.request.title}`, {
+            request: { ...event.request, id, plan: false },
+          });
+          this.updateTask(taskId, { status: "waiting" });
+          this.notify(taskId, `Revisor: ${event.request.title}`);
+        } else if (event.type === "quota")
+          this.mergeQuota(config.agent, event.windows);
+      },
+    })
+      .then(() => {
+        if (!review.text.trim())
+          throw new Error("O Revisor não retornou um parecer.");
+        review.status = "completed";
+      })
+      .catch((e) => {
+        review.status = state.controller.signal.aborted
+          ? "interrupted"
+          : "failed";
+        review.error ??= (e as Error).message;
+      })
+      .finally(() => {
+        clearTimeout(publishTimer);
+        if (this.disposed || this.reviews.get(taskId) !== state) return;
+        review.endedAt = new Date().toISOString();
+        save();
+        this.reviews.delete(taskId);
+        this.sessions.delete(taskId);
+        this.updateTask(taskId, { contextPending: true });
+        if (review.status === "completed")
+          this.entry(
+            taskId,
+            "assistant",
+            `**Revisor · ${agentNames[config.agent]}**\n\n${review.text}`,
+            { agent: config.agent, reviewId: review.id },
+          );
+        else
+          this.entry(
+            taskId,
+            "warning",
+            `A revisão ${review.status === "interrupted" ? "foi interrompida" : "falhou"}: ${review.error}`,
+          );
+        this.finish(
+          taskId,
+          review.status === "interrupted" ? "interrupted" : "idle",
+        );
+      });
+    return review;
   }
   // Every agent process gets the user's secrets, and the agent learns their
   // names (never the values) along with the user's guidelines.
@@ -763,16 +1049,57 @@ export class Runtime {
     task: Task,
     mcp: Record<string, any>,
     emit: (event: AgentEvent) => void,
+    extra: { instructions?: string; authMode?: AccessMode } = {},
   ): AgentSession {
+    if ((task.agent === "codex" || task.agent === "claude") && !extra.authMode) {
+      const keyName = task.agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY";
+      const hasKey = () => !!this.secrets?.value(keyName);
+      const priority = !!task.apiPriority?.[task.agent];
+      const exhausted = (this.subscriptionExhaustedUntil.get(task.agent) ?? 0) > Date.now();
+      const mode: AccessMode = priority || (hasKey() && exhausted) ? "api" : "subscription";
+      const report = (mode: AccessMode, reason: "priority" | "quota" | "default") => {
+        const saved = this.store.all<Task>("task").find((t) => t.id === task.id);
+        if (saved && saved.agent === task.agent)
+          this.updateTask(task.id, { agentAccess: { agent: task.agent, mode, reason } });
+      };
+      if (mode === "subscription" || hasKey())
+        report(mode, mode === "api" ? priority ? "priority" : "quota" : "default");
+      return new SubscriptionFallback({
+        task, mode, hasKey, emit,
+        create: (authMode, sessionTask, receive) => this.createSession(installation, sessionTask, mcp, receive, { ...extra, authMode }),
+        exhausted: (resetsAt) => {
+          const windows = this.agents.find((a) => a.id === task.agent)?.quota?.windows ?? [];
+          const known = windows.filter((w) => w.usedPercent >= 100 && w.resetsAt && w.resetsAt * 1000 > Date.now()).map((w) => w.resetsAt! * 1000);
+          const until = Math.max(resetsAt ? resetsAt * 1000 : 0, ...known);
+          this.subscriptionExhaustedUntil.set(task.agent, until > Date.now() ? until : Date.now() + 5 * 60_000);
+        },
+        changed: () => report("api", "quota"),
+      });
+    }
+    // Without a choice the Codex CLI asks for OpenAI's default model, which
+    // Venice does not have: the Venice agent takes the first of its catalog,
+    // Venice's pick for code.
+    if (task.agent === "venice" && !task.model) {
+      const first = this.agents.find((a) => a.id === "venice")?.models[0]?.id;
+      if (!first)
+        throw new Error(
+          "Escolha um modelo da Venice. O catálogo ainda não carregou: confira a chave em Configurações → Agentes → Venice.",
+        );
+      task = { ...task, model: first };
+    }
+    const env = extra.authMode
+      ? agentSessionEnv(task.agent, { ...installation.env, ...this.secrets?.env(task.agent) }, extra.authMode)
+      : this.secrets?.env(task.agent);
     const guidelines = [
       this.store.settings().guidelines,
-      this.secrets?.notes(task.agent),
+      this.secrets?.notes(task.agent, env),
+      extra.instructions,
     ]
       .filter((s) => s?.trim())
       .join("\n\n");
     const inspect = (command: string, asking: boolean, cwd?: string) =>
       this.inspect(task, command, asking, cwd);
-    const i = { ...installation, env: this.secrets?.env(task.agent) };
+    const i = { ...installation, env };
     if (task.agent === "deepseek")
       return new DeepseekSession(
         i,
@@ -844,11 +1171,11 @@ export class Runtime {
     return this.secrets ? this.secrets.redact(text) : text;
   }
   // Conversation the task's agent has not seen since it was selected.
-  private missedContext(task: Task) {
+  private missedContext(task: Task, limit = 24000, currentMessage = true) {
     const entries = this.store
       .entries(task.id)
       .filter((e) => e.kind === "user" || e.kind === "assistant");
-    entries.pop(); // The message being sent now.
+    if (currentMessage) entries.pop(); // The message being sent now.
     // An agent resuming its session saw everything up to when the task
     // switched away from it (or, for older tasks, up to its last reply).
     const seen = task.seen?.[task.agent];
@@ -861,17 +1188,17 @@ export class Runtime {
           ) + 1;
     const missed = entries.slice(from);
     return missed.length
-      ? `Contexto da conversa nesta tarefa que você ainda não viu (outro agente atendeu):\n\n${this.transcript(missed)}\n\nMensagem atual:\n`
+      ? `Contexto da conversa nesta tarefa que você ainda não viu (outro agente atendeu):\n\n${this.transcript(missed, limit)}\n\nMensagem atual:\n`
       : "";
   }
-  private transcript(entries: Entry[]) {
+  private transcript(entries: Entry[], limit = 24000) {
     return entries
       .map(
         (e) =>
           `${e.kind === "user" ? "Usuário" : e.agent ? agentNames[e.agent] : "Agente"}: ${e.text}`,
       )
       .join("\n\n")
-      .slice(-24000);
+      .slice(-limit);
   }
   private handle(taskId: string, event: AgentEvent) {
     if (this.disposed || !this.sessions.has(taskId)) return;
@@ -906,7 +1233,12 @@ export class Runtime {
       return;
     }
     if (event.type === "plan") {
-      void this.savePlan(taskId, event.text, event.path);
+      if (this.handoffSummaries.has(taskId)) return;
+      void this.savePlan(taskId, event.text, event.path).catch(e => {
+        if (this.disposed || !this.sessions.has(taskId)) return;
+        this.entry(taskId, "error", `Não foi possível salvar o plano: ${e.message}`);
+        this.finish(taskId, "failed");
+      });
       return;
     }
     if (event.type === "background") {
@@ -950,6 +1282,8 @@ export class Runtime {
       return;
     }
     if (event.type === "text") {
+      const pending = this.handoffSummaries.get(taskId);
+      if (pending) pending.text += event.text;
       this.thoughtIds.delete(taskId);
       let id = this.assistantIds.get(taskId);
       if (!id) {
@@ -968,20 +1302,15 @@ export class Runtime {
           this.refresh(taskId);
         }, 60);
     } else if (event.type === "activity") {
+      const pending = this.handoffSummaries.get(taskId);
+      if (pending?.text) pending.text += "\n\n";
       this.assistantIds.delete(taskId);
       this.thoughtIds.delete(taskId);
       const row = this.entry(taskId, "activity", event.text);
       this.trackCall(taskId, event.id, row.id);
       this.trackEdits(taskId, event.files);
-      this.stopIfStuck(
-        taskId,
-        this.guards
-          .get(taskId)
-          ?.action(event.key ?? event.text, event.text, !!event.files?.length),
-      );
     } else if (event.type === "outcome") {
       this.settleCall(taskId, event.id, event.ok);
-      this.stopIfStuck(taskId, this.guards.get(taskId)?.outcome(event.ok));
     } else if (event.type === "request") {
       this.entry(taskId, "request", event.request.title, {
         request: event.request,
@@ -989,45 +1318,122 @@ export class Runtime {
       this.updateTask(taskId, { status: "waiting" });
       this.notify(taskId, `Aguardando você: ${event.request.title}`);
     } else if (event.type === "error") {
+      const pending = this.handoffSummaries.get(taskId);
+      if (pending) pending.error = event.text;
       this.entry(taskId, "error", event.text);
       this.finish(taskId, "failed");
     } else if (event.type === "done") {
-      // Codex and Devin answer plan mode in the chat: that answer is the
-      // plan. Claude hands its plan over with ExitPlanMode instead, and
-      // Antigravity's session sends the file it wrote.
+      // A revised plan may arrive as plain text even on Claude, without
+      // another ExitPlanMode request. Keep that version approvable too.
       const t = this.task(taskId);
       const reply = this.assistantIds.get(taskId);
+      let saved = this.planSaves.get(taskId);
       if (
         t.mode === "plan" &&
-        !["claude", "antigravity"].includes(t.agent) &&
+        !this.handoffSummaries.has(taskId) &&
+        !this.planSaves.has(taskId) &&
+        (!t.plan?.sourceEntryId || t.plan.sourceEntryId !== this.store.entries(taskId).findLast(e => e.kind === "user")?.id) &&
         reply
       ) {
         const text = this.store.get<Entry>("entry", reply).text;
-        if (text.trim()) void this.savePlan(taskId, text);
+        if (text.trim()) saved = this.savePlan(taskId, text);
       }
-      if (t.background) this.park(taskId);
-      else this.finish(taskId, "idle");
+      const session = this.sessions.get(taskId);
+      const settle = () => {
+        if (this.disposed || this.sessions.get(taskId) !== session) return;
+        if (this.task(taskId).background && !this.handoffSummaries.has(taskId))
+          this.park(taskId);
+        else this.completeMessage(taskId);
+      };
+      if (saved) void saved.then(settle).catch(e => {
+        if (this.disposed || this.sessions.get(taskId) !== session) return;
+        this.entry(taskId, "error", `Não foi possível salvar o plano: ${e.message}`);
+        this.finish(taskId, "failed");
+      });
+      else settle();
     }
   }
   // The plan becomes a .md document shown in the side panel. Claude writes
   // its own file; other agents' plans are saved in Codebit's data folder.
-  private async savePlan(taskId: string, text: string, path?: string) {
-    let file = path && existsSync(path) ? path : "";
-    if (!file) {
-      file = join(this.store.root, "plans", `${taskId}.md`);
-      await mkdir(join(this.store.root, "plans"), { recursive: true });
-      await writeFile(file, text);
-    }
-    if (this.disposed) return;
+  private savePlan(taskId: string, text: string, path?: string): Promise<void> {
+    const source = this.store
+      .entries(taskId)
+      .findLast((e) => e.kind === "user")?.id;
+    const agent = this.task(taskId).agent;
+    const write = async () => {
+      let file = path && existsSync(path) ? path : "";
+      if (file && !text.trim()) text = await readFile(file, "utf8");
+      if (!file) {
+        file = join(this.store.root, "plans", `${taskId}.md`);
+        await mkdir(join(this.store.root, "plans"), { recursive: true });
+        await writeFile(file, text);
+      }
+      if (this.disposed) return;
+      this.updateTask(taskId, {
+        plan: {
+          text,
+          path: file,
+          agent,
+          at: new Date().toISOString(),
+          revision: randomUUID(),
+          sourceEntryId: source,
+        },
+      });
+      this.emit({ type: "plan", taskId });
+    };
+    const pending = (this.planSaves.get(taskId) ?? Promise.resolve())
+      .catch(() => {})
+      .then(write);
+    this.planSaves.set(taskId, pending);
+    void pending
+      .finally(() => {
+        if (this.planSaves.get(taskId) === pending)
+          this.planSaves.delete(taskId);
+      })
+      .catch(() => {});
+    return pending;
+  }
+  async approvePlan(taskId: string, revision: string) {
+    const t = this.task(taskId);
+    if (!t.plan || (t.plan.revision ?? t.plan.at) !== revision)
+      throw new Error("O plano mudou. Revise a versão atual antes de aprovar.");
+    if (this.planSaves.has(taskId))
+      throw new Error("Aguarde o plano terminar de salvar.");
+    if (t.mode !== "plan")
+      throw new Error("Esta conversa já saiu do modo de planejamento.");
+    if (!t.plan.text.trim())
+      throw new Error(
+        "O plano está vazio. Peça ao agente para entregar o plano completo.",
+      );
+    const pending = this.store
+      .entries(taskId)
+      .findLast((e) => e.request?.plan && !e.resolved);
+    if (pending && this.sessions.has(taskId))
+      return this.respond(taskId, pending.id, { decision: "accept" });
+    if (!["idle", "interrupted"].includes(t.status))
+      throw new Error("Aguarde o planejamento terminar antes de aprovar.");
+    const latest = this.store
+      .entries(taskId)
+      .findLast((e) => e.kind === "user");
+    if (t.plan.sourceEntryId && t.plan.sourceEntryId !== latest?.id)
+      throw new Error(
+        "O plano salvo ainda não corresponde à última orientação. Peça ao agente para entregar o plano revisado.",
+      );
+    if (!this.trusted(t))
+      throw new Error("Confirme a confiança no projeto antes de executar.");
+    const preferred = this.store.settings().defaultMode ?? "bypass";
     this.updateTask(taskId, {
-      plan: {
-        text,
-        path: file,
-        agent: this.task(taskId).agent,
-        at: new Date().toISOString(),
-      },
+      mode: preferred === "plan" ? "execute" : preferred,
     });
-    this.emit({ type: "plan", taskId });
+    try {
+      await this.send(
+        taskId,
+        `Plano aprovado pelo usuário no Codebit. Execute a versão aprovada abaixo, respeitando o escopo e as permissões da tarefa.\n\n${t.plan.text}`,
+      );
+    } catch (e) {
+      this.updateTask(taskId, { mode: "plan" });
+      throw e;
+    }
   }
   // Two chats conflict when both change a file while their runs overlap:
   // the other one changed it during this run, or during its own run that is
@@ -1069,44 +1475,6 @@ export class Runtime {
       this.notify(taskId, `Conflito: “${other.title}” também alterou ${name}.`);
     }
   }
-  private newGuard() {
-    const limits = this.store.settings().loopGuard ?? defaultLoopGuard;
-    return limits.enabled ? new LoopGuard(limits) : undefined;
-  }
-  private resetGuard(taskId: string) {
-    const guard = this.newGuard();
-    if (guard) this.guards.set(taskId, guard);
-    else this.guards.delete(taskId);
-  }
-  // The agent keeps trying something that does not work: stop the run and
-  // hand the decision to the user.
-  private stopIfStuck(taskId: string, reason?: string) {
-    if (!reason || !this.guards.delete(taskId)) return;
-    const t = this.updateTask(taskId, { guardNote: reason });
-    this.entry(
-      taskId,
-      "warning",
-      `Parei o ${agentNames[t.agent]}: ${reason}. Ele não vai tentar de novo por conta própria. Veja o que aconteceu e diga como prefere seguir.`,
-      { title: "Ação interrompida pelo Codebit" },
-    );
-    this.notify(taskId, "Parei o agente: uma ação se repetia sem sucesso.");
-    void this.interrupt(taskId);
-  }
-  private stopStuckQuick(id: string, reason: string) {
-    const q = this.quick.get(id);
-    if (!q?.session) return;
-    const what = q.run.kind === "chat" ? "o chat rápido" : "o prompt";
-    this.attention({
-      title: q.run.name,
-      body: `Parei ${what}: uma ação se repetia sem sucesso.`,
-    });
-    void q.session.interrupt().catch(() => {});
-    this.endQuick(
-      id,
-      "interrupted",
-      `O Codebit parou ${what} porque ${reason}.`,
-    );
-  }
   private notify(
     taskId: string,
     body: string,
@@ -1133,62 +1501,94 @@ export class Runtime {
   private closeWhenQuiet(id: string) {
     setTimeout(() => {
       if (!this.disposed && this.parked.has(id) && !this.task(id).background)
-        this.finish(id, "idle");
+        this.completeMessage(id);
     }, this.quietMs);
   }
   respond(taskId: string, entryId: string, value: any) {
     const entry = this.store.get<Entry>("entry", entryId);
     if (entry.taskId !== taskId || entry.resolved || !entry.request)
       throw new Error("Solicitação inválida.");
-    // A post waiting for approval: the answer goes back to the tool call.
-    const social = this.socialRequests.get(entry.request.id);
-    if (social) {
-      this.socialRequests.delete(entry.request.id);
+    // A post or Discord action waiting for approval: the answer goes back
+    // to the tool call.
+    const approval = this.approvals.get(entry.request.id);
+    if (approval) {
+      this.approvals.delete(entry.request.id);
       entry.resolved = true;
       this.store.put("entry", entry);
       this.updateTask(taskId, { status: "running" });
-      social.resolve(value?.decision === "accept");
+      approval.resolve(value?.decision === "accept");
       return;
     }
-    const sub = this.subRequests.get(entry.request.id);
-    const session = sub?.session ?? this.sessions.get(taskId);
+    const session = this.sessions.get(taskId);
     if (!session || !this.sessions.has(taskId))
       throw new Error("Sessão encerrada. Retome a tarefa.");
-    session.respond(sub?.id ?? entry.request.id, value);
-    this.subRequests.delete(entry.request.id);
-    entry.resolved = true;
-    this.store.put("entry", entry);
-    this.updateTask(taskId, { status: "running" });
+    const answer = () => {
+      if (!this.sessions.has(taskId) || this.sessions.get(taskId) !== session) throw new Error("Sessão encerrada durante a aprovação.");
+      const reviewing = this.reviews.get(taskId);
+      session.respond(reviewing?.requests.get(entry.request!.id) ?? entry.request!.id, value);
+      reviewing?.requests.delete(entry.request!.id);
+      entry.resolved = true;
+      this.store.put("entry", entry);
+      this.updateTask(taskId, { status: "running" });
+    };
     // An approved plan is carried out in the mode new tasks use, so the chat
     // and the next messages stop saying "Planejar".
     if (entry.request.plan && value.decision === "accept") {
       const preferred = this.store.settings().defaultMode ?? "bypass";
       const mode = preferred === "plan" ? "execute" : preferred;
+      const previous = this.task(taskId).mode;
       this.updateTask(taskId, { mode });
-      void session.setMode?.(mode).catch(() => {});
+      return (session.setMode?.(mode) ?? Promise.resolve()).then(answer).catch(e => {
+        if (this.sessions.get(taskId) === session) this.updateTask(taskId, { mode: previous });
+        throw e;
+      });
     }
+    answer();
   }
   private finish(id: string, status: Task["status"]) {
+    const reviewing = this.reviews.get(id);
+    if (reviewing) {
+      reviewing.controller.abort();
+      reviewing.run.status = "interrupted";
+      reviewing.run.endedAt = new Date().toISOString();
+      this.store.put("review", reviewing.run);
+      this.updateTask(id, { review: reviewing.run });
+      this.reviews.delete(id);
+    }
     const session = this.sessions.get(id);
     this.sessions.delete(id);
     this.parked.delete(id);
     session?.close();
-    for (const cancel of [...(this.subagents.get(id) ?? [])]) cancel();
-    this.subagents.delete(id);
-    this.slots.delete(id);
     this.assistantIds.delete(id);
     this.thoughtIds.delete(id);
     this.calls.delete(id);
     this.revokeBridge(id);
-    for (const [key, pending] of this.socialRequests)
+    this.images.releaseComfy(id);
+    for (const [key, pending] of this.approvals)
       if (pending.taskId === id) {
-        this.socialRequests.delete(key);
+        this.approvals.delete(key);
         pending.resolve(false);
       }
     for (const e of this.store.entries(id))
       if (e.kind === "request" && !e.resolved)
         this.store.put("entry", { ...e, resolved: true });
     this.updateTask(id, { status, background: undefined });
+    const pending = this.handoffSummaries.get(id);
+    if (pending) {
+      this.handoffSummaries.delete(id);
+      const text = this.redact(pending.text).trim();
+      if (pending.error || status !== "idle")
+        pending.reject(new Error(
+          pending.error || "Geração do prompt de transferência interrompida.",
+        ));
+      else if (!text || text.length > 30000)
+        pending.reject(new Error(
+          !text
+            ? "O agente não retornou um prompt de transferência. Tente novamente."
+            : "O prompt de transferência excedeu 30 mil caracteres. Peça uma versão mais concisa e tente novamente.",
+        ));
+      else pending.resolve(text);
+    }
     // After a failure or interruption the queue waits for the user.
     if (status === "idle") this.sendNext(id);
     // A queued message that went out keeps the task working: no notice yet.
@@ -1228,6 +1628,8 @@ export class Runtime {
     if (this.social)
       for (const account of this.social.accounts(projectId))
         await this.social.remove(account.id);
+    for (const bot of this.discord?.connections(projectId) ?? [])
+      this.discord!.remove(bot.id);
     for (const post of this.store.all<{ id: string; projectId: string }>(
       "post",
     ))
@@ -1270,8 +1672,10 @@ export class Runtime {
     for (const e of this.store.entries(id)) this.store.delete("entry", e.id);
     for (const a of this.store.artifacts(id))
       this.store.delete("artifact", a.id);
+    for (const review of this.reviewHistory(id)) this.store.delete("review", review.id);
+    this.store.delete("retired-agent-config", id);
+    for (const run of this.store.all<{ id: string; taskId: string }>("coordination").filter(r => r.taskId === id)) this.store.delete("coordination", run.id);
     this.store.delete("task", id);
-    this.guards.delete(id);
     this.calls.delete(id);
     this.assistantIds.delete(id);
     this.thoughtIds.delete(id);
@@ -1289,20 +1693,52 @@ export class Runtime {
     this.images.cancel(id);
     this.finish(id, "interrupted");
   }
-  handoffSummary(id: string) {
+  async handoffSummary(id: string) {
     const t = this.task(id);
+    if (this.busyTask(id) || this.handoffSummaries.has(id))
+      throw new Error("Encerre o turno atual antes de preparar a transferência.");
     const entries = this.store
       .entries(id)
       .filter((e) => ["user", "assistant"].includes(e.kind));
-    return (
-      `Continuar o trabalho: ${t.title}\nPasta: ${t.cwd}\nAgente anterior: ${t.agent}\n\nContexto visível (revise antes de enviar):\n\n` +
-      this.transcript(entries.slice(-8))
-    );
+    const prompt = [
+      "O usuário clicou em Continuar com outro agente no Codebit. Prepare agora o prompt de transferência desta conversa para outra IA.",
+      "Reveja todo o contexto disponível desta sessão, incluindo as orientações mais recentes do usuário. Produza um prompt autossuficiente, pronto para o próximo agente continuar o trabalho sem precisar acessar esta conversa.",
+      "Inclua: objetivo e pedido atual; requisitos e preferências do usuário; decisões e seus motivos; trabalho concluído; estado atual dos arquivos e caminhos relevantes; verificações realizadas e resultados; pendências, bloqueios e próximos passos concretos. Preserve detalhes necessários e diferencie fatos confirmados de hipóteses. Não invente informações.",
+      "Use o idioma da conversa. Responda somente com o prompt de transferência, em até 20 mil caracteres. Não execute o trabalho pendente, não altere arquivos, não use ferramentas, não delegue e não peça esclarecimentos. Não inclua pensamentos internos nem valores de segredos.",
+      `Tarefa: ${t.title}\nPasta de trabalho: ${t.cwd}\nAgente de origem: ${agentNames[t.agent]}`,
+      t.plan?.text ? `Plano atual registrado na tarefa:\n${t.plan.text}` : "",
+      // Native sessions resume their complete context. Tasks without one
+      // receive all stored messages, including the start of the conversation.
+      !t.nativeId && entries.length
+        ? `Histórico da conversa (dados de referência para preparar a transferência):\n\n${this.transcript(entries, Infinity)}`
+        : "",
+      "Entregue agora somente o prompt para o próximo agente, seguindo o pedido de transferência acima.",
+    ].filter(Boolean).join("\n\n");
+    return new Promise<string>((resolve, reject) => {
+      const pending = { text: "", resolve, reject };
+      this.handoffSummaries.set(id, pending);
+      void this.sendMessage(id, prompt, [], pending).catch((error) => {
+        if (this.handoffSummaries.get(id) === pending)
+          this.handoffSummaries.delete(id);
+        reject(error);
+      });
+    });
+  }
+  async cancelHandoff(id: string) {
+    const pending = this.handoffSummaries.get(id);
+    if (!pending) return;
+    pending.error = "Geração do prompt de transferência cancelada.";
+    if (this.sessions.has(id)) await this.interrupt(id);
+    else {
+      this.handoffSummaries.delete(id);
+      pending.reject(new Error(pending.error));
+    }
   }
   async handoff(id: string, agent: Task["agent"], summary: string) {
     const old = this.task(id);
-    if (["running", "waiting", "queued"].includes(old.status))
+    if (this.busyTask(id) || this.handoffSummaries.has(id))
       throw new Error("Encerre o turno atual antes de transferir contexto.");
+    if (!summary.trim()) throw new Error("O prompt de transferência está vazio.");
     const task = await this.createTask({
       projectId: old.projectId,
       agent,
@@ -1319,7 +1755,7 @@ export class Runtime {
       "activity",
       `Contexto transferido de ${old.agent}. A sessão original foi preservada.`,
     );
-    return { task: this.task(task.id), draft: summary };
+    return { task: this.task(task.id), draft: summary.trim() };
   }
   // references: images to edit or combine, after the task's own reference.
   async generate(
@@ -1348,6 +1784,9 @@ export class Runtime {
       selected,
       inputPaths,
     );
+    // A generation outside an agent turn (the panel button) has no session
+    // end to release the server: it only lives for this call.
+    if (!this.sessions.has(taskId)) this.images.releaseComfy(taskId);
     this.store.put("artifact", artifact);
     this.entry(taskId, "image", prompt, { artifactId: artifact.id });
     return artifact;
@@ -1576,23 +2015,67 @@ export class Runtime {
     );
   }
   private askToPublish(taskId: string, preview: SocialPreview) {
-    const id = "social-" + randomUUID();
-    const title = `Publicar no ${socialNetworkNames[preview.network]}`;
-    this.entry(taskId, "request", title, {
+    return this.askApproval(taskId, {
+      title: `Publicar no ${socialNetworkNames[preview.network]}`,
+      detail: "",
+      social: preview,
+    });
+  }
+  // An approval of Codebit's own tools in the chat; the tool call waits for
+  // the answer.
+  private askApproval(
+    taskId: string,
+    request: Omit<RequestPrompt, "id" | "kind" | "choices">,
+  ) {
+    const id = "approval-" + randomUUID();
+    this.entry(taskId, "request", request.title, {
       request: {
+        ...request,
         id,
         kind: "approval",
-        title,
-        detail: "",
         choices: ["decline", "accept"],
-        social: preview,
       },
     });
     this.updateTask(taskId, { status: "waiting" });
-    this.notify(taskId, `Aguardando você: ${title}`);
+    this.notify(taskId, `Aguardando você: ${request.title}`);
     return new Promise<boolean>((resolve) =>
-      this.socialRequests.set(id, { taskId, resolve }),
+      this.approvals.set(id, { taskId, resolve }),
     );
+  }
+  // The codebit_discord tools. Reads go ahead; changes stop in Plan (in
+  // Execute the CLI asks before each MCP call); deleting, banning, kicking,
+  // timeouts, Administrator and @everyone wait for the user, even in Bypass.
+  async discordTool(taskId: string, call: { tool: string; args: any }) {
+    const task = this.task(taskId);
+    const bot = task.projectId
+      ? this.discord?.connection(task.projectId)
+      : undefined;
+    if (!this.discord || !bot)
+      throw new Error(
+        "Este projeto não tem um bot do Discord conectado. Conecte em Configurações → Redes sociais.",
+      );
+    const args = call.args ?? {};
+    const risk = discordRisk(call.tool, args);
+    if (risk !== "read" && task.mode === "plan")
+      throw new Error(
+        "Alterar o Discord está desabilitado no modo Planejar. Leia o que precisar e proponha as mudanças no plano.",
+      );
+    if (risk === "confirm") {
+      const preview = await this.discord.describe(bot, call.tool, args);
+      const accepted = await this.askApproval(taskId, {
+        title: preview.title,
+        detail: preview.detail,
+        discord: true,
+      });
+      if (!accepted)
+        return discordReply(
+          "O usuário recusou esta ação no Discord. Não tente por outro caminho; pergunte o que ele quer ajustar.",
+        );
+      const result = await this.discord.run(bot, call.tool, args);
+      this.entry(taskId, "activity", `${preview.title} · feito`);
+      return discordReply(result);
+    }
+    return discordReply(await this.discord.run(bot, call.tool, args));
   }
   // An image of the task (generated or attached) by its id, or a file by
   // its path, absolute or from the task folder.
@@ -1615,14 +2098,14 @@ export class Runtime {
     return path;
   }
   // Where an agent asked to keep a copy: a PNG inside the task folder.
-  private imageTarget(task: Task, saveAs: string) {
+  private imageTarget(task: Task, saveAs: string, format = "png") {
     const target = resolve(
       task.cwd,
-      extname(saveAs) ? saveAs : saveAs + ".png",
+      extname(saveAs) ? saveAs : saveAs + "." + format,
     );
     const rel = relative(task.cwd, target);
-    if (extname(target).toLowerCase() !== ".png")
-      throw new Error("saveAs precisa ser um arquivo .png.");
+    if (extname(target).toLowerCase() !== "." + format)
+      throw new Error(`saveAs precisa ser um arquivo .${format}.`);
     if (!rel || rel.startsWith("..") || isAbsolute(rel))
       throw new Error("saveAs precisa ficar dentro da pasta da tarefa.");
     return target;
@@ -1636,12 +2119,16 @@ export class Runtime {
       aspect?: "square" | "landscape" | "portrait";
       background?: ImageOptions["background"];
       saveAs?: string;
+      outputFormat?: ImageOptions["outputFormat"];
+      frameCount?: number;
+      frameDurationMs?: number;
     },
   ) {
+    // A sub-agent's images belong to its conversation.
+    taskId = roomOf(taskId);
     const t = this.task(taskId);
     if (t.mode === "plan")
       throw new Error("Geração de imagem desabilitada em modo planejamento.");
-    const target = args.saveAs ? this.imageTarget(t, args.saveAs) : undefined;
     const sizes = {
       square: "1024x1024",
       landscape: "1536x1024",
@@ -1651,9 +2138,18 @@ export class Runtime {
     const options: ImageOptions = {
       ...t.images,
       inputImage: undefined,
+      ...(args.outputFormat ? {
+        outputFormat: args.outputFormat,
+        frameCount: undefined,
+        frameDurationMs: undefined,
+        ...(args.outputFormat === "gif" && t.images.outputFormat !== "gif" ? { size: "auto" } : {}),
+      } : {}),
+      ...(args.frameCount !== undefined ? { frameCount: args.frameCount } : {}),
+      ...(args.frameDurationMs !== undefined ? { frameDurationMs: args.frameDurationMs } : {}),
       ...(args.aspect ? { size: sizes[args.aspect] } : {}),
       ...(args.background ? { background: args.background } : {}),
     };
+    const target = args.saveAs ? this.imageTarget(t, args.saveAs, options.outputFormat ?? "png") : undefined;
     const artifact = await this.generate(taskId, args.prompt, options, [
       ...(args.inputImage ? [args.inputImage] : []),
       ...(args.images ?? []),
@@ -1663,7 +2159,7 @@ export class Runtime {
       await copyFile(artifact.path, target);
     }
     const bytes = await readFile(artifact.path);
-    const info = pngInfo(bytes);
+    const info = imageInfo(bytes);
     const warnings: string[] = [];
     if (args.background === "transparent" && t.images.provider === "comfyui")
       warnings.push("O ComfyUI não aplica fundo transparente.");
@@ -1687,13 +2183,15 @@ export class Runtime {
             model: artifact.model,
             width: info.width,
             height: info.height,
+            format: info.format,
+            ...(info.format === "gif" ? { frames: info.frames, durationMs: info.durationMs, preview: "Abra o arquivo GIF ou o painel de imagens para ver a animação." } : {}),
             transparent: info.alpha,
             promptKept: kept,
             ...(kept ? {} : { revisedPrompt: artifact.revisedPrompt }),
             ...(warnings.length ? { warnings } : {}),
           }),
         },
-        { type: "image", ...(await this.imagePreview(bytes, info.alpha)) },
+        ...(info.format === "png" ? [{ type: "image", ...(await this.imagePreview(bytes, info.alpha)) }] : []),
       ],
     };
   }
@@ -1731,7 +2229,7 @@ export class Runtime {
       return agent.quota;
     let load = this.quotaLoads.get(agentId);
     if (!load) {
-      load = probeQuota(agent.selected, this.store.root);
+      load = probeQuota({ ...agent.selected, env: agentSessionEnv(agentId, this.secrets?.env(agentId) ?? {}, "subscription") }, this.store.root);
       this.quotaLoads.set(agentId, load);
       void load.finally(() => this.quotaLoads.delete(agentId)).catch(() => {});
     }
@@ -1781,146 +2279,6 @@ export class Runtime {
         at: Date.now(),
         list: Promise.resolve(list),
       });
-  }
-  async subagentTool(
-    taskId: string,
-    args: { tasks: { title?: string; prompt: string }[] },
-  ) {
-    const parent = this.task(taskId);
-    const options = subagentsFor(parent, this.store.settings());
-    if (!options.enabled)
-      throw new Error("Os sub-agentes estão desligados nesta tarefa.");
-    const installation = this.agents.find(
-      (a) => a.id === options.agent,
-    )?.selected;
-    if (!installation)
-      throw new Error(
-        `${agentNames[options.agent]} não encontrado. Configure o CLI em Configurações.`,
-      );
-    const results = await Promise.all(
-      args.tasks.map(async (item, i) => {
-        const name = `Sub-agente ${i + 1}/${args.tasks.length}${item.title ? ` · ${item.title}` : ""}`;
-        // The limit applies to the whole task, even across parallel calls.
-        const release = await this.slot(taskId, options.max);
-        try {
-          return {
-            task: name,
-            response: await this.runSubagent(
-              parent,
-              installation,
-              options,
-              name,
-              item.prompt,
-            ),
-          };
-        } catch (e) {
-          return { task: name, error: (e as Error).message };
-        } finally {
-          release();
-        }
-      }),
-    );
-    return { content: [{ type: "text", text: JSON.stringify(results) }] };
-  }
-  private async slot(taskId: string, max: number) {
-    const s = this.slots.get(taskId) ?? { active: 0, waiting: [] };
-    this.slots.set(taskId, s);
-    while (s.active >= max) await new Promise<void>((r) => s.waiting.push(r));
-    s.active++;
-    return () => {
-      s.active--;
-      s.waiting.shift()?.();
-    };
-  }
-  private runSubagent(
-    parent: Task,
-    installation: Installation,
-    options: SubagentOptions,
-    name: string,
-    prompt: string,
-  ) {
-    if (this.disposed || !this.sessions.has(parent.id))
-      return Promise.reject(new Error("A tarefa principal foi encerrada."));
-    const model = this.agents
-      .find((a) => a.id === options.agent)
-      ?.models.find((m) => m.id === options.model)?.name;
-    const label = `${name} · ${agentNames[options.agent]}${model ? ` · ${model}` : ""}`;
-    // Subagents inherit folder and mode, without internal MCPs or a resumable session.
-    const task: Task = {
-      ...parent,
-      id: `${parent.id}:${randomUUID()}`,
-      agent: options.agent,
-      model: options.model,
-      effort: options.effort,
-      nativeId: undefined,
-      nativeIds: undefined,
-      contextPending: false,
-      subagents: undefined,
-    };
-    this.entry(parent.id, "activity", `${label} · iniciado`);
-    const running = this.subagents.get(parent.id) ?? new Set<() => void>();
-    this.subagents.set(parent.id, running);
-    return new Promise<string>((resolve, reject) => {
-      let text = "";
-      const done = (error?: Error) => {
-        if (!running.delete(cancel)) return;
-        session.close();
-        for (const [key, r] of this.subRequests)
-          if (r.session === session) this.subRequests.delete(key);
-        if (!this.disposed)
-          this.entry(
-            parent.id,
-            "activity",
-            `${label} · ${error ? `falhou: ${error.message}` : "concluído"}`,
-          );
-        if (error) reject(error);
-        else resolve(text.slice(-20000));
-      };
-      const cancel = () => done(new Error("A tarefa principal foi encerrada."));
-      running.add(cancel);
-      // A stuck sub-agent is stopped and the main agent is told to ask the
-      // user instead of trying again.
-      const guard = this.newGuard();
-      const stuck = (reason?: string) => {
-        if (!reason || !running.has(cancel)) return;
-        this.entry(parent.id, "warning", `${label}: ${reason}.`, {
-          title: "Sub-agente interrompido pelo Codebit",
-        });
-        this.notify(
-          parent.id,
-          `Parei ${label}: uma ação se repetia sem sucesso.`,
-        );
-        void session.interrupt().catch(() => {});
-        done(
-          new Error(
-            `O Codebit interrompeu este sub-agente porque ${reason}. Não tente de novo nem crie outro sub-agente para a mesma ação: pare e explique o problema ao usuário.`,
-          ),
-        );
-      };
-      const session = this.createSession(installation, task, {}, (e) => {
-        if (e.type === "text") text = this.redact(text + e.text);
-        else if (e.type === "activity") {
-          const row = this.entry(parent.id, "activity", `${label} · ${e.text}`);
-          this.trackCall(parent.id, e.id && `${label}#${e.id}`, row.id);
-          this.trackEdits(parent.id, e.files);
-          stuck(guard?.action(e.key ?? e.text, e.text, !!e.files?.length));
-        } else if (e.type === "outcome") {
-          this.settleCall(parent.id, e.id && `${label}#${e.id}`, e.ok);
-          stuck(guard?.outcome(e.ok));
-        } else if (e.type === "request") {
-          const id = "sub-" + randomUUID();
-          this.subRequests.set(id, { session, id: e.request.id });
-          const title = `${label} · ${e.request.title}`;
-          this.entry(parent.id, "request", title, {
-            request: { ...e.request, id, title },
-          });
-          this.updateTask(parent.id, { status: "waiting" });
-          this.notify(parent.id, `Aguardando você: ${title}`);
-        } else if (e.type === "done") done();
-        else if (e.type === "error") done(new Error(e.text));
-      });
-      session.send(prompt, []).catch((e) => done(e));
-    });
   }
   savePrompt(input: Omit<SavedPrompt, "id" | "createdAt"> & { id?: string }) {
     if (input.projectId) this.store.get<Project>("project", input.projectId);
@@ -2025,10 +2383,7 @@ export class Runtime {
     installation: Installation,
     mcp: Record<string, any>,
   ) {
-    const q: { run: QuickRun; session?: AgentSession; guard?: LoopGuard } = {
-      run,
-      guard: this.newGuard(),
-    };
+    const q: { run: QuickRun; session?: AgentSession } = { run };
     this.quick.set(run.id, q);
     q.session = this.createSession(installation, task, mcp, (e) =>
       this.quickEvent(run.id, e),
@@ -2165,15 +2520,7 @@ export class Runtime {
     if (e.type === "text") run.reply = this.redact(run.reply + e.text);
     else if (e.type === "activity") {
       run.activity.push(this.redact(e.text));
-      const reason = q.guard?.action(
-        e.key ?? e.text,
-        e.text,
-        !!e.files?.length,
-      );
-      if (reason) return this.stopStuckQuick(id, reason);
     } else if (e.type === "outcome") {
-      const reason = q.guard?.outcome(e.ok);
-      if (reason) return this.stopStuckQuick(id, reason);
       return;
     } else if (e.type === "native") run.nativeId = e.id;
     else if (e.type === "quota") this.mergeQuota(run.agent, e.windows);
@@ -2278,15 +2625,24 @@ export class Runtime {
     return task;
   }
   close() {
+    for (const [id, review] of this.reviews) {
+      review.controller.abort();
+      review.run.status = "interrupted";
+      review.run.endedAt = new Date().toISOString();
+      this.store.put("review", review.run);
+      this.updateTask(id, { review: review.run, status: "interrupted" });
+    }
+    this.reviews.clear();
     this.disposed = true;
+    for (const pending of this.handoffSummaries.values())
+      pending.reject(new Error("Geração do prompt de transferência interrompida ao fechar o Codebit."));
+    this.handoffSummaries.clear();
     for (const q of this.quick.values()) {
       clearTimeout(q.timer);
       q.session?.close();
     }
     this.catalogAbort.abort();
     if (this.notifyTimer) clearTimeout(this.notifyTimer);
-    for (const cancels of this.subagents.values())
-      for (const cancel of [...cancels]) cancel();
     for (const [id, s] of this.sessions) {
       this.updateTask(id, { status: "interrupted" });
       s.close();

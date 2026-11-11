@@ -47,6 +47,10 @@ it("ponte MCP limita chamadas à tarefa autorizada e revoga a credencial", async
     ).toBe(200);
     for (const wrong of [
       { aspect: "panorama" },
+      { outputFormat: "mp4" },
+      { frameCount: 17 },
+      { frameCount: "9" },
+      { frameDurationMs: 25 },
       { background: "verde" },
       { images: "a.png" },
       { images: Array(11).fill("a.png") },
@@ -74,47 +78,7 @@ it("ponte MCP limita chamadas à tarefa autorizada e revoga a credencial", async
     bridge.close();
   }
 });
-it("credencial de sub-agentes só acessa a ferramenta de sub-agentes", async () => {
-  const calls: any[] = [];
-  const runtime = {
-    imageTool: async () => ({ content: [] }),
-    subagentTool: async (id: string, args: unknown) => {
-      calls.push({ id, args });
-      return { content: [{ type: "text", text: "ok" }] };
-    },
-  } as unknown as Runtime;
-  const bridge = new ImageBridge(runtime, process.execPath, "image-mcp.cjs");
-  await bridge.start();
-  try {
-    const images = bridge.config("task-a", "images").env;
-    const agents = bridge.config("task-a", "agents").env;
-    expect(agents.CODEBIT_TOOLS).toBe("agents");
-    const body = { tasks: [{ prompt: "Revise o módulo" }] };
-    expect(
-      (await send(images.CODEBIT_TOOL_URL, agents.CODEBIT_TOOL_TOKEN, body))
-        .status,
-    ).toBe(403);
-    expect(
-      (
-        await send(agents.CODEBIT_TOOL_URL, agents.CODEBIT_TOOL_TOKEN, {
-          tasks: [],
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (await send(agents.CODEBIT_TOOL_URL, agents.CODEBIT_TOOL_TOKEN, body))
-        .status,
-    ).toBe(200);
-    expect(calls).toEqual([{ id: "task-a", args: body }]);
-    // Issuing the agents token must not revoke the images token.
-    expect(
-      (
-        await send(images.CODEBIT_TOOL_URL, images.CODEBIT_TOOL_TOKEN, {
-          prompt: "teste",
-        })
-      ).status,
-    ).toBe(200);
-  } finally {
-    bridge.close();
-  }
+it("não concede credenciais à ferramenta de delegação removida", () => {
+  const bridge = new ImageBridge({} as Runtime, process.execPath, "image-mcp.cjs");
+  expect(() => bridge.config("task", "agents" as any)).toThrow("Ferramenta removida");
 });

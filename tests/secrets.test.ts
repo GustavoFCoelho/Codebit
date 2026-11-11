@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,6 +6,7 @@ import { Store } from "../src/main/store";
 import { Runtime } from "../src/main/runtime";
 import { SecretVault } from "../src/main/secrets";
 import { mcpFor } from "../src/main/extensions";
+import { apiAuthArgs } from "../src/main/agents/api-auth";
 import type { AgentId, Entry } from "../src/shared/types";
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -42,6 +43,71 @@ async function eventually(check: () => boolean) {
   }
 }
 describe("secrets", () => {
+  it.each(["codex", "claude"] as const)("%s troca para API ao esgotar assinatura sem duplicar mensagem", async (agent) => {
+    const { store, vault } = await setup();
+    const key = vault.save({ name: agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY", value: "test-fallback-key" });
+    const rt = new Runtime(store, () => {}, () => undefined);
+    cleanups.push(() => rt.close());
+    rt.secrets = vault;
+    rt.agents = [{ id: agent, name: agent, auth: "ready", models: [], installations: [installation(agent)], selected: installation(agent) }];
+    const t = await rt.createTask({ title: "Fallback", agent });
+    await rt.send(t.id, "ACCESS_CHECK");
+    await eventually(() => rt.task(t.id).status === "idle");
+    expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:subscription");
+    await rt.send(t.id, "SUBSCRIPTION_QUOTA ACCESS_CHECK");
+    await eventually(() => rt.task(t.id).status === "idle");
+    expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:api");
+    expect(store.entries(t.id).filter((e) => e.kind === "user")).toHaveLength(2);
+    expect(store.entries(t.id).filter((e) => e.kind === "error")).toHaveLength(0);
+    expect(rt.task(t.id).agentAccess).toMatchObject({ agent, mode: "api", reason: "quota" });
+    // Further messages use API while the subscription reset is pending.
+    await rt.send(t.id, "ACCESS_CHECK");
+    await eventually(() => rt.task(t.id).status === "idle");
+    expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:api");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000);
+    try { await rt.send(t.id, "ACCESS_CHECK"); } finally { clock.mockRestore(); }
+    await eventually(() => rt.task(t.id).status === "idle");
+    expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:subscription");
+    vault.delete(key.id);
+    await rt.send(t.id, "SUBSCRIPTION_QUOTA ACCESS_CHECK");
+    await eventually(() => rt.task(t.id).status === "failed");
+    expect(store.entries(t.id).filter((e) => e.kind === "error").at(-1)?.text).toContain("Cadastre a chave");
+  });
+  it("ativa chaves dos agentes explicitamente sem trocar o login por uma chave de imagens", async () => {
+    const { vault } = await setup();
+    vault.save({ name: "OPENAI_API_KEY", value: "image-key-test" });
+    expect(
+      apiAuthArgs({ ...installation("codex"), env: vault.env("codex") }),
+    ).toEqual([]);
+    const codex = vault.save({
+      name: "CODEX_API_KEY",
+      value: "codex-key-test",
+    });
+    const claude = vault.save({
+      name: "CLAUDE_API_KEY",
+      value: "claude-key-test",
+    });
+    expect(vault.env("claude").ANTHROPIC_API_KEY).toBe("claude-key-test");
+    expect(vault.env("claude").CODEX_API_KEY).toBeUndefined();
+    expect(vault.env("codex").CLAUDE_API_KEY).toBeUndefined();
+    const args = apiAuthArgs({
+      ...installation("codex"),
+      env: vault.env("codex"),
+    });
+    expect(args).toContain(
+      'model_providers.codebit_api.env_key="CODEX_API_KEY"',
+    );
+    expect(args.join(" ")).not.toContain("codex-key-test");
+    expect(vault.redact("codex-key-test claude-key-test")).toBe(
+      "[secret CODEX_API_KEY] [secret CLAUDE_API_KEY]",
+    );
+    vault.delete(codex.id);
+    vault.delete(claude.id);
+    expect(
+      apiAuthArgs({ ...installation("codex"), env: vault.env("codex") }),
+    ).toEqual([]);
+    expect(vault.env("claude").ANTHROPIC_API_KEY).toBeUndefined();
+  });
   it("guardam o valor cifrado e validam o nome", async () => {
     const { store, vault } = await setup();
     const saved = vault.save({
@@ -96,8 +162,9 @@ describe("secrets", () => {
       installations: [installation(id)],
       selected: installation(id),
     }));
-    const reply = async (agent: AgentId, text: string) => {
+    const reply = async (agent: AgentId, text: string, priority = false) => {
       const t = await rt.createTask({ title: text, agent });
+      if (priority) rt.updateTask(t.id, { apiPriority: { [agent]: true } });
       await rt.send(t.id, text);
       await eventually(() => rt.task(t.id).status === "idle");
       return store
@@ -116,13 +183,27 @@ describe("secrets", () => {
       "valor: [secret ANTHROPIC_API_KEY]",
     );
     expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY")).toBe(
-      "valor: (ausente)",
+      "valor: ",
     );
     // The instructions name the secret, never its value.
     const guide = await reply("claude", "GUIDE");
     expect(guide).toContain("PROJETO_TOKEN (API do projeto)");
     expect(guide).not.toContain("tok-secreto-987");
     expect(guide).not.toContain("ANTHROPIC_API_KEY");
+    vault.save({ name: "CLAUDE_API_KEY", value: "claude-explicit-test" });
+    vault.save({ name: "CODEX_API_KEY", value: "codex-explicit-test" });
+    expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY")).toBe(
+      "valor: ",
+    );
+    expect(await reply("codex", "ENVVAR:CODEX_API_KEY")).toBe(
+      "valor: ",
+    );
+    expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY", true)).toBe(
+      "valor: [secret CLAUDE_API_KEY]",
+    );
+    expect(await reply("codex", "ENVVAR:CODEX_API_KEY", true)).toBe(
+      "valor: [secret CODEX_API_KEY]",
+    );
   });
   it("conexões MCP leem secrets com ${NOME}", () => {
     const servers = mcpFor(

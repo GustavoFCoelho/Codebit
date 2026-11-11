@@ -6,7 +6,7 @@
 
 **Seus agentes de código numa janela só.**
 
-Codex, Claude Code, Devin, Antigravity e DeepSeek lado a lado: conversas, tarefas em paralelo, imagens e travas de segurança,<br />
+Codex, Claude Code, Devin, Antigravity, DeepSeek e Venice lado a lado: conversas, tarefas em paralelo, imagens e travas de segurança,<br />
 com os CLIs, assinaturas ou chaves de API de cada provedor.
 
 [Instalar](#instalação) · [O que ele faz](#o-que-ele-faz) · [Guia completo](docs/GUIA.md)
@@ -24,15 +24,15 @@ com os CLIs, assinaturas ou chaves de API de cada provedor.
 ## Por que o Codebit
 
 - **Um lugar para todos os agentes.** Comece com o Claude, passe para o Codex no meio da conversa e volte. Cada agente retoma a própria sessão e recebe o que perdeu.
-- **Sem conta do Codebit.** O Codebit não tem servidor nem telemetria. Ele usa os CLIs instalados na sua máquina, com os logins e assinaturas existentes. O DeepSeek usa API key e cobrança por consumo, com catálogo consultado na API oficial.
-- **Trabalho em paralelo de verdade.** Várias conversas ao mesmo tempo, sub-agentes que dividem um trabalho grande, uma fila de mensagens enquanto o agente responde.
+- **Sem conta do Codebit.** O Codebit não tem servidor nem telemetria. Ele usa os CLIs instalados na sua máquina, com os logins e assinaturas existentes. O DeepSeek e a Venice usam API key e cobrança por consumo, com catálogo consultado na API de cada um; o agente Venice roda no Codex CLI.
+- **Trabalho em paralelo de verdade.** Várias conversas ao mesmo tempo, uma fila de mensagens enquanto o agente responde e um Revisor opcional para conferir as entregas.
 - **Seguro por padrão.** Antes de um comando que apaga arquivos importantes, você vê o alcance e decide. Um agente que insiste no que não funciona é parado. Chaves de API ficam cifradas.
 
 ## O que ele faz
 
 ### Vários agentes trabalhando ao mesmo tempo
 
-O **Multitarefa** põe as conversas lado a lado: cada cartão mostra o que o agente está fazendo, as imagens geradas e os pedidos de aprovação, que dá para responder ali mesmo. Com os **sub-agentes**, o agente principal divide um pedido grande e entrega as partes a outros agentes, com o CLI e o modelo que você escolher.
+O **Multitarefa** põe as conversas lado a lado: cada cartão mostra o que o agente está fazendo, as imagens geradas e os pedidos de aprovação, que dá para responder ali mesmo. O **Revisor** opcional valida a entrega em uma única leitura independente, com o CLI e o modelo que você escolher, e publica um parecer com achados e limitações.
 
 ![Quatro agentes trabalhando em paralelo no Multitarefa](docs/screenshots/multitarefa.png)
 
@@ -63,7 +63,8 @@ Pedidos como "limpe a pasta" às vezes viram um comando que apaga bem mais do qu
 - **Links para arquivos**: caminhos citados pelo agente abrem com um clique, mesmo encurtados ou de outra pasta.
 - **Skills, comandos e MCP**: digite `/` para os comandos do agente e conecte seus próprios servidores MCP.
 - **Secrets**: chaves de API cifradas, entregues a todas as sessões como variáveis de ambiente.
-- **Voz local**, **redes sociais** (Instagram, LinkedIn pessoal e Patreon, sempre com a sua aprovação) e atualização pelo próprio app.
+- **Voz local**, **redes sociais** (Instagram, LinkedIn pessoal e Patreon, sempre com a sua aprovação), **gerenciamento de servidores do Discord** por um bot e atualização pelo próprio app.
+- **Idioma**: menus em português ou inglês, em Configurações → Aplicativo.
 
 ## Instalação
 
@@ -78,6 +79,7 @@ Você precisa de:
 | Claude Code     | `npm install -g @anthropic-ai/claude-code`              | `claude auth login`                   |
 | Devin CLI       | vem com o Devin Desktop, e o Codebit o acha sozinho     | `devin auth login`                    |
 | Antigravity CLI | `irm https://antigravity.google/cli/install.ps1 \| iex` | abra `agy` e entre com a conta Google |
+| Venice          | usa o Codex CLI (acima)                                 | chave em Configurações → Agentes → Venice |
 
 Depois:
 
@@ -118,7 +120,7 @@ npm start
 | Mandar outra mensagem enquanto o agente trabalha           | Envie normalmente: ela entra na fila. [Mais](docs/GUIA.md#fila-de-mensagens)                    |
 | Usar uma skill ou comando do CLI                           | Digite `/` no início da mensagem. [Mais](docs/GUIA.md#skills-e-comandos-no-chat)                |
 | Acompanhar várias tarefas ao mesmo tempo                   | **Multitarefa**, na barra lateral. [Mais](docs/GUIA.md#modo-multitarefa)                        |
-| Dividir um trabalho grande entre vários agentes            | Chip **Sub-agentes**, abaixo da mensagem. [Mais](docs/GUIA.md#sub-agentes)                      |
+| Validar uma entrega com uma segunda leitura            | Botão **Revisor**, abaixo da mensagem. [Mais](docs/GUIA.md#revisor-opcional)                      |
 | Repetir um pedido que uso sempre                           | **+** de **PROMPTS**, na barra lateral. [Mais](docs/GUIA.md#prompts-salvos)                     |
 | Isolar uma tarefa da pasta original                        | **Criar worktree isolada**, ao criar a tarefa (projetos Git).                                   |
 | Saber do que o contexto da conversa é feito                | **Contexto**, na barra de status. [Mais](docs/GUIA.md#ocultar-contexto-uso-de-contexto-e-cota)  |
@@ -130,6 +132,7 @@ npm start
 | Guardar uma chave de API para os agentes                   | **Configurações → Secrets**. [Mais](docs/GUIA.md#secrets)                                       |
 | Adicionar um servidor MCP                                  | **Configurações → MCP → Adicionar conexão**. [Mais](docs/GUIA.md#servidores-mcp)                |
 | Publicar no Instagram, LinkedIn ou Patreon                 | **Configurações → Redes sociais**. [Mais](docs/GUIA.md#redes-sociais)                           |
+| Gerenciar um servidor do Discord                           | **Configurações → Redes sociais → Discord**. [Mais](docs/GUIA.md#discord)                       |
 | Dar instruções por voz                                     | Faixa **Voz**, abaixo do título (precisa de preparo). [Mais](docs/GUIA.md#voz-local-com-vosk)   |
 
 **Atalhos:** `Ctrl+N` nova tarefa · `Ctrl+K` buscar · `Ctrl+J` chat rápido · `Ctrl+.` interromper · `/` skills e comandos. Enter envia; Shift+Enter quebra a linha.
@@ -140,14 +143,14 @@ npm start
 
 - Tudo fica no seu computador, em `%APPDATA%\Codebit`: conversas, anexos, imagens e worktrees. Para backup, feche o app e copie a pasta.
 - Secrets, a chave da OpenAI e os tokens das redes sociais são cifrados pelo Windows.
-- Sem telemetria. Além dos próprios agentes, o Codebit só acessa a rede quando você usa a API de imagens da OpenAI, o ComfyUI, o Instagram, o LinkedIn, o Patreon ou o túnel do Cloudflare.
+- Sem telemetria. Além dos próprios agentes, o Codebit só acessa a rede quando você usa a API de imagens da OpenAI, a API da Venice, o ComfyUI, o Instagram, o LinkedIn, o Patreon, o Discord ou o túnel do Cloudflare.
 
 [Mais sobre dados e segurança](docs/GUIA.md#dados-segurança-e-privacidade).
 
 ## Limitações
 
 - Só Windows, por enquanto.
-- Só o Devin, como agente principal, ainda não usa as ferramentas internas do Codebit (imagens pelo agente, sub-agentes e redes sociais). Codex, Claude e Antigravity usam; o Devin funciona normalmente como sub-agente.
+- Só o Devin, como agente principal, ainda não usa as ferramentas internas do Codebit (imagens pelo agente e redes sociais). Codex, Claude e Antigravity usam.
 - O Antigravity não envia pensamentos, não lista skills nem comandos e não informa a cota fora do terminal (use `/usage` no `agy`). Imagens anexadas chegam como caminhos de arquivo; mensagens durante a resposta esperam na fila.
 - A confirmação antes de apagar vale para qualquer comando do Claude Code e do Antigravity, inclusive em Bypass. No Codex e no Devin, só para os pedidos de aprovação do modo Executar.
 - Conversas do mesmo projeto trabalham na mesma pasta ao mesmo tempo. O Codebit avisa quando duas alteram o mesmo arquivo; para isolar, use worktrees.

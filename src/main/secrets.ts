@@ -100,19 +100,21 @@ export class SecretVault {
       }
       this.cache = values;
     }
-    return Object.fromEntries(
+    const env = Object.fromEntries(
       Object.entries(this.cache).filter(
         ([name]) => !agent || !secretBlockedFor(name, agent),
       ),
     );
+    if (agent === "claude" && env.CLAUDE_API_KEY)
+      env.ANTHROPIC_API_KEY = env.CLAUDE_API_KEY;
+    return env;
   }
   value(name: string) {
     return this.env()[name];
   }
   // What the agent is told: names and descriptions, never the values.
-  notes(agent: AgentId) {
-    const available = this.env(agent);
-    const listed = this.list().filter((s) => s.name in available);
+  notes(agent: AgentId, available = this.env(agent)) {
+    const listed = this.list().filter((s) => !!available[s.name]);
     if (!listed.length) return "";
     return (
       "Secrets do Codebit: estas variáveis de ambiente já estão definidas nesta sessão e nos comandos que você executa: " +

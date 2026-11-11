@@ -1,12 +1,19 @@
 // Shown in the UI and sent to the CLIs. Bump with package.json; a test checks both.
 export const appVersion = "0.2.7";
-export type AgentId = "codex" | "claude" | "devin" | "antigravity" | "deepseek";
+export type AgentId =
+  | "codex"
+  | "claude"
+  | "devin"
+  | "antigravity"
+  | "deepseek"
+  | "venice";
 export const agentIds: AgentId[] = [
   "codex",
   "claude",
   "devin",
   "antigravity",
   "deepseek",
+  "venice",
 ];
 export const agentNames: Record<AgentId, string> = {
   codex: "Codex",
@@ -14,12 +21,18 @@ export const agentNames: Record<AgentId, string> = {
   devin: "Devin",
   antigravity: "Antigravity",
   deepseek: "DeepSeek",
+  venice: "Venice",
 };
-export type ImageProviderId = "codex" | "openai" | "comfyui";
+export type ImageProviderId = "codex" | "openai" | "comfyui" | "venice";
+// Agents that run on the Codex CLI and speak its App Server protocol: the
+// Venice agent is the Codex CLI with Venice as the model provider.
+export const codexCli = (agent: AgentId) =>
+  agent === "codex" || agent === "venice";
 export const imageProviderNames: Record<ImageProviderId, string> = {
   codex: "Codex",
   openai: "OpenAI",
   comfyui: "ComfyUI",
+  venice: "Venice",
 };
 export type TaskStatus =
   "idle" | "queued" | "running" | "waiting" | "interrupted" | "failed";
@@ -114,8 +127,12 @@ const agentOwnVariables: Record<AgentId, RegExp> = {
   antigravity: /^(AGY_|GEMINI_|GOOGLE_)/,
   // The API key is intentional; global DSH home/endpoint overrides are not.
   deepseek: /^(DSH_|DEEPSEEK_BASE_URL$)/,
+  // The Venice agent runs on the Codex CLI with its own provider.
+  venice: /^(CODEX_|OPENAI_BASE_URL$)/,
 };
 export function secretBlockedFor(name: string, agent: AgentId) {
+  if (name === "CODEX_API_KEY" || name === "CLAUDE_API_KEY")
+    return name !== (agent === "codex" ? "CODEX_API_KEY" : agent === "claude" ? "CLAUDE_API_KEY" : "");
   return agentOwnVariables[agent].test(name);
 }
 export interface AgentInfo {
@@ -140,6 +157,9 @@ export interface Project {
   hidden?: boolean;
 }
 export interface ImageOptions {
+  outputFormat?: "png" | "gif";
+  frameCount?: number;
+  frameDurationMs?: number;
   provider: ImageProviderId;
   model: string;
   quality: "auto" | "low" | "medium" | "high";
@@ -151,14 +171,11 @@ export interface ImageOptions {
   background?: "auto" | "transparent" | "opaque";
 }
 export type TaskMode = "plan" | "execute" | "bypass";
-export interface SubagentOptions {
-  enabled: boolean;
-  agent: AgentId;
-  model: string;
-  effort: string;
-  max: number;
-}
 export interface Task {
+  // Independent priority for each agent in this conversation. Missing = subscription first.
+  apiPriority?: Partial<Record<"codex" | "claude", boolean>>;
+  // Last selected access, for display; never carries credentials.
+  agentAccess?: { agent: AgentId; mode: "subscription" | "api"; reason: "priority" | "quota" | "default" };
   id: string;
   // Empty for conversations without a project; they run in a Codebit folder.
   projectId: string;
@@ -185,12 +202,10 @@ export interface Task {
   boardAt?: string;
   // Background commands and sub-agents of the open session, if any.
   background?: number;
-  // Why Codebit stopped the last run; told to the agent with the next message.
-  guardNote?: string;
   // The latest plan proposed in plan mode, kept as a .md file.
-  plan?: { text: string; path: string; agent: AgentId; at: string };
-  // Own sub-agent options; null in an update returns to the default.
-  subagents?: SubagentOptions | null;
+  plan?: { text: string; path: string; agent: AgentId; at: string; revision?: string; sourceEntryId?: string };
+  reviewer?: import("./reviewer").ReviewerOptions;
+  review?: import("./reviewer").ReviewRun;
   parentId?: string;
   gamingBenchBatch?: {
     id: string;
@@ -221,6 +236,8 @@ export interface RequestPrompt {
   plan?: boolean;
   // A social media post waiting for the user: exactly what goes out.
   social?: SocialPreview;
+  // A Discord action that always asks (delete, ban, Administrator...).
+  discord?: boolean;
   // A command that deletes files or throws away work: what it reaches.
   blast?: BlastPreview;
 }
@@ -300,6 +317,22 @@ export interface SocialAccount {
   // The last renewal or check that failed, shown in Settings.
   error?: string;
 }
+// The Discord bot of a project, for codebit_discord. The token lives apart,
+// encrypted, and never reaches the agents.
+export interface DiscordConnection {
+  id: string;
+  projectId: string;
+  botId: string;
+  botName: string;
+  applicationId: string;
+  // Privileged intents on in the Developer Portal: listing members and
+  // reading message content need them.
+  membersIntent: boolean;
+  contentIntent: boolean;
+  createdAt: string;
+  // The last check that failed, shown in Settings.
+  error?: string;
+}
 export interface SocialPreview {
   network: SocialNetwork;
   account: string;
@@ -340,10 +373,16 @@ export interface Entry {
   text: string;
   createdAt: string;
   request?: RequestPrompt;
+  reviewId?: string;
   artifactId?: string;
   attachments?: string[];
   resolved?: boolean;
   agent?: AgentId;
+  // The member who wrote it, in a former team or specialist conversation,
+  // by handle; kept to show the history.
+  member?: string;
+  // Who a message of the user went to there, by handle ("*": everyone).
+  to?: string[];
   // Heading of a warning card (conflict when unset, as in older entries).
   title?: string;
   // Result of the tool call behind an activity row, once it is known.
@@ -424,8 +463,14 @@ export interface SkillInfo {
 }
 export interface Settings {
   voice?: import("./voice").VoiceOptions;
+  // Interface language; Portuguese when unset.
+  language?: import("./i18n").Language;
   cliPaths: Partial<Record<AgentId, string>>;
   comfyUrl: string;
+  // ComfyUI install folder; the server is started from it when it is down.
+  comfyPath?: string;
+  // Venice blurs adult images unless this is false.
+  veniceSafeMode?: boolean;
   defaultModels: Record<AgentId, string>;
   mcp: McpConfig[];
   workflows: Workflow[];
@@ -435,13 +480,9 @@ export interface Settings {
   notifications?: boolean;
   // Mode of new tasks; Bypass when unset.
   defaultMode?: Task["mode"];
-  // Stops agents that keep repeating an action that is not working.
-  loopGuard?: LoopGuardSettings;
   // Confirmation before commands that delete a lot or discard work.
   deleteGuard?: DeleteGuardSettings;
-  // Sub-agents of chats without their own; with syncSubagents, of every chat.
-  defaultSubagents?: SubagentOptions;
-  syncSubagents?: boolean;
+  defaultReviewer?: import("./reviewer").ReviewerOptions;
   // Folder with new builds; the running portable's folder when unset.
   updateFolder?: string;
   hasOpenAIKey?: boolean;
@@ -462,18 +503,6 @@ export interface ImageModel extends Model {
   workflow?: string;
   kind?: "generate" | "edit";
 }
-export interface LoopGuardSettings {
-  enabled: boolean;
-  // The same action with no file edited in between.
-  repeats: number;
-  // Failed tool calls in a row.
-  failures: number;
-}
-export const defaultLoopGuard: LoopGuardSettings = {
-  enabled: true,
-  repeats: 4,
-  failures: 6,
-};
 // Self update from a folder of portable builds.
 export interface UpdateState {
   current: string;
@@ -543,7 +572,7 @@ export type AgentEvent =
   // background work finishes.
   | { type: "turn" }
   | { type: "done" }
-  | { type: "error"; text: string };
+  | { type: "error"; text: string; quotaExceeded?: boolean; resetsAt?: number };
 export interface AgentSession {
   send(text: string, attachments: string[]): Promise<void>;
   // Adds a message to the response in progress, when the CLI supports it.
@@ -570,35 +599,6 @@ export type AppEvent =
 export interface DesktopAPI {
   call<T = any>(method: string, args?: any): Promise<T>;
   onEvent(handler: (event: AppEvent) => void): () => void;
-}
-export const defaultSubagents: SubagentOptions = {
-  enabled: false,
-  agent: "codex",
-  model: "",
-  effort: "",
-  max: 2,
-};
-// The sub-agents a chat uses: the default from Settings when it is applied to
-// every chat, otherwise the chat's own, falling back to that default.
-export function subagentsFor(
-  task: Pick<Task, "subagents">,
-  settings: Pick<Settings, "defaultSubagents" | "syncSubagents">,
-) {
-  const fallback = settings.defaultSubagents ?? defaultSubagents;
-  return settings.syncSubagents ? fallback : (task.subagents ?? fallback);
-}
-// How the agents are told what their sub-agents run: "Codex · gpt-6-luna ·
-// esforço xhigh, até 4 ao mesmo tempo".
-export function subagentLabel(
-  o: Pick<SubagentOptions, "agent" | "model" | "effort" | "max">,
-) {
-  return [
-    agentNames[o.agent] ?? o.agent,
-    o.model || "modelo padrão",
-    ...(o.effort ? [`esforço ${o.effort}`] : []),
-  ]
-    .join(" · ")
-    .concat(o.max > 1 ? `, até ${o.max} ao mesmo tempo` : ", um por vez");
 }
 export const defaultImages: ImageOptions = {
   provider: "codex",

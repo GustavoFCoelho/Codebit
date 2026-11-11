@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   Layers,
+  MessagesSquare,
   Monitor,
   Plug,
   Plus,
@@ -36,70 +37,87 @@ import {
   agentNames,
   defaultGuidelines,
   defaultDeleteGuard,
-  defaultLoopGuard,
-  defaultSubagents,
 } from "../shared/types";
 import { api } from "./api";
-import { SubagentOptionsForm, Switch } from "./parts";
+import { Switch } from "./parts";
+import { ReviewerForm } from "./Reviewer";
+import { uiLocale, setLanguage, tr } from "./i18n";
+import { defaultLanguage, languages, type Language } from "../shared/i18n";
 import { SocialSettings } from "./Social";
 import { SecretsSettings } from "./Secrets";
-// Settings sections, in the order of the side navigation.
-const sections = [
+import { AgentApiKey } from "./AgentApiKey";
+import { VeniceKey } from "./VeniceKey";
+// Settings sections, in the order of the side navigation. The ids stay in
+// Portuguese; the names follow the interface language.
+const sections = () => [
   {
     id: "Agentes",
     icon: Bot,
-    title: "Agentes e modelos",
-    description: "Use os CLIs instalados neste computador.",
+    name: tr("Agentes"),
+    title: tr("Agentes e modelos"),
+    description: tr("Use os CLIs instalados neste computador."),
   },
   {
     id: "Comportamento",
     icon: SlidersHorizontal,
-    title: "Comportamento dos agentes",
-    description: "Como as tarefas começam, delegam e param.",
+    name: tr("Comportamento"),
+    title: tr("Comportamento dos agentes"),
+    description: tr("Como as tarefas começam e são revisadas."),
   },
   {
     id: "Imagens",
     icon: ImageIcon,
-    title: "Geração de imagens",
-    description: "Conecte seus modelos em nuvem e seus workflows locais.",
+    name: tr("Imagens"),
+    title: tr("Geração de imagens"),
+    description: tr("Conecte seus modelos em nuvem e seus workflows locais."),
   },
   {
     id: "Skills",
     icon: Layers,
+    name: "Skills",
     title: "Skills",
-    description: "Skills locais que os agentes podem usar nas tarefas.",
+    description: tr("Skills locais que os agentes podem usar nas tarefas."),
   },
   {
     id: "MCP",
     icon: Plug,
-    title: "Conexões MCP",
-    description: "Servidores de ferramentas oferecidos aos agentes.",
+    name: "MCP",
+    title: tr("Conexões MCP"),
+    description: tr("Servidores de ferramentas oferecidos aos agentes."),
   },
   {
     id: "Secrets",
     icon: KeyRound,
+    name: "Secrets",
     title: "Secrets",
-    description:
+    description: tr(
       "Chaves de API e outros valores que todas as sessões dos agentes recebem.",
+    ),
   },
   {
     id: "Redes sociais",
     icon: Share2,
-    title: "Redes sociais",
-    description:
+    name: tr("Redes sociais"),
+    title: tr("Redes sociais"),
+    description: tr(
       "Instagram, perfil pessoal do LinkedIn e Patreon de cada projeto, com aprovação antes de publicar.",
+    ),
   },
   {
     id: "Aplicativo",
     icon: Monitor,
-    title: "Aplicativo",
-    description: "Notificações, atualizações e modo código do Codebit.",
+    name: tr("Aplicativo"),
+    title: tr("Aplicativo"),
+    description: tr(
+      "Idioma, notificações, atualizações e modo código do Codebit.",
+    ),
   },
   {
     id: "Projetos",
     icon: FolderOpen,
-    title: "Projetos",
-    description: "Escolha quais projetos aparecem na tela principal.",
+    name: tr("Projetos"),
+    title: tr("Projetos"),
+    description: tr("Escolha quais projetos aparecem na tela principal."),
   },
 ];
 // A setting with its name and explanation on the left, the control on the right.
@@ -167,30 +185,33 @@ export function SettingsView({
   if (!settings || !snapshot)
     return (
       <div className="settings-page">
-        <p>Carregando configurações…</p>
+        <p>{tr("Carregando configurações…")}</p>
       </div>
     );
-  const guard = settings.loopGuard ?? defaultLoopGuard;
   const deletes = settings.deleteGuard ?? defaultDeleteGuard;
-  const subagentDefaults = settings.defaultSubagents ?? defaultSubagents;
   async function save(value: Settings) {
     await api("settings.save", value);
-    setNotice("Configurações salvas.");
+    setNotice(tr("Configurações salvas."));
     await refresh();
   }
   async function checkImages(provider: ImageProviderId) {
     setChecking(true);
     try {
-      setImageModels(await api("images.models", { provider }));
+      // An explicit check reads the provider itself, never a saved list.
+      setImageModels(await api("images.models", { provider, fresh: true }));
     } finally {
       setChecking(false);
     }
   }
-  const section = sections.find((s) => s.id === tab) ?? sections[0];
+  const list = sections();
+  const section = list.find((s) => s.id === tab) ?? list[0];
   return (
     <div className="settings-page">
-      <nav className="settings-nav" aria-label="Seções das configurações">
-        {sections.map((s) => (
+      <nav
+        className="settings-nav"
+        aria-label={tr("Seções das configurações")}
+      >
+        {list.map((s) => (
           <button
             key={s.id}
             className={tab === s.id ? "selected" : ""}
@@ -201,7 +222,7 @@ export function SettingsView({
             }}
           >
             <s.icon size={16} />
-            {s.id}
+            {s.name}
           </button>
         ))}
       </nav>
@@ -226,7 +247,7 @@ export function SettingsView({
               }
             >
               <RefreshCw size={16} className={checking ? "spin" : ""} />
-              Verificar novamente
+              {tr("Verificar novamente")}
             </button>
           )}
         </div>
@@ -236,7 +257,7 @@ export function SettingsView({
             {notice}
             <button
               className="icon"
-              aria-label="Fechar aviso"
+              aria-label={tr("Fechar aviso")}
               onClick={() => setNotice("")}
             >
               <X size={14} />
@@ -260,11 +281,14 @@ export function SettingsView({
                       <h3>{a.name}</h3>
                       <span>
                         {a.selected
-                          ? "Versão " + a.selected.version
-                          : "Instalação não encontrada"}
+                          ? tr("Versão {version}", {
+                              version: a.selected.version,
+                            })
+                          : tr("Instalação não encontrada")}
                       </span>
                       <code title={a.selected?.path}>
-                        {a.selected?.path || "Selecione o executável instalado"}
+                        {a.selected?.path ||
+                          tr("Selecione o executável instalado")}
                       </code>
                     </div>
                     <div className="provider-actions">
@@ -277,7 +301,7 @@ export function SettingsView({
                         }
                       >
                         <FolderOpen size={14} />
-                        Selecionar caminho
+                        {tr("Selecionar caminho")}
                       </button>
                       <button
                         className="quiet compact"
@@ -287,24 +311,24 @@ export function SettingsView({
                         }
                       >
                         <KeyRound size={14} />
-                        Verificar acesso
+                        {tr("Verificar acesso")}
                       </button>
                     </div>
                   </div>
                   <div className="provider-status">
                     <div>
-                      <small>Instalação</small>
+                      <small>{tr("Instalação")}</small>
                       <span className={a.selected ? "green" : "muted"}>
                         {a.selected ? (
                           <Check size={15} />
                         ) : (
                           <CircleAlert size={15} />
                         )}{" "}
-                        {a.selected ? "Detectado" : "Não encontrado"}
+                        {a.selected ? tr("Detectado") : tr("Não encontrado")}
                       </span>
                     </div>
                     <div>
-                      <small>Acesso</small>
+                      <small>{tr("Acesso")}</small>
                       <span
                         className={a.auth === "ready" ? "green" : "amber-text"}
                       >
@@ -314,54 +338,72 @@ export function SettingsView({
                           <CircleAlert size={15} />
                         )}{" "}
                         {a.auth === "ready"
-                          ? "Configurado"
+                          ? tr("Configurado")
                           : a.auth === "unknown"
-                            ? "Verificar login"
+                            ? tr("Verificar login")
                             : a.auth === "missing"
-                              ? "Login necessário"
-                              : "Verificar configuração"}
+                              ? tr("Login necessário")
+                              : tr("Verificar configuração")}
                       </span>
                     </div>
                     <div>
-                      <small>Modelos disponíveis</small>
+                      <small>{tr("Modelos disponíveis")}</small>
                       <span>
                         {a.catalogStatus === "loading"
-                          ? a.id === "deepseek"
-                            ? "Consultando a API…"
-                            : "Consultando o CLI…"
+                          ? a.id === "deepseek" || a.id === "venice"
+                            ? tr("Consultando a API…")
+                            : tr("Consultando o CLI…")
                           : a.models.length
-                            ? `${a.models.length} disponíveis`
+                            ? tr("{count} disponíveis", {
+                                count: a.models.length,
+                              })
                             : a.catalogStatus === "error"
-                              ? "Catálogo indisponível"
-                              : "Aguardando descoberta"}
+                              ? tr("Catálogo indisponível")
+                              : tr("Aguardando descoberta")}
                       </span>
                     </div>
                   </div>
                   {a.authMessage && <p className="help">{a.authMessage}</p>}
                   {a.catalogError && <p className="help">{a.catalogError}</p>}
+                  {(a.id === "codex" || a.id === "claude") && (
+                    <AgentApiKey agent={a.id} snapshot={snapshot} run={run} />
+                  )}
+                  {a.id === "venice" && (
+                    <>
+                      <VeniceKey snapshot={snapshot} run={run} />
+                      <p className="help">
+                        O agente Venice é o Codex CLI desta máquina com os
+                        modelos de texto da Venice, pela API Responses dela; a
+                        lista traz só os modelos com ferramentas. Os modelos
+                        openai-* passam direto à OpenAI e são os mais
+                        compatíveis com o Codex; nos demais, a Venice acrescenta
+                        o próprio prompt de sistema.
+                      </p>
+                    </>
+                  )}
                   {a.id === "deepseek" && (
                     <div className="settings-card">
                       <label>
-                        Chave de API DeepSeek
+                        {tr("Chave de API DeepSeek")}
                         <input
                           type="password"
                           autoComplete="new-password"
-                          aria-label="Chave de API DeepSeek"
+                          aria-label={tr("Chave de API DeepSeek")}
                           value={deepseekKey}
                           placeholder={
                             snapshot.secrets.some(
                               (s) => s.name === "DEEPSEEK_API_KEY",
                             )
-                              ? "Chave salva; preencha para substituir"
+                              ? tr("Chave salva; preencha para substituir")
                               : "DEEPSEEK_API_KEY"
                           }
                           onChange={(e) => setDeepseekKey(e.target.value)}
                         />
                       </label>
                       <p className="help">
-                        A chave fica cifrada em Secrets. Os modelos, o contexto
-                        e os níveis de esforço são consultados na API oficial; o
-                        uso é cobrado pelo consumo.
+                        {tr(
+                          "A chave fica cifrada em Secrets. Os modelos, o contexto e os níveis de esforço são consultados na API oficial; o uso é cobrado pelo consumo.",
+                        )}
                       </p>
                       <button
                         className="quiet"
@@ -382,20 +424,20 @@ export function SettingsView({
                           })
                         }
                       >
-                        Salvar chave e consultar modelos
+                        {tr("Salvar chave e consultar modelos")}
                       </button>
                       <p className="help">
-                        O agente usa o DeepSeek Harness (dsh). Planejar permite
-                        ferramentas nativas de leitura; demais ferramentas ficam
-                        bloqueadas. Instalação:{" "}
-                        <code>npm install -g @deepseek-ai/dsh</code> (Node 22.19
-                        ou mais recente).
+                        {tr(
+                          "O agente usa o DeepSeek Harness (dsh). Planejar permite ferramentas nativas de leitura; demais ferramentas ficam bloqueadas. Instalação:",
+                        )}{" "}
+                        <code>npm install -g @deepseek-ai/dsh</code>{" "}
+                        {tr("(Node 22.19 ou mais recente).")}
                       </p>
                     </div>
                   )}
                   {a.installations.length > 1 && (
                     <label className="installation-choice">
-                      Instalação selecionada
+                      {tr("Instalação selecionada")}
                       <select
                         value={a.selected?.path}
                         onChange={(e) =>
@@ -423,11 +465,11 @@ export function SettingsView({
               ))}
               <div className="settings-card">
                 <div className="card-head">
-                  <h3>Modelo padrão por agente</h3>
+                  <h3>{tr("Modelo padrão por agente")}</h3>
                   <p className="help">
-                    Deixe vazio para usar o padrão do CLI. Identificadores
-                    informados manualmente serão verificados pelo agente ao
-                    iniciar uma tarefa.
+                    {tr(
+                      "Deixe vazio para usar o padrão do CLI. Identificadores informados manualmente serão verificados pelo agente ao iniciar uma tarefa.",
+                    )}
                   </p>
                 </div>
                 <div className="form-grid three">
@@ -435,9 +477,9 @@ export function SettingsView({
                     <label key={a}>
                       {agentNames[a]}
                       <input
-                        aria-label={`Modelo padrão ${a}`}
+                        aria-label={tr("Modelo padrão {agent}", { agent: a })}
                         value={settings.defaultModels[a]}
-                        placeholder="Padrão do CLI"
+                        placeholder={tr("Padrão do CLI")}
                         onChange={(e) =>
                           setSettings({
                             ...settings,
@@ -456,20 +498,20 @@ export function SettingsView({
                     className="quiet"
                     onClick={() => void run(() => save(settings))}
                   >
-                    Salvar padrões
+                    {tr("Salvar padrões")}
                   </button>
                 </div>
               </div>
             </section>
             <aside className="settings-inspector">
-              <h3>Um fluxo, cinco agentes</h3>
+              <h3>{tr("Um fluxo, cinco agentes")}</h3>
               <div className="capability-list">
                 {[
-                  "Conversa em streaming",
-                  "Retomar tarefas",
-                  "Aprovações na conversa",
-                  "Skills locais",
-                  "Ferramentas MCP",
+                  tr("Conversa em streaming"),
+                  tr("Retomar tarefas"),
+                  tr("Aprovações na conversa"),
+                  tr("Skills locais"),
+                  tr("Ferramentas MCP"),
                 ].map((c) => (
                   <div key={c}>
                     <Check size={15} />
@@ -478,18 +520,21 @@ export function SettingsView({
                 ))}
               </div>
               <div className="divider" />
-              <h3>Credenciais no CLI</h3>
-              <p>O login continua sendo gerenciado pelo agente.</p>
-              <p className="help">Se necessário, execute no terminal:</p>
+              <h3>{tr("Credenciais no CLI")}</h3>
+              <p>{tr("O login continua sendo gerenciado pelo agente.")}</p>
+              <p className="help">{tr("Se necessário, execute no terminal:")}</p>
               <code className="command">codex login</code>
               <code className="command">claude auth login</code>
               <code className="command">devin auth login</code>
               <code className="command">agy</code>
-              <p className="help">No agy, entre com a sua conta Google.</p>
+              <p className="help">
+                {tr("No agy, entre com a sua conta Google.")}
+              </p>
               <div className="divider" />
               <p className="help">
-                Uma instalação detectada ainda pode exigir login ou atualização.
-                O Codebit informa falhas de protocolo sem substituir o agente.
+                {tr(
+                  "Uma instalação detectada ainda pode exigir login ou atualização. O Codebit informa falhas de protocolo sem substituir o agente.",
+                )}
               </p>
             </aside>
           </div>
@@ -498,17 +543,18 @@ export function SettingsView({
           <section className="settings-stack">
             <div className="settings-card">
               <div className="card-head">
-                <h3>Diretrizes para os agentes</h3>
+                <h3>{tr("Diretrizes para os agentes")}</h3>
                 <p className="help">
-                  Enviadas a todos os agentes no início de cada tarefa. Tarefas
-                  já abertas recebem as novas diretrizes na próxima sessão.
+                  {tr(
+                    "Enviadas a todos os agentes no início de cada tarefa. Tarefas já abertas recebem as novas diretrizes na próxima sessão.",
+                  )}
                 </p>
               </div>
               <textarea
                 className="guidelines"
-                aria-label="Diretrizes para os agentes"
+                aria-label={tr("Diretrizes para os agentes")}
                 value={settings.guidelines ?? ""}
-                placeholder="Nenhuma diretriz"
+                placeholder={tr("Nenhuma diretriz")}
                 onChange={(e) =>
                   setSettings({ ...settings, guidelines: e.target.value })
                 }
@@ -518,7 +564,7 @@ export function SettingsView({
                   className="quiet"
                   onClick={() => void run(() => save(settings))}
                 >
-                  Salvar diretrizes
+                  {tr("Salvar diretrizes")}
                 </button>
                 <button
                   className="quiet"
@@ -527,24 +573,26 @@ export function SettingsView({
                     setSettings({ ...settings, guidelines: defaultGuidelines })
                   }
                 >
-                  Restaurar padrão
+                  {tr("Restaurar padrão")}
                 </button>
               </div>
             </div>
             <div className="settings-card">
               <SettingRow
-                title="Modo das novas tarefas"
-                help="Cada tarefa pode trocar de modo depois, abaixo da conversa. Em Bypass, o agente e os sub-agentes executam comandos e alteram arquivos sem pedir permissão."
+                title={tr("Modo das novas tarefas")}
+                help={tr(
+                  "Cada tarefa pode trocar de modo depois, abaixo da conversa. Em Bypass, o agente executa comandos e altera arquivos sem pedir permissão.",
+                )}
               >
                 <div
                   className="mode-toggle settings-mode"
                   role="group"
-                  aria-label="Modo das novas tarefas"
+                  aria-label={tr("Modo das novas tarefas")}
                 >
                   {(
                     [
-                      ["plan", "Planejar"],
-                      ["execute", "Executar"],
+                      ["plan", tr("Planejar")],
+                      ["execute", tr("Executar")],
                       ["bypass", "Bypass"],
                     ] as const
                   ).map(([mode, label]) => (
@@ -562,110 +610,17 @@ export function SettingsView({
                 </div>
               </SettingRow>
             </div>
-            <div className="settings-card subagents-defaults">
-              <div className="card-head">
-                <h3>Sub-agentes padrão</h3>
-                <p className="help">
-                  {settings.syncSubagents
-                    ? "Todas as conversas usam esta configuração, inclusive as que você ajustou, e mudanças aqui valem na hora para todas. O ajuste por conversa fica bloqueado."
-                    : "Vale para as conversas sem configuração própria, incluindo as novas. Conversas em que você ajustou os sub-agentes mantêm a delas."}
-                </p>
-              </div>
-              <SubagentOptionsForm
-                value={subagentDefaults}
-                agents={snapshot.agents}
-                defaultModels={settings.defaultModels}
-                onChange={(patch) =>
-                  void run(() =>
-                    save({
-                      ...settings,
-                      defaultSubagents: { ...subagentDefaults, ...patch },
-                    }),
-                  )
-                }
-              />
-              <div className="card-divider" />
-              <Switch
-                checked={!!settings.syncSubagents}
-                onChange={(syncSubagents) =>
-                  void run(() => save({ ...settings, syncSubagents }))
-                }
-              >
-                Aplicar a todas as conversas automaticamente
-              </Switch>
+            <div className="settings-card">
+              <div className="card-head"><h3>Revisor padrão</h3><p className="help">Usado nas conversas sem configuração própria de Revisor.</p></div>
+              <ReviewerForm value={settings.defaultReviewer ?? { enabled: false, agent: "codex", model: "", effort: "" }} agents={snapshot.agents} onChange={defaultReviewer => void run(() => save({ ...settings, defaultReviewer }))} />
             </div>
             <div className="settings-card">
               <div className="card-head">
-                <h3>Proteção contra repetição</h3>
+                <h3>{tr("Confirmação antes de apagar")}</h3>
                 <p className="help">
-                  Vale para agentes, sub-agentes e prompts salvos. Ao parar, o
-                  Codebit explica o que se repetiu, avisa você e conta o motivo
-                  ao agente na mensagem seguinte. Ler arquivos e acompanhar
-                  comandos em segundo plano não contam como tentativa, e editar
-                  um arquivo entre as tentativas conta como progresso.
-                </p>
-              </div>
-              <Switch
-                checked={guard.enabled}
-                onChange={(enabled) =>
-                  void run(() =>
-                    save({ ...settings, loopGuard: { ...guard, enabled } }),
-                  )
-                }
-              >
-                Parar o agente quando ele insistir numa ação que não funciona
-              </Switch>
-              {(
-                [
-                  [
-                    "repeats",
-                    "Mesma ação, sem editar arquivos",
-                    "Tentativas iguais seguidas, sem nenhum arquivo alterado entre elas.",
-                  ],
-                  [
-                    "failures",
-                    "Falhas seguidas",
-                    "Ações que falham uma depois da outra, sem nenhum sucesso no meio.",
-                  ],
-                ] as const
-              ).map(([field, label, help]) => (
-                <SettingRow key={field} title={label} help={help}>
-                  <input
-                    className="narrow"
-                    type="number"
-                    min={2}
-                    max={50}
-                    disabled={!guard.enabled}
-                    aria-label={label}
-                    value={guard[field]}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        loopGuard: {
-                          ...guard,
-                          [field]: Number(e.target.value),
-                        },
-                      })
-                    }
-                    onBlur={() => void run(() => save(settings))}
-                  />
-                </SettingRow>
-              ))}
-            </div>
-            <div className="settings-card">
-              <div className="card-head">
-                <h3>Confirmação antes de apagar</h3>
-                <p className="help">
-                  Antes de um comando que apaga arquivos ou descarta alterações
-                  do Git, o Codebit confere o que ele alcança. Só pergunta
-                  quando o comando apaga arquivos que já existiam antes da
-                  conversa começar, ou pode alcançá-los, e quando descarta
-                  alterações não salvas no Git. O que o agente criou durante a
-                  conversa, temporários e caches saem sem perguntar. No Claude
-                  Code e no Antigravity isso vale em qualquer modo, inclusive
-                  Bypass. No Codex e no Devin, o alcance aparece nos pedidos de
-                  aprovação do modo Executar; no Bypass deles não há como
-                  interceptar.
+                  {tr(
+                    "Antes de um comando que apaga arquivos ou descarta alterações do Git, o Codebit confere o que ele alcança. Só pergunta quando o comando apaga arquivos que já existiam antes da conversa começar, ou pode alcançá-los, e quando descarta alterações não salvas no Git. O que o agente criou durante a conversa, temporários e caches saem sem perguntar. No Claude Code e no Antigravity isso vale em qualquer modo, inclusive Bypass. No Codex e no Devin, o alcance aparece nos pedidos de aprovação do modo Executar; no Bypass deles não há como interceptar.",
+                  )}
                 </p>
               </div>
               <Switch
@@ -676,7 +631,9 @@ export function SettingsView({
                   )
                 }
               >
-                Pedir confirmação antes de apagar arquivos que já existiam
+                {tr(
+                  "Pedir confirmação antes de apagar arquivos que já existiam",
+                )}
               </Switch>
             </div>
           </section>
@@ -690,11 +647,36 @@ export function SettingsView({
         {tab === "Aplicativo" && (
           <section className="settings-stack">
             <div className="settings-card">
+              <SettingRow
+                title={tr("Idioma")}
+                help={tr(
+                  "Idioma dos menus e da interface. As partes ainda sem tradução continuam em português.",
+                )}
+              >
+                <select
+                  aria-label={tr("Idioma")}
+                  value={settings.language ?? defaultLanguage}
+                  onChange={(e) => {
+                    const language = e.target.value as Language;
+                    setLanguage(language);
+                    void run(() => save({ ...settings, language }));
+                  }}
+                >
+                  {languages.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </SettingRow>
+            </div>
+            <div className="settings-card">
               <div className="card-head">
-                <h3>Notificações</h3>
+                <h3>{tr("Notificações")}</h3>
                 <p className="help">
-                  Só com o Codebit em segundo plano. Clicar na notificação abre
-                  a tarefa.
+                  {tr(
+                    "Só com o Codebit em segundo plano. Clicar na notificação abre a tarefa.",
+                  )}
                 </p>
               </div>
               <Switch
@@ -703,38 +685,36 @@ export function SettingsView({
                   void run(() => save({ ...settings, notifications }))
                 }
               >
-                Notificar no Windows quando uma tarefa terminar, falhar ou
-                precisar de você
+                {tr(
+                  "Notificar no Windows quando uma tarefa terminar, falhar ou precisar de você",
+                )}
               </Switch>
             </div>
             <div className="settings-card">
               <div className="card-head">
-                <h3>Atualizações do Codebit</h3>
+                <h3>{tr("Atualizações do Codebit")}</h3>
                 <p className="help">
-                  O Codebit procura na pasta abaixo versões
-                  Codebit-X.Y.Z-Windows.exe acompanhadas do arquivo .sha256
-                  correspondente. Por padrão, é a pasta de onde ele foi aberto.
-                  Ao clicar em Atualizar, ele espera as tarefas terminarem, abre
-                  a versão nova e fecha esta; as conversas continuam na mesma
-                  sessão dos agentes.
+                  {tr(
+                    "O Codebit procura na pasta abaixo versões Codebit-X.Y.Z-Windows.exe acompanhadas do arquivo .sha256 correspondente. Por padrão, é a pasta de onde ele foi aberto. Ao clicar em Atualizar, ele espera as tarefas terminarem, abre a versão nova e fecha esta; as conversas continuam na mesma sessão dos agentes.",
+                  )}
                 </p>
               </div>
               <div className="property">
-                <span>Versão em uso</span>
+                <span>{tr("Versão em uso")}</span>
                 <strong>v{snapshot.update?.current}</strong>
               </div>
               <div className="property">
-                <span>Versão nova</span>
+                <span>{tr("Versão nova")}</span>
                 <strong>
                   {snapshot.update?.available
                     ? `v${snapshot.update.available.version}`
-                    : "Nenhuma"}
+                    : tr("Nenhuma")}
                 </strong>
               </div>
               <div className="property">
-                <span>Pasta</span>
+                <span>{tr("Pasta")}</span>
                 <code className="update-folder" title={snapshot.update?.folder}>
-                  {snapshot.update?.folder ?? "Não definida"}
+                  {snapshot.update?.folder ?? tr("Não definida")}
                 </code>
               </div>
               {snapshot.update?.error && (
@@ -746,41 +726,41 @@ export function SettingsView({
                   onClick={() => void run(() => api("settings.updateFolder"))}
                 >
                   <FolderOpen size={14} />
-                  Escolher pasta
+                  {tr("Escolher pasta")}
                 </button>
                 <button
                   className="quiet"
                   onClick={() => void run(() => api("update.check"))}
                 >
                   <RefreshCw size={14} />
-                  Verificar agora
+                  {tr("Verificar agora")}
                 </button>
               </div>
             </div>
             {snapshot.source && (
               <div className="settings-card">
                 <div className="card-head">
-                  <h3>Modo código</h3>
+                  <h3>{tr("Modo código")}</h3>
                   <p className="help">
-                    Mudanças em src/ são preparadas sozinhas. A interface nova
-                    aplica ao recarregar a janela; mudanças no núcleo pedem
-                    reinício, que espera as tarefas terminarem.
+                    {tr(
+                      "Mudanças em src/ são preparadas sozinhas. A interface nova aplica ao recarregar a janela; mudanças no núcleo pedem reinício, que espera as tarefas terminarem.",
+                    )}
                   </p>
                 </div>
                 <div className="property">
-                  <span>Rodando da pasta</span>
+                  <span>{tr("Rodando da pasta")}</span>
                   <code className="update-folder">{snapshot.source.root}</code>
                 </div>
                 <div className="property">
-                  <span>Último preparo</span>
+                  <span>{tr("Último preparo")}</span>
                   <strong>
                     {snapshot.source.building
-                      ? "Preparando…"
+                      ? tr("Preparando…")
                       : snapshot.source.builtAt
                         ? new Date(snapshot.source.builtAt).toLocaleString(
-                            "pt-BR",
+                            uiLocale(),
                           )
-                        : "Nenhum desde que abriu"}
+                        : tr("Nenhum desde que abriu")}
                   </strong>
                 </div>
                 {snapshot.source.error && (
@@ -793,7 +773,7 @@ export function SettingsView({
                     onClick={() => void run(() => api("source.build"))}
                   >
                     <RefreshCw size={14} />
-                    Preparar agora
+                    {tr("Preparar agora")}
                   </button>
                 </div>
               </div>
@@ -804,7 +784,7 @@ export function SettingsView({
           <section className="settings-stack">
             <div className="settings-card">
               {!snapshot.projects.length ? (
-                <p className="quiet">Nenhum projeto cadastrado.</p>
+                <p className="quiet">{tr("Nenhum projeto cadastrado.")}</p>
               ) : snapshot.projects.map((project) => (
                 <SettingRow
                   key={project.id}
@@ -813,13 +793,13 @@ export function SettingsView({
                 >
                   <button
                     className="secondary"
-                    aria-label={`${project.hidden ? "Reexibir" : "Ocultar"} ${project.name}`}
+                    aria-label={`${project.hidden ? tr("Reexibir") : tr("Ocultar")} ${project.name}`}
                     onClick={() => void run(async () => {
                       await api("project.hide", { id: project.id, hidden: !project.hidden });
                       await refresh();
                     })}
                   >
-                    {project.hidden ? "Reexibir" : "Ocultar"}
+                    {project.hidden ? tr("Reexibir") : tr("Ocultar")}
                   </button>
                 </SettingRow>
               ))}
@@ -943,6 +923,51 @@ export function SettingsView({
               </div>
               <div className="settings-card">
                 <div className="card-title">
+                  <div className="provider-monogram venice">V</div>
+                  <div>
+                    <h3>Venice</h3>
+                    <p>Geração e edição com os modelos de imagem da Venice</p>
+                  </div>
+                  <span
+                    className={`badge ${snapshot.secrets.some((s) => s.name === "VENICE_API_KEY") ? "success" : ""}`}
+                  >
+                    {snapshot.secrets.some((s) => s.name === "VENICE_API_KEY")
+                      ? "Chave configurada"
+                      : "Configuração pendente"}
+                  </span>
+                </div>
+                <VeniceKey
+                  snapshot={snapshot}
+                  run={run}
+                  onSaved={() => checkImages("venice")}
+                />
+                <Switch
+                  checked={settings.veniceSafeMode !== false}
+                  onChange={(veniceSafeMode) =>
+                    void run(() => save({ ...settings, veniceSafeMode }))
+                  }
+                >
+                  Modo seguro: a Venice borra imagens de conteúdo adulto
+                </Switch>
+                <p className="help">
+                  Cada modelo tem as próprias proporções, resoluções e
+                  qualidades; o Codebit ajusta o formato pedido ao mais próximo
+                  que o modelo oferece. Para editar, ele usa o modelo de edição
+                  escolhido ou a versão de edição do modelo de geração. Com várias
+                  imagens de referência, usa a edição múltipla.
+                </p>
+                <div className="button-row">
+                  <button
+                    className="quiet"
+                    disabled={checking}
+                    onClick={() => void run(() => checkImages("venice"))}
+                  >
+                    Consultar modelos
+                  </button>
+                </div>
+              </div>
+              <div className="settings-card">
+                <div className="card-title">
                   <div className="provider-monogram">
                     <Layers size={25} />
                   </div>
@@ -957,6 +982,16 @@ export function SettingsView({
                     value={settings.comfyUrl}
                     onChange={(e) =>
                       setSettings({ ...settings, comfyUrl: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  Pasta do ComfyUI
+                  <input
+                    value={settings.comfyPath ?? ""}
+                    placeholder="Ex.: D:\AI\ComfyUI"
+                    onChange={(e) =>
+                      setSettings({ ...settings, comfyPath: e.target.value })
                     }
                   />
                 </label>
@@ -982,8 +1017,10 @@ export function SettingsView({
                   </button>
                 </div>
                 <p className="help">
-                  Inclui presets SDXL de texto para imagem e imagem para imagem.
-                  O ComfyUI e os modelos devem estar instalados e em execução.
+                  Inclui presets SDXL e FLUX.1 GGUF. Com a pasta configurada, o
+                  Codebit liga o servidor sozinho quando uma imagem é pedida e
+                  o desliga ao fim da tarefa; sem ela, o ComfyUI precisa estar
+                  em execução.
                 </p>
                 <div className="divider" />
                 <h3>Workflows personalizados</h3>
@@ -1162,23 +1199,24 @@ export function SettingsView({
               <span className="badge success">Integrado</span>
             </div>
             <div className="extension-row">
-              <Users size={20} />
-              <div>
-                <strong>codebit_agents</strong>
-                <small>
-                  Sub-agentes · oferecida ao agente quando a delegação está
-                  ligada
-                </small>
-              </div>
-              <span className="badge success">Integrado</span>
-            </div>
-            <div className="extension-row">
               <Share2 size={19} />
               <div>
                 <strong>codebit_social</strong>
                 <small>
                   Instagram, LinkedIn e Patreon · oferecida nas tarefas de projetos com
                   redes conectadas; cada post espera a sua aprovação
+                </small>
+              </div>
+              <span className="badge success">Integrado</span>
+            </div>
+            <div className="extension-row">
+              <MessagesSquare size={19} />
+              <div>
+                <strong>codebit_discord</strong>
+                <small>
+                  Gerenciamento de servidores do Discord · oferecida nas tarefas
+                  de projetos com bot conectado; ações destrutivas esperam a sua
+                  aprovação
                 </small>
               </div>
               <span className="badge success">Integrado</span>
@@ -1249,8 +1287,8 @@ export function SettingsView({
             </div>
             <p className="help">
               Configure command e args para stdio; url para HTTP (o Devin aceita
-              apenas stdio). Agente: codex, claude, devin, antigravity, deepseek
-              ou both (todos). No campo env, use{" "}
+              apenas stdio). Agente: codex, claude, devin, antigravity,
+              deepseek, venice ou both (todos). No campo env, use{" "}
               {'"TOKEN": "${MINHA_VARIAVEL}"'} para ler uma variável do ambiente
               sem salvar seu segredo.
             </p>

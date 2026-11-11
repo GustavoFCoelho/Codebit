@@ -2,10 +2,25 @@
 
 Pedidos registrados para versões futuras. Cada item guarda o pedido original, a data e as notas iniciais. Pontos marcados como "a verificar" dependem de confirmação antes de implementar.
 
+## Multiagentes
+
+- **Pedido (04/11/2026):** o fluxo do arquiteto foi aprovado e as Fases 1, 2 e 2b foram implementadas em 04/11/2026.
+- **Status (05/11/2026):** equipes e especialistas removidos a pedido do usuário, depois de uma rodada real mostrar trabalho pior com mais uso. As profissões viraram predefinições de sub-agente. A Fase 3 e o encaminhamento automático não serão feitos. Veja a [ADR 0007](adr/0007-remover-equipes.md).
+
 ## Melhorias da interface
 
 - **Pedido (28/09/2026):** analisar a interface geral e propor melhorias, mantendo a paleta de cores. Somente a análise foi feita; nada da interface mudou.
 - **Status:** implementado em 28/09/2026, P1 a P3. A análise, o que foi feito em cada item e as capturas de antes e depois estão em [UI-ANALISE.md](UI-ANALISE.md).
+
+## Idiomas da interface
+
+- **Pedido (30/10/2026):** opção de idioma no Codebit, "a princípio podendo mudar os menus entre português e inglês".
+- **Status:** primeira etapa implementada em 30/10/2026 (veja "Idioma" no [GUIA](GUIA.md#idioma)). Escolha em Configurações → Aplicativo → Idioma, salva nas configurações e aplicada na hora.
+- **Próximas etapas (a verificar):**
+  - traduzir o restante da interface: conteúdo das abas do painel lateral (Alterações, Arquivos, Terminal, Imagens, Plano), seções Imagens, Skills, MCP, Secrets, Redes sociais e Projetos das Configurações, Multitarefa, Gaming Bench, chat rápido, prompts salvos (janela e execuções), cartões de aprovação e alcance de comandos, detalhes do uso de contexto e o painel expandido da voz;
+  - mensagens que vêm do processo principal: erros, diálogos do Windows, notificações, títulos de avisos de conflito e janelas de cota;
+  - decidir se as instruções enviadas aos agentes ("Responda em português do Brasil") devem seguir o idioma escolhido, para as respostas também mudarem;
+  - outros idiomas: basta um novo arquivo em `src/shared/locales/` e a entrada em `languages` (`src/shared/i18n.ts`).
 
 ## Conexões com redes sociais por projeto
 
@@ -91,4 +106,4 @@ Pesquisa nas documentações oficiais. As fontes estão ao fim de cada bloco.
    - modo assistido (rascunho pronto e editor aberto; você publica), recomendado;
    - automação do navegador (preenche e publica sozinho), com risco de bloqueio e de violar os termos;
    - esperar uma API oficial.
-4. **Mais redes:** quais além dessas duas (por exemplo X, YouTube, TikTok, Discord), e se entram no mesmo módulo.
+4. **Mais redes:** quais além dessas duas (por exemplo X, YouTube, TikTok), e se entram no mesmo módulo. O Discord entrou em 2026-11-06 como MCP próprio, `codebit_discord`, voltado ao gerenciamento de servidores (ver [Discord no guia](GUIA.md#discord)).

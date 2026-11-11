@@ -11,12 +11,12 @@ Referência completa dos recursos. Para instalar e dar os primeiros passos, come
   - [Modos de permissão](#modos-de-permissão)
   - [Plano no modo Planejar](#plano-no-modo-planejar)
   - [Fila de mensagens](#fila-de-mensagens)
-  - [Comandos e sub-agentes em segundo plano](#comandos-e-sub-agentes-em-segundo-plano)
+  - [Comandos em segundo plano](#comandos-em-segundo-plano)
   - [Conflitos entre conversas](#conflitos-entre-conversas)
   - [Pensamentos do agente](#pensamentos-do-agente)
   - [Ocultar contexto, uso de contexto e cota](#ocultar-contexto-uso-de-contexto-e-cota)
 - [Trabalho em paralelo](#trabalho-em-paralelo)
-  - [Sub-agentes](#sub-agentes)
+  - [Revisor opcional](#revisor-opcional)
   - [Modo Multitarefa](#modo-multitarefa)
   - [Prompts salvos](#prompts-salvos)
   - [Chat rápido](#chat-rápido)
@@ -31,8 +31,10 @@ Referência completa dos recursos. Para instalar e dar os primeiros passos, come
   - [Diretrizes para os agentes](#diretrizes-para-os-agentes)
   - [Secrets](#secrets)
   - [Redes sociais](#redes-sociais)
+  - [Discord](#discord)
   - [Voz local com Vosk](#voz-local-com-vosk)
 - [Interface](#interface)
+  - [Idioma](#idioma)
   - [Notificações](#notificações)
   - [Proteção contra repetição](#proteção-contra-repetição)
   - [Confirmação antes de apagar](#confirmação-antes-de-apagar)
@@ -43,6 +45,21 @@ Referência completa dos recursos. Para instalar e dar os primeiros passos, come
 - [Desenvolvimento](#desenvolvimento)
 
 ## Conversas e agentes
+
+### Chaves de API do Codex e Claude
+
+Em **Configurações → Agentes**, cadastre a chave da OpenAI no cartão do Codex ou a chave da Anthropic no cartão do Claude. O CLI correspondente continua necessário. Cadastrar a chave não muda o acesso padrão: a assinatura é usada primeiro.
+
+Na seleção **Agente e modelo** de cada conversa, a checkbox **Priorizar API** é salva separadamente para Codex e Claude. Desmarcada, usa a assinatura e muda automaticamente para a API quando o CLI informa que a cota esgotou, desde que haja chave cadastrada. Marcada, usa a API desde o início, mesmo com cota na assinatura. A API tem cobrança por consumo, separada da assinatura. A checkbox não desativa a troca automática.
+
+O seletor mostra o último acesso usado e a conversa registra a troca por esgotamento. O Codebit retoma a sessão nativa com o mesmo modelo e contexto; se já houve trabalho parcial, instrui o agente a conferir os resultados antes de continuar, sem repetir ações concluídas. Erros comuns de rede, autenticação e capacidade não acionam a troca. Se a API também falhar, o erro é apresentado, sem alternância em ciclo. Sem chave, informa onde cadastrá-la.
+
+Após um esgotamento, novas mensagens usam a API até o horário de renovação informado pelo CLI; sem esse horário, uma nova sessão tenta a assinatura novamente após cinco minutos. Com **Priorizar API** marcado, a API continua prioritária. Sessões com trabalho em andamento mantêm o acesso até terminar. Subagentes herdam a preferência da conversa para seu agente; o chat rápido usa assinatura primeiro e também tem troca automática.
+
+As chaves ficam cifradas em Secrets como `CODEX_API_KEY` e `CLAUDE_API_KEY`, sem retornar à interface. Elas só são entregues ao processo do agente quando a API é escolhida. A chave do Claude é mapeada para `ANTHROPIC_API_KEY`. `OPENAI_API_KEY` para imagens ou scripts continua separada. **Remover chave de API** desabilita o uso daquela credencial nas próximas sessões. Consultar modelos não comprova saldo ou validade da chave.
+
+O Codex recebe o provedor por processo via [env_key](https://developers.openai.com/codex/config-reference/); o Claude usa [autenticação por variável de ambiente](https://code.claude.com/docs/en/authentication).
+
 
 ### Projetos, tarefas e conversas sem projeto
 
@@ -75,7 +92,7 @@ Integrações: [`model/list` e `turn/start` do Codex App Server](https://learn.c
 
 O seletor **Agente** troca o agente da tarefa sem sair da conversa. Cada agente retoma a própria sessão nativa. Na primeira mensagem depois da troca, o Codebit inclui o trecho da conversa que o novo agente ainda não viu, até cerca de 24 mil caracteres.
 
-**Continuar com outro agente**, no topo da tarefa, cria uma tarefa nova ligada à original, com um resumo editável do contexto.
+Ao clicar em **Continuar com outro agente**, no topo da tarefa, a IA da sessão de origem revisa o contexto da conversa e prepara um prompt de transferência com o objetivo, as decisões, o trabalho concluído e os próximos passos. A janela mostra o progresso e permite cancelar a geração. Quando o prompt estiver pronto, você pode editá-lo e escolher o novo agente. **Criar tarefa vinculada** abre uma tarefa ligada à original com esse prompt no campo de mensagem, pronto para enviar. A conversa original é preservada.
 
 ### Devin CLI
 
@@ -83,7 +100,7 @@ O Codebit usa o Devin CLI pelo protocolo ACP (`devin acp`). Ele encontra também
 
 O catálogo vem de `devin models list` e inclui, por exemplo, SWE-2 High/Medium/Max. No Devin, cada variante já define o nível de raciocínio, então o seletor de esforço fica desativado.
 
-Limitação do Devin CLI 3000.10: ele inicia os servidores MCP enviados pelo Codebit, mas as ferramentas MCP dele só enxergam os servidores configurados no próprio Devin. Por isso, como agente principal, o Devin ainda não usa as ferramentas internas do Codebit (imagens, sub-agentes, redes sociais). O **Gerar imagem** do chip de imagens continua funcionando, e como sub-agente o Devin funciona normalmente.
+Limitação do Devin CLI 3000.10: ele inicia os servidores MCP enviados pelo Codebit, mas as ferramentas MCP dele só enxergam os servidores configurados no próprio Devin. Por isso, como agente principal, o Devin ainda não usa as ferramentas internas do Codebit (imagens e redes sociais). O **Gerar imagem** do chip de imagens continua funcionando.
 
 ### Antigravity CLI
 
@@ -99,7 +116,7 @@ Cada turno roda num processo headless com `--input-format stream-json --output-f
 
 O `agy` 1.4 às vezes encerra um turno já respondido repetindo um erro de API que ele mesmo superou ao tentar de novo, como `API error (attempt 1): UNAVAILABLE (code 503)`, inclusive em turnos seguintes da mesma conversa. Quando a última etapa do turno é a resposta do agente, o Codebit considera o turno concluído. Uma falha que impede a resposta continua aparecendo como erro.
 
-O Antigravity usa as ferramentas internas do Codebit: imagens, sub-agentes e redes sociais. Como o CLI não aceita servidores MCP nem instruções por sessão, o Codebit cria um plugin temporário `codebit` em `antigravity/<id>/.agents/plugins/codebit`, na própria pasta de dados, e passa a pasta `antigravity/<id>` com `--add-dir`. O plugin leva `codebit_images`, `codebit_agents` e `codebit_social`, os servidores stdio e HTTP configurados para `antigravity` ou `both`, as instruções e diretrizes em `rules/AGENTS.md` e um hook `PreToolUse`. Ele é apagado quando a sessão fecha; sobras são removidas quando o Codebit inicia.
+O Antigravity usa as ferramentas internas do Codebit: imagens e redes sociais e Discord. Como o CLI não aceita servidores MCP nem instruções por sessão, o Codebit cria um plugin temporário `codebit` em `antigravity/<id>/.agents/plugins/codebit`, na própria pasta de dados, e passa a pasta `antigravity/<id>` com `--add-dir`. O plugin leva `codebit_images`, `codebit_social` e `codebit_discord`, os servidores stdio e HTTP configurados para `antigravity` ou `both`, as instruções e diretrizes em `rules/AGENTS.md` e um hook `PreToolUse`. Ele é apagado quando a sessão fecha; sobras são removidas quando o Codebit inicia.
 
 O modo headless do `agy` não consegue perguntar ao usuário e nega comandos e MCP por conta própria. Por isso o Codebit usa `--dangerously-skip-permissions` e deixa a decisão com o hook, que consulta o bridge local antes das ferramentas controladas, conforme o modo abaixo. Se não alcançar o Codebit, a ferramenta é negada. Escrever na pasta do plugin é negado em todos os modos.
 
@@ -121,7 +138,7 @@ No **Antigravity**, o hook decide por ferramenta:
 
 As aprovações, inclusive de ferramentas MCP, e as perguntas dos agentes aparecem na conversa. Os modos têm comportamentos diferentes em cada CLI: o Codebit não implementa um sandbox universal para ferramentas, MCPs ou terminal.
 
-**Bypass** é o modo padrão das novas tarefas. O agente e os sub-agentes executam comandos e alteram arquivos sem perguntar, e o botão fica laranja quando ativo. A confirmação antes de apagar continua valendo no Claude Code e no Antigravity. Para começar em Planejar ou Executar, mude em **Configurações → Comportamento → Modo das novas tarefas**. Use Bypass só em pastas em que você confia.
+**Bypass** é o modo padrão das novas tarefas. O agente executa comandos e altera arquivos sem perguntar, e o botão fica laranja quando ativo. A confirmação antes de apagar continua valendo no Claude Code e no Antigravity. Para começar em Planejar ou Executar, mude em **Configurações → Comportamento → Modo das novas tarefas**. Use Bypass só em pastas em que você confia.
 
 ### Plano no modo Planejar
 
@@ -141,12 +158,12 @@ Enquanto o agente responde, o campo de mensagem continua livre. Enter, ou o bot�
 
 A fila fica salva na tarefa.
 
-### Comandos e sub-agentes em segundo plano
+### Comandos em segundo plano
 
-Quando o turno termina com comandos ou sub-agentes ainda rodando, o Codebit não encerra o CLI, o que os interromperia. A conversa mostra quantos seguem em segundo plano, e a barra de status indica **Em segundo plano**. A próxima mensagem vai para a mesma sessão. O agente, a pasta, o modelo, o esforço e o modo ficam bloqueados até o trabalho terminar. **Interromper** encerra a sessão e tudo o que ela iniciou.
+Quando o turno termina com comandos ainda rodando, o Codebit não encerra o CLI, o que os interromperia. A conversa mostra quantos seguem em segundo plano, e a barra de status indica **Em segundo plano**. A próxima mensagem vai para a mesma sessão. O agente, a pasta, o modelo, o esforço e o modo ficam bloqueados até o trabalho terminar. **Interromper** encerra a sessão e tudo o que ela iniciou.
 
-- **Claude Code:** comandos com `run_in_background` e sub-agentes em segundo plano. Quando terminam, o próprio Claude começa um turno para relatar o resultado. As ferramentas usadas pelos sub-agentes aparecem como `Sub-agente · …`.
-- **Codex:** comandos que o turno deixou rodando, como um servidor de desenvolvimento, e sub-agentes em threads próprias. Como o Codex não retoma sozinho, a sessão fecha alguns segundos depois que tudo termina.
+- **Claude Code:** comandos com `run_in_background`. Quando terminam, o próprio Claude começa um turno para relatar o resultado.
+- **Codex:** comandos que o turno deixou rodando, como um servidor de desenvolvimento. Como o Codex não retoma sozinho, a sessão fecha alguns segundos depois que tudo termina.
 - **Devin:** o protocolo ACP não informa trabalho em segundo plano, então a sessão fecha ao fim do turno.
 - **Antigravity:** cada turno roda num processo próprio, encerrado ao terminar. **Interromper** encerra o processo; a próxima mensagem retoma a conversa com o mesmo identificador.
 
@@ -154,7 +171,7 @@ Quando o turno termina com comandos ou sub-agentes ainda rodando, o Codebit não
 
 Quando duas conversas na mesma pasta alteram o mesmo arquivo em execuções que se sobrepõem, as duas recebem um aviso com o nome do arquivo e da outra conversa. Conversas uma depois da outra não geram aviso, e worktrees nunca entram em conflito.
 
-A detecção usa as ferramentas de edição de cada CLI: `fileChange` no Codex, `Edit`/`Write` no Claude, as edições do Devin, inclusive as de sub-agentes, e `write_file`/`edit_file` no Antigravity. Alterações feitas por comandos de terminal (`sed`, scripts) não são detectadas.
+A detecção usa as ferramentas de edição de cada CLI: `fileChange` no Codex, `Edit`/`Write` no Claude, as edições do Devin, e `write_file`/`edit_file` no Antigravity. Alterações feitas por comandos de terminal (`sed`, scripts) não são detectadas.
 
 ### Pensamentos do agente
 
@@ -189,26 +206,15 @@ Mostrar não gasta tokens a mais: o raciocínio acontece e conta na cota de qual
 
 ## Trabalho em paralelo
 
-### Sub-agentes
+### Revisor opcional
 
-No chip **Sub-agentes**, abaixo da mensagem, ative a delegação e escolha CLI, modelo, esforço e quantidade simultânea (1 a 8). O agente principal recebe a ferramenta `run_subagents` do MCP interno `codebit_agents`.
+No botão **Revisor**, abaixo da mensagem, escolha agente, modelo, esforço e critérios adicionais. Com **Revisar ao concluir a execução**, o Codebit realiza uma única revisão independente ao fim de cada entrega fora do modo Planejar.
 
-Codex, Claude e Antigravity podem delegar pelas ferramentas internas do Codebit. Só o Devin ainda não as usa como agente principal; como sub-agente, funciona normalmente.
+O Revisor recebe o pedido, a entrega e o contexto recente. Ele inspeciona os arquivos em modo de leitura e publica um parecer em Markdown, com achados, evidências e limitações. A revisão não divide o trabalho, não implementa correções nem inicia ciclos automáticos. Você pode pedir ao agente principal para corrigir os achados que considerar pertinentes.
 
-- Cada sub-agente roda uma tarefa independente, na mesma pasta e no mesmo modo da tarefa, sem acesso à conversa e sem MCPs internos.
-- Chamadas acima do limite esperam na fila.
-- O progresso e as aprovações dos sub-agentes aparecem na conversa principal.
-- Como compartilham a pasta, peça tarefas que não editem os mesmos arquivos.
+Abra **Ver pareceres** ou a aba **Revisor** para acompanhar e consultar o histórico. **Revisar entrega** executa uma avaliação manual, inclusive de propostas no modo Planejar. **Configurações → Comportamento → Revisor padrão** define o padrão para conversas sem configuração própria.
 
-**Quando o agente delega.** Você não precisa pedir. Com os sub-agentes ligados, o agente principal fica sabendo:
-
-- qual CLI e modelo estão do outro lado, e quantos rodam ao mesmo tempo;
-- que deve delegar as partes independentes do pedido (pesquisas, revisões, análises, mudanças em arquivos ou módulos diferentes, testes) e fazer sozinho o trabalho curto, ou aquele em que cada passo depende do anterior;
-- que, para delegar, deve preferir `run_subagents` aos sub-agentes nativos dele, como o Agent do Claude Code.
-
-No Claude Code, as ferramentas do Codebit ficam sempre carregadas (`alwaysLoad`). Sem isso, o Claude Code adia ferramentas MCP atrás da busca de ferramentas e o modelo vê só o nome delas, por isso quase nunca as usava. Para ajustar quando delegar, escreva nas **Diretrizes para os agentes**.
-
-**Padrão para todas as conversas:** em **Configurações → Comportamento → Sub-agentes padrão**, defina a configuração usada pelas conversas que não têm uma própria. Uma conversa passa a ter configuração própria quando você a ajusta no chip; **Voltar ao padrão** desfaz isso. Com **Aplicar a todas as conversas automaticamente**, todas seguem o padrão, inclusive as ajustadas, e o ajuste por conversa fica bloqueado. A configuração própria de cada conversa volta a valer quando você desmarca a opção.
+Subagentes, profissões e execução coordenada foram removidos. As conversas, as entregas e os registros antigos continuam preservados; configurações antigas não ativam o Revisor automaticamente. A remoção e o fluxo atual estão na [ADR 0009](adr/0009-revisor-opcional.md).
 
 ### Modo Multitarefa
 
@@ -307,7 +313,24 @@ Se o Codex concluir uma imagem sem arquivo, o Codebit espera o fim do turno, ou 
 - Os presets incluídos usam SDXL para geração e edição; os checkpoints precisam ter nomes identificáveis como SDXL. Para edição, os presets trocam sozinhos para imagem-para-imagem. O ComfyUI usa uma imagem de entrada por vez e não aplica fundo transparente.
 - Para outros modelos, exporte seu workflow no **formato API JSON**, importe-o e mapeie os campos, como `6.inputs.text`. Para edição, mapeie também `image` para o nó que recebe a imagem. O workflow precisa produzir PNG num nó de saída. Dependências ausentes aparecem no catálogo. Workflows próprios de edição precisam ser escolhidos por você no chip de imagens.
 
+**Venice.** Usa a API da Venice com a chave `VENICE_API_KEY`, a mesma do agente Venice, salva em **Configurações → Imagens → Venice** ou em **Configurações → Agentes → Venice**. O catálogo vem da própria Venice: modelos de geração e modelos de edição (marcados "· edição"), com os sem censura identificados. O uso é cobrado por consumo, do saldo da conta da Venice.
+
+- Cada modelo aceita proporções, resoluções (1K, 2K, 4K) e qualidades próprias. O Codebit ajusta as **Dimensões** da tarefa à proporção mais próxima que o modelo oferece e escolhe a resolução pelo lado maior (até 1536 px, 1K; até 3072 px, 2K). Modelos por pixel vão até 1280 px de lado. A **Qualidade** do painel só vale para os modelos que a oferecem.
+- Para editar, o Codebit usa o modelo de edição escolhido ou a versão "-edit" do modelo de geração; sem ela, o modelo de edição padrão da Venice. Uma imagem vai para `/image/edit`, mantendo a proporção dela; várias, para `/image/multi-edit`, até o limite do modelo. A galeria registra o modelo que de fato editou.
+- **Modo seguro**, ligado por padrão como na Venice, borra imagens de conteúdo adulto; desligue em **Configurações → Imagens → Venice**. A marca d'água é pedida como oculta. Uma saída apagada pela política de conteúdo vira erro, em vez de uma imagem preta.
+- A Venice não gera GIF. O limite de caracteres do prompt de cada modelo é conferido antes da chamada.
+
 Cancelar encerra a espera do Codebit. Um pedido já enviado à OpenAI pode ser concluído e cobrado. No ComfyUI, o app remove só o próprio item pendente, sem interromper trabalhos de outros clientes.
+
+### GIFs animados com GPT Image 2.6
+
+No seletor de imagens da conversa, escolha **OpenAI → GPT Image 2.6 Flare ou Sunburst**. Na aba **Imagens** do painel, selecione **Formato de saída → GIF**, de 2 a 16 quadros e de 20 a 2000 ms por quadro (múltiplos de 10). O padrão é 9 quadros de 200 ms; dimensões automáticas ajudam a respeitar o limite total de pixels. Descreva o movimento e o loop no prompt. Referências estáticas PNG, JPEG ou WebP podem orientar a animação; GIF não é aceito como referência de edição nesta integração.
+
+A conta precisa ter acesso ao modelo e à prévia de GIF. O catálogo de modelos não confirma essa permissão. Pelo provedor Codex, o Codebit solicita GIF à ferramenta nativa, mas o resultado depende do CLI e do modelo disponibilizado à conta; uma resposta estática é recusada, sem tentativas automáticas. Os workflows ComfyUI desta versão continuam gerando PNG. Fundo transparente requer PNG.
+
+O arquivo `.gif` é preservado no histórico, no painel e em **Exportar arquivo**. No MCP `codebit_images`, use `outputFormat: "gif"`, `frameCount`, `frameDurationMs` e `saveAs: "animacoes/exemplo.gif"`. O retorno informa dimensões, quadros e duração; a animação é vista no arquivo ou no painel, sem enviar bytes GIF como imagem estática ao agente.
+
+Referências: [guia de geração](https://developers.openai.com/api/docs/guides/image-generation#generate-animated-gif-output) e [parâmetros da API](https://developers.openai.com/api/reference/resources/images/methods/generate), conferidos em 06/11/2026. Catálogo atualizado de GPT Image 2.5 para incluir 2.6; GPT Image 1 removido por ter sido desativado.
 
 ## Extensões e integrações
 
@@ -346,16 +369,16 @@ Servidores adicionados no Codebit, em **Configurações → MCP → Adicionar co
 - `agent` aceita `codex`, `claude`, `devin`, `antigravity` ou `both` (todos os agentes).
 - Para HTTP, use `transport: "http"` e `url`; no plugin do Antigravity, o endereço vai como `url`. O Devin aceita apenas servidores stdio.
 - A autenticação interativa de servidores nativos continua no CLI.
-- Os nomes `images`, `agents` e `social` são reservados às pontes internas do Codebit, que usam credenciais locais temporárias por tarefa.
+- Os nomes `images`, `agents`, `social` e `discord` são reservados às pontes internas do Codebit, que usam credenciais locais temporárias por tarefa.
 
 ### Secrets
 
-Em **Configurações → Secrets**, guarde chaves de API e outros valores sensíveis, cada um com **Nome**, **Valor** e **Descrição**. Eles chegam a todas as sessões dos agentes como variáveis de ambiente: conversas, sub-agentes, chat rápido, prompts salvos e o terminal do painel.
+Em **Configurações → Secrets**, guarde chaves de API e outros valores sensíveis, cada um com **Nome**, **Valor** e **Descrição**. Eles chegam a todas as sessões dos agentes como variáveis de ambiente: conversas, Revisor, chat rápido, prompts salvos e o terminal do painel.
 
 - **O nome é o da variável:** só letras sem acento, números e `_`, como `OPENAI_API_KEY`. O que você digita vira esse formato sozinho ("chave do projeto" → `CHAVE_DO_PROJETO`). Nomes do sistema e do Codebit (`PATH`, `TEMP`, `CODEBIT_…` e semelhantes) são recusados.
 - **O agente não vê o valor.** Ele recebe só o nome e a descrição de cada secret, com a orientação de usar a variável (`$env:NOME` no PowerShell, `$NOME` no bash, `os.environ` no Python) e de nunca mostrar, registrar ou gravar o valor.
 - **O valor não volta para a tela.** Ele fica cifrado com a chave do seu usuário do Windows. Para trocá-lo, edite o secret e digite o novo; deixar o campo vazio mantém o valor salvo.
-- **Valores impressos são mascarados.** Se um agente imprimir o valor de um secret, o Codebit grava e mostra `[secret NOME]` no lugar, no chat, nas linhas de execução, nos sub-agentes e no chat rápido. Isso não desfaz o que o modelo já leu: a proteção principal é a orientação de não imprimir.
+- **Valores impressos são mascarados.** Se um agente imprimir o valor de um secret, o Codebit grava e mostra `[secret NOME]` no lugar, no chat, nas linhas de execução, no Revisor e no chat rápido. Isso não desfaz o que o modelo já leu: a proteção principal é a orientação de não imprimir.
 - **Login dos próprios CLIs.** Variáveis que um CLI lê para entrar na conta não vão para ele. Com `ANTHROPIC_API_KEY` no ambiente, por exemplo, o Claude Code troca a assinatura por cobrança na API. Por isso, secrets `ANTHROPIC_…` e `CLAUDE_…` não vão para o Claude, `CODEX_…` e `OPENAI_BASE_URL` não vão para o Codex, e `DEVIN_…` não vai para o Devin. No Antigravity, ficam de fora `AGY_…`, `GEMINI_…` e `GOOGLE_…`: `GEMINI_API_KEY`, por exemplo, o tiraria do login da conta Google. Esses secrets continuam indo para os demais agentes. Para usar uma dessas chaves num script do próprio agente, dê outro nome a ela. O Codex mantém o login da assinatura mesmo com `OPENAI_API_KEY` no ambiente, então esse nome vai para ele normalmente.
 - **Conexões MCP** podem usar um secret com `${NOME}` no campo `env`.
 - **Imagens:** um `OPENAI_API_KEY` dos secrets também serve para o provedor **API OpenAI**, quando não há uma chave salva em **Configurações → Imagens**.
@@ -401,6 +424,34 @@ Para conectar o LinkedIn pessoal, crie um app no [LinkedIn Developer Portal](htt
 
 Só o Devin, como agente principal, ainda não usa essas ferramentas. O Antigravity as recebe pelo plugin temporário do Codebit.
 
+### Discord
+
+Cada projeto pode ter um bot do Discord, conectado em **Configurações → Redes sociais**, para gerenciar servidores. Nas tarefas desse projeto, os agentes recebem o MCP interno `codebit_discord`. O token do bot fica cifrado pelo Windows e os agentes nunca o veem: eles pedem ao Codebit, que faz a chamada.
+
+**Para conectar:**
+
+1. No [Discord Developer Portal](https://discord.com/developers/applications), crie um aplicativo (New Application).
+2. Na aba **Bot**, use **Reset Token** e copie o token. Para listar membros e ler o texto das mensagens, ative ali **Server Members Intent** e **Message Content Intent**; o cartão do Discord mostra quais estão ativos.
+3. Cole o token em **Configurações → Redes sociais** e use **Adicionar a um servidor**. O link convida o bot com as permissões de gerenciamento (canais, cargos, servidor, mensagens, threads, apelidos, webhooks, eventos, emojis, log de auditoria, expulsar, banir, silenciar e mover membros), sem Administrador.
+4. No servidor, em **Configurações do servidor → Cargos**, deixe o cargo do bot acima dos cargos e membros que ele vai gerenciar; o Discord não deixa um bot mexer em quem está acima dele.
+
+**Ferramentas:**
+
+- **Ler:** `discord_servers` (servidores do bot, com as permissões dele), `discord_server` (configurações, cargos e canais por categoria, com as permissões de cada canal por nome), `discord_members`, `discord_messages`, `discord_audit_log` e `discord_bans`.
+- **Estrutura:** `discord_create_channel`, `discord_edit_channel`, `discord_set_permissions`, `discord_create_role`, `discord_edit_role`, `discord_edit_server` e `discord_create_invite`. Permissões vão por nome (`VIEW_CHANNEL`, `MANAGE_ROLES`...), não por bitfield.
+- **Membros e moderação:** `discord_member_roles`, `discord_edit_member` e `discord_moderate` (expulsar, banir, desbanir, timeout e tirar o timeout).
+- **Mensagens:** `discord_send_message` (sem pings por padrão) e `discord_delete_messages`.
+- **Apagar:** `discord_delete_channel` e `discord_delete_role`.
+- **O resto da API:** `discord_api` faz chamadas diretas à API REST v10 nas rotas de servidor (`/guilds`, `/channels`, `/invites`, `/webhooks`, `/stage-instances` e `/users/@me/guilds`), para threads, webhooks, eventos, emojis, AutoMod e onboarding.
+
+**Quando pede aprovação:**
+
+- Leituras nunca perguntam.
+- Alterações ficam desabilitadas em Planejar. Em Executar, o próprio CLI pergunta antes de cada chamada MCP; em Bypass, elas seguem.
+- Apagar canais, cargos ou mensagens, expulsar, banir, dar timeout, conceder Administrador, pingar `@everyone` e, no `discord_api`, `DELETE`, banimentos, prune e timeouts aparecem no chat como um cartão com os nomes do servidor, canal, membro e cargo, e só acontecem depois de **Confirmar no Discord**, mesmo em Bypass.
+- Cada alteração vai para o log de auditoria do servidor com o motivo informado pelo agente e a marca “via Codebit”.
+- Pedidos que o Discord limita (rate limit) esperam o tempo indicado e tentam de novo.
+
 ### Voz local com Vosk
 
 A faixa **Voz**, abaixo do título da tarefa, permite dar instruções faladas a uma tarefa escolhida. Tudo roda na máquina: não há chave, chamada de API nem envio de áudio, e o Codebit não grava áudio em arquivos. O microfone começa **desligado** em toda abertura ou recarga.
@@ -427,28 +478,27 @@ A frase de ativação pode ser trocada com o microfone pausado; frases com palav
 
 ## Interface
 
-- **Composer:** abaixo da mensagem ficam o anexo, três chips (agente e modelo, imagens, sub-agentes), o modo e o envio. Cada chip abre um painel com as opções; clicar fora ou Esc fecha. O campo cresce com o texto até oito linhas. Em janelas estreitas, os chips de imagens e sub-agentes mostram só o ícone.
+- **Composer:** abaixo da mensagem ficam o anexo, três chips (agente e modelo, imagens, Revisor), o modo e o envio. Cada chip abre um painel com as opções; clicar fora ou Esc fecha. O campo cresce com o texto até oito linhas. Em janelas estreitas, os chips de imagens e Revisor mostram só o ícone.
 - **Ações na conversa:** cada ação do agente tem o ícone do tipo (comando, leitura, edição, busca, web, MCP, sub-agente). Fica verde quando o CLI confirma o sucesso e vermelha, com um X, quando falha.
 - **Pedido pendente:** a aprovação ou pergunta que espera você tem uma borda âmbar, e uma faixa acima do composer leva até ela (**Ver**).
 - **Barra lateral:** Prompts, Conversas e cada projeto podem ser recolhidos. Cada tarefa mostra a marca do agente e há quanto tempo mudou, ou um ponto de status: verde pulsando (trabalhando), âmbar (aguardando você), vermelho (falhou) ou cinza (interrompida). Arquivadas, Skills e MCP e Configurações ficam no rodapé.
 - **Arquivar e excluir:** passe o mouse sobre uma tarefa para ver **Arquivar** (ou **Restaurar**) e **Excluir**; o clique direito abre o mesmo menu, com **Abrir** e **Renomear**. **Excluir** pede confirmação e apaga, sem volta, o histórico, os anexos copiados, as imagens geradas e o plano da tarefa. A pasta do projeto nunca é alterada; numa conversa sem projeto dá para apagar também a pasta dela, e numa tarefa com worktree, remover a worktree (o branch continua no repositório). Tarefas trabalhando não podem ser arquivadas nem excluídas.
 - **Rascunhos:** a mensagem que você está escrevendo fica guardada por conversa, com os anexos, até ser enviada, inclusive ao reiniciar o Codebit. Um lápis na barra lateral marca as conversas com mensagem não enviada. Rascunhos de conversas excluídas, ou com mais de 30 dias, somem sozinhos.
 - **Remover projeto:** a lixeira no título do projeto, ou o clique direito (**Remover do Codebit…**), apaga do Codebit as conversas, os prompts salvos e as contas de redes sociais do projeto. **A pasta do projeto no disco não é alterada.** As worktrees criadas pelo Codebit só são removidas se você marcar a opção.
-- **Configurações:** Agentes, Comportamento (diretrizes, modo das novas tarefas, sub-agentes padrão e proteção contra repetição), Imagens, Skills, MCP, Secrets, Redes sociais e Aplicativo (notificações, atualizações e modo código).
+- **Configurações:** Agentes, Comportamento (diretrizes, modo das novas tarefas, Revisor padrão e confirmação antes de apagar), Imagens, Skills, MCP, Secrets, Redes sociais e Aplicativo (idioma, notificações, atualizações e modo código).
 - **Atalhos:** `Ctrl+K` busca, `Ctrl+N` cria uma tarefa, `Ctrl+J` abre o chat rápido e `Ctrl+.` interrompe a tarefa aberta.
+
+### Idioma
+
+Os menus podem ficar em português ou em inglês: escolha em **Configurações → Aplicativo → Idioma** (em inglês, **Settings → App → Language**). A troca vale na hora, sem reiniciar, e continua ao reabrir o Codebit. O padrão é português.
+
+Nesta primeira etapa, mudam a barra lateral, a barra de título, o compositor e seus painéis (agente e modelo, imagens, Revisor), a barra de status, a barra de voz, os nomes das abas do painel lateral, as janelas de nova tarefa, renomear, excluir e remover projeto, os menus de clique direito e as seções Agentes, Comportamento e Aplicativo das Configurações. O resto continua em português por enquanto: o conteúdo das abas do painel lateral, as demais seções das Configurações, Multitarefa, Gaming Bench, chat rápido, prompts salvos, cartões de aprovação, mensagens de erro do aplicativo e notificações do Windows. As respostas dos agentes não mudam de idioma.
+
+Os textos ficam em `src/shared/locales/en.ts`, com o texto em português como chave; `tests/i18n.test.ts` falha se algum texto passado a `tr()` ficar sem tradução.
 
 ### Notificações
 
 Com o Codebit em segundo plano, o Windows avisa quando uma tarefa termina, falha, precisa de você ou entra em conflito, e quando um prompt salvo ou o chat rápido termina. Clicar no aviso abre a tarefa. Com mensagens na fila, o aviso de término espera a última. Para o Windows mostrar notificações de um app portátil, o Codebit registra o próprio nome em `HKCU\Software\Classes\AppUserModelId\local.codebit.desktop` ao iniciar. Desative em **Configurações → Aplicativo → Notificações**.
-
-### Proteção contra repetição
-
-Um agente pode insistir numa ação que não funciona: um download que nunca chega, ou um comando que falha sempre do mesmo jeito. O Codebit oferece uma proteção configurável para todos os agentes, sub-agentes, prompts salvos e o chat rápido. Os prompts não exigem parar e consultar o usuário após duas tentativas sem resultado.
-- **Trava:** se o agente continuar, o Codebit interrompe a execução quando a **mesma ação** é tentada 4 vezes sem nenhum arquivo alterado entre as tentativas, ou quando **6 ações seguidas falham**. A conversa mostra o cartão **Ação interrompida pelo Codebit**, o Windows avisa, e na sua próxima mensagem o agente recebe o motivo da parada.
-
-A ação é identificada pelo conteúdo (o comando completo, o endereço, os argumentos), não pela descrição que o agente escreve. Ler arquivos, buscar e acompanhar comandos em segundo plano não contam como tentativa, e editar um arquivo entre as tentativas conta como progresso. Os limites e a opção de desligar ficam em **Configurações → Comportamento → Proteção contra repetição**.
-
-No Antigravity, `read_file`, `list_dir`, `grep_search`, `find_by_name`, `command_status`, `read_url_content`, `search_web` e `wait` não contam como tentativa.
 
 ### Confirmação antes de apagar
 
@@ -494,7 +544,7 @@ Com versão nova, o rodapé da barra lateral mostra **vX.Y.Z disponível · Atua
 - **Onde ficam os dados:** `%APPDATA%\Codebit`, a mesma pasta no executável e no modo código, com `codebit.sqlite`, anexos, imagens e worktrees. Para backup, feche o app e copie a pasta. `CODEBIT_DATA_DIR` escolhe outra pasta.
 - **Segredos:** os Secrets, a chave da OpenAI e os tokens do Instagram e LinkedIn são cifrados pelo Windows e só podem ser lidos pelo mesmo usuário. As sessões do Patreon ficam em partições do Electron, uma por projeto, apagadas ao sair da conta em Configurações.
 - **Isolamento:** a interface não tem acesso direto ao Node; usa um preload isolado e operações IPC validadas. A prévia de arquivos fica restrita à pasta de trabalho. Os CLIs rodam como processos nativos, sem interpolar prompts num shell.
-- **Rede:** o Codebit não tem telemetria nem servidor próprio. Além dos próprios agentes, ele só acessa a rede quando você usa um recurso que precisa disso: a API de imagens da OpenAI, o ComfyUI, o Instagram, o LinkedIn, o Patreon e o túnel do Cloudflare.
+- **Rede:** o Codebit não tem telemetria nem servidor próprio. Além dos próprios agentes, ele só acessa a rede quando você usa um recurso que precisa disso: a API de imagens da OpenAI, a API da Venice, o ComfyUI, o Instagram, o LinkedIn, o Patreon e o túnel do Cloudflare.
 
 ## Desenvolvimento
 
@@ -532,18 +582,29 @@ Para executar ferramentas, o Codebit usa o **DeepSeek Harness oficial (`dsh`)**,
 - Conversa, retomada, interrupção, ferramentas, anexos e uso de contexto passam pelo ACP. Imagens são enviadas diretamente quando o Harness anuncia suporte; o caminho do arquivo acompanha os anexos.
 - Os MCPs selecionados para DeepSeek ou todos os agentes são enviados à sessão, incluindo as ferramentas internas do Codebit. Stdio usa executáveis absolutos; HTTP preserva os headers configurados.
 - **Executar** pede autorização para ferramentas que não sejam leituras reconhecidas. **Bypass** aprova essas operações, preservando a inspeção de comandos destrutivos do Codebit. **Planejar** permite apenas ferramentas nativas de leitura; shell e MCP ficam bloqueados nesse modo.
-- Cada conversa tem um perfil isolado na pasta de dados do Codebit. Não altera a configuração global do Harness. Subagentes nativos do Harness ficam desabilitados porque não possuem um canal ACP próprio de aprovação; os subagentes do Codebit usam sessões separadas.
+- Cada conversa tem um perfil isolado na pasta de dados do Codebit. Não altera a configuração global do Harness. Subagentes nativos do Harness ficam desabilitados porque não possuem um canal ACP próprio de aprovação; o Revisor do Codebit usa uma sessão de leitura separada.
 - A chave passa ao processo pelo ambiente, sem ser gravada no perfil da conversa. O catálogo usa a API oficial e o Harness é direcionado ao endpoint oficial compatível com Messages.
 
 Referências: [catálogo de modelos](https://api-docs.deepseek.com/api/list-models/) e [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
+### Venice por API key
+
+O agente **Venice** usa os modelos de texto da Venice nas conversas. Não há CLI da Venice: o Codebit roda o **Codex CLI** desta máquina com a Venice como provedor de modelo (`model_provider` próprio, API Responses em `https://api.venice.ai/api/v1`). Por isso o agente precisa do Codex CLI instalado, mas não do login da OpenAI; o uso é cobrado por consumo na conta da Venice.
+
+- Em **Configurações → Agentes → Venice**, informe a chave e clique em **Salvar chave e consultar modelos**. Ela fica cifrada como `VENICE_API_KEY` em Secrets e serve também às imagens da Venice. O Codebit valida a chave e mostra o saldo da conta no medidor de cota do agente.
+- O catálogo vem de `GET /models?type=text`, só com os modelos que usam ferramentas; os de criptografia ponta a ponta ficam de fora, porque a API Responses os recusa. A escolha da Venice para código vem primeiro e é o modelo usado quando a conversa não escolhe outro. Os modelos com níveis de raciocínio oferecem esforço baixo, médio e alto.
+- Os modelos `openai-*` passam direto à API Responses da OpenAI e são os mais compatíveis com o Codex. Os demais passam por uma tradução da Venice para Chat Completions, que acrescenta o prompt de sistema da Venice; esse prompt só pode ser desligado por um campo que o Codex não envia.
+- Como roda no Codex CLI, o agente tem as mesmas ferramentas, skills (com `$`), aprovações, modos e MCPs do Codex, inclusive `codebit_images` e `codebit_agents`. A cota da assinatura do ChatGPT não se aplica a ele.
+
+Referências: [API Responses da Venice](https://docs.venice.ai/guides/features/responses-api) e [modelos](https://docs.venice.ai/api-reference/endpoint/models/list).
+
 **Estrutura:**
 
 - `src/main/agents`: adaptadores de protocolo de cada CLI (Codex App Server, Claude Code stream-json, Devin ACP e Antigravity stream-json). O adaptador do Antigravity cria o plugin temporário com MCPs e instruções; `src/main/agy-hook.ts` encaminha as decisões de ferramentas ao Codebit pelo bridge local.
-- `src/main/runtime.ts`: sessões, fila, sub-agentes e execuções rápidas.
+- `src/main/runtime.ts`: sessões, fila, Revisor e execuções rápidas.
 - `src/main/images.ts`: provedores de imagem. `src/main/store.ts`: persistência SQLite.
-- `src/main/bridge.ts` e `src/main/image-mcp.ts`: as pontes MCP internas (`codebit_images`, `codebit_agents`, `codebit_social`).
+- `src/main/bridge.ts` e `src/main/image-mcp.ts`: as pontes MCP internas (`codebit_images`, `codebit_social`, `codebit_discord`). `src/main/discord-tools.ts` define as ferramentas do Discord e o risco de cada chamada; `src/main/discord.ts` faz as chamadas à API.
 - `src/preload`: a ponte restrita entre a interface e o processo principal.
 - `src/renderer`: a interface React. Cores, raios e alturas vêm de variáveis em `src/renderer/styles/base.css`, e o CSS fica dividido por área.
 
-O ícone (`build/icon.*`) é desenhado por `npm run icon`. Pendências e ideias ficam em [BACKLOG.md](BACKLOG.md).
+O ícone (`build/icon.*`) é desenhado por `npm run icon`: um "C" no formato do colchete de código `<`, com um bit aceso na abertura. A barra lateral e a tela inicial usam o mesmo símbolo, em `src/renderer/Mark.tsx`. Pendências e ideias ficam em [BACKLOG.md](BACKLOG.md).

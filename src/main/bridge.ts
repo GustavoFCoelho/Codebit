@@ -1,13 +1,24 @@
 import { createServer, type Server } from "node:http";
 import { randomBytes } from "node:crypto";
 import type { Runtime } from "./runtime";
+import { discordToolNames } from "./discord-tools";
 // hook: Antigravity CLI's tool hook, keyed by session instead of task.
-export type BridgeKind = "images" | "agents" | "social" | "hook";
+export type BridgeKind = "images" | "social" | "discord" | "hook";
 const socialTools = ["social_accounts", "instagram_publish", "linkedin_publish", "patreon_publish"];
 function validate(kind: BridgeKind, args: any) {
   if (kind === "hook") {
     if (typeof args?.toolCall?.name !== "string")
       throw new Error("Chamada de ferramenta inválida.");
+    return;
+  }
+  // The arguments themselves are checked by the Discord service.
+  if (kind === "discord") {
+    if (
+      !discordToolNames.includes(args?.tool) ||
+      typeof (args.args ?? {}) !== "object" ||
+      Array.isArray(args.args)
+    )
+      throw new Error("Chamada do Discord inválida.");
     return;
   }
   if (kind === "social") {
@@ -52,27 +63,14 @@ function validate(kind: BridgeKind, args: any) {
           args.images.some((i: unknown) => !text(i, 2000) || !i))) ||
       !oneOf(args.aspect, ["square", "landscape", "portrait"]) ||
       !oneOf(args.background, ["auto", "transparent", "opaque"]) ||
+      !oneOf(args.outputFormat, ["png", "gif"]) ||
+      (args.frameCount !== undefined && (!Number.isInteger(args.frameCount) || args.frameCount < 2 || args.frameCount > 16)) ||
+      (args.frameDurationMs !== undefined && (!Number.isInteger(args.frameDurationMs) || args.frameDurationMs < 20 || args.frameDurationMs > 2000 || args.frameDurationMs % 10 !== 0)) ||
       !text(args.saveAs, 1000)
     )
       throw new Error("Parâmetros de imagem inválidos.");
     return;
   }
-  if (
-    !Array.isArray(args.tasks) ||
-    !args.tasks.length ||
-    args.tasks.length > 20 ||
-    args.tasks.some(
-      (t: any) =>
-        typeof t?.prompt !== "string" ||
-        !t.prompt.trim() ||
-        t.prompt.length > 32000 ||
-        (t.title !== undefined &&
-          (typeof t.title !== "string" || t.title.length > 200)),
-    )
-  )
-    throw new Error(
-      "Informe de 1 a 20 tarefas, cada uma com prompt de até 32.000 caracteres.",
-    );
 }
 export class ImageBridge {
   private server: Server;
@@ -105,9 +103,11 @@ export class ImageBridge {
             ? await runtime.imageTool(grant.taskId, args)
             : grant.kind === "social"
               ? await runtime.socialTool(grant.taskId, args)
-              : grant.kind === "hook"
-                ? await runtime.hookTool(grant.taskId, args)
-                : await runtime.subagentTool(grant.taskId, args);
+              : grant.kind === "discord"
+                ? await runtime.discordTool(grant.taskId, args)
+                : grant.kind === "hook"
+                  ? await runtime.hookTool(grant.taskId, args)
+                  : (() => { throw new Error("Ferramenta removida."); })();
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -131,6 +131,7 @@ export class ImageBridge {
     kind: BridgeKind = "images",
     env: Record<string, string> = {},
   ) {
+    if (!["images", "social", "discord", "hook"].includes(kind)) throw new Error("Ferramenta removida.");
     for (const [key, grant] of this.tokens)
       if (grant.taskId === taskId && grant.kind === kind)
         this.tokens.delete(key);

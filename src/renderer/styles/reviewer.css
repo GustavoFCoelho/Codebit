@@ -1,0 +1,50 @@
+.reviewer-popover {
+  width: min(390px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+}
+.reviewer-form,
+.reviewer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.reviewer-form label:not(.checkbox),
+.reviewer-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.reviewer-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.reviewer-form select,
+.reviewer-form textarea,
+.reviewer-panel select {
+  width: 100%;
+  min-width: 0;
+}
+.reviewer-form textarea {
+  min-height: 75px;
+  resize: vertical;
+}
+.reviewer-panel {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+}
+.reviewer-panel > * {
+  flex-shrink: 0;
+}
+.reviewer-panel > p {
+  margin: 0;
+}
+.reviewer-panel .row-actions {
+  justify-content: space-between;
+}
+.reviewer-report {
+  overflow-wrap: anywhere;
+}

@@ -7,20 +7,22 @@ import {
   type VoicePhase,
 } from "../shared/voice";
 import { api } from "./api";
+import { tr, useLanguage } from "./i18n";
 import "./styles/voice.css";
-const labels: Record<VoicePhase, string> = {
-  off: "Desligada",
-  checking: "Verificando motor local",
-  unavailable: "Motor indisponível",
-  starting: "Preparando microfone",
-  wake: "Aguardando frase",
-  listening: "Ouvindo instrução",
-  review: "Revise antes de enviar",
-  sending: "Enviando",
-  speaking: "Anunciando · microfone fechado",
-  paused: "Pausada · microfone fechado",
-  error: "Erro · microfone desligado",
-};
+const label = (phase: VoicePhase) =>
+  ({
+    off: tr("Desligada"),
+    checking: tr("Verificando motor local"),
+    unavailable: tr("Motor indisponível"),
+    starting: tr("Preparando microfone"),
+    wake: tr("Aguardando frase"),
+    listening: tr("Ouvindo instrução"),
+    review: tr("Revise antes de enviar"),
+    sending: tr("Enviando"),
+    speaking: tr("Anunciando · microfone fechado"),
+    paused: tr("Pausada · microfone fechado"),
+    error: tr("Erro · microfone desligado"),
+  })[phase];
 export function VoicePanel({
   snapshot,
   onOpen,
@@ -28,6 +30,7 @@ export function VoicePanel({
   snapshot?: Snapshot;
   onOpen: (id: string) => void;
 }) {
+  useLanguage();
   const [state, setState] = useState<VoiceState>({
     phase: "off",
     enabled: false,
@@ -82,9 +85,9 @@ export function VoicePanel({
   const tasks = snapshot?.tasks.filter((t) => !t.archived) || [];
   const taskName = (id: string) => {
     const task = tasks.find((t) => t.id === id);
-    if (!task) return "Tarefa não disponível";
+    if (!task) return tr("Tarefa não disponível");
     const project = snapshot?.projects.find((p) => p.id === task.projectId);
-    return `${project?.name || "Sem projeto"} / ${task.title} · ${id.slice(0, 8)}`;
+    return `${project?.name || tr("Sem projeto")} / ${task.title} · ${id.slice(0, 8)}`;
   };
   const audioActive = ["starting", "wake", "listening"].includes(state.phase);
   const ready =
@@ -95,7 +98,7 @@ export function VoicePanel({
   return (
     <section
       className={`voice-panel ${audioActive ? "voice-active" : ""}`}
-      aria-label="Controle por voz"
+      aria-label={tr("Controle por voz")}
     >
       <div className="voice-toolbar">
         <button
@@ -104,7 +107,9 @@ export function VoicePanel({
           onClick={() => setExpanded(!expanded)}
         >
           {audioActive ? <Mic size={15} /> : <MicOff size={15} />}
-          <span>Voz · {labels[state.phase]}</span>
+          <span>
+            {tr("Voz")} · {label(state.phase)}
+          </span>
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
         {state.enabled && (
@@ -118,14 +123,14 @@ export function VoicePanel({
                 onClick={() => void run(() => api("voice.pause"))}
               >
                 <Pause size={14} />
-                Pausar microfone
+                {tr("Pausar microfone")}
               </button>
             )}
             <button
               className="quiet compact"
               onClick={() => void run(() => api("voice.stop"))}
             >
-              Desligar voz
+              {tr("Desligar voz")}
             </button>
           </>
         )}

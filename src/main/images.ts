@@ -1,4 +1,7 @@
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Channel } from "./agents/protocol";
@@ -13,15 +16,62 @@ import type {
   Workflow,
 } from "../shared/types";
 import { appVersion } from "../shared/types";
+import { imageInfo } from "./image-info";
+import {
+  veniceEditModel,
+  veniceFetch,
+  veniceGenerateModel,
+  veniceImageCatalog,
+  veniceImageFields,
+  veniceKeyMissing,
+  veniceKeyName,
+  type VeniceModel,
+} from "./venice";
 // The Codex App Server picks the image model; clients cannot select it.
 export const codexImageModel = "gpt-image";
+export function validateImageOutput(options: ImageOptions) {
+  if (options.outputFormat && !["png", "gif"].includes(options.outputFormat))
+    throw new Error("Formato de saída inválido.");
+  if (options.outputFormat !== "gif") {
+    if (
+      options.frameCount !== undefined ||
+      options.frameDurationMs !== undefined
+    )
+      throw new Error("Quadros e duração só podem ser usados com GIF.");
+    return;
+  }
+  if (options.provider === "comfyui")
+    throw new Error("GIF não é suportado pelos workflows ComfyUI do Codebit.");
+  if (options.provider === "venice")
+    throw new Error("A Venice não gera GIF; use PNG.");
+  if (
+    options.provider === "openai" &&
+    !/^gpt-image-2\.6-(flare|sunburst)$/.test(options.model)
+  )
+    throw new Error(
+      "Selecione GPT Image 2.6 Flare ou Sunburst para gerar GIF.",
+    );
+  if (options.background === "transparent")
+    throw new Error("Para fundo transparente, selecione PNG.");
+  const count = options.frameCount ?? 9,
+    duration = options.frameDurationMs ?? 200;
+  if (!Number.isInteger(count) || count < 2 || count > 16)
+    throw new Error("GIF aceita de 2 a 16 quadros.");
+  if (
+    !Number.isInteger(duration) ||
+    duration < 20 ||
+    duration > 2000 ||
+    duration % 10
+  )
+    throw new Error("Use de 20 a 2000 ms por quadro, em múltiplos de 10.");
+}
 // The Codex model writes the prompt of its image tool, and left alone it
 // rewrites and expands the request. The prompt goes between markers so it can
 // be passed on as written; format and background go after it.
 const codexImageInstructions = [
   "Você é o gerador de imagens do Codebit. Chame a ferramenta nativa de geração de imagens exatamente uma vez.",
   "O prompt da ferramenta é o texto entre as linhas <<<PROMPT e PROMPT>>>, copiado na íntegra: não resuma, não traduza, não reescreva, não corrija e não acrescente detalhes, mesmo que pareça incompleto ou ambíguo.",
-  "Formato e fundo, quando informados depois do prompt: aplique pelos parâmetros da ferramenta; se ela não tiver esses parâmetros, acrescente ao fim do prompt apenas uma frase curta com eles.",
+  "Formato, fundo e animação, quando informados depois do prompt: aplique pelos parâmetros da ferramenta; se ela não tiver esses parâmetros, acrescente ao fim do prompt apenas uma frase curta com eles. Para saída GIF, peça a animação completa no formato GIF, com a contagem e duração dos quadros informadas.",
   "Imagens anexadas são as referências do prompt, na ordem em que foram anexadas: edite-as ou use-as como o prompt pedir.",
   "Não execute comandos, não leia arquivos e não faça perguntas.",
 ].join(" ");
@@ -34,7 +84,10 @@ const shapes: Record<string, string> = {
 // The message for the Codex image turn: the prompt, then what goes with it.
 export function codexImageText(
   prompt: string,
-  options: Pick<ImageOptions, "size" | "background">,
+  options: Pick<
+    ImageOptions,
+    "size" | "background" | "outputFormat" | "frameCount" | "frameDurationMs"
+  >,
   references: number,
 ) {
   return [
@@ -47,6 +100,8 @@ export function codexImageText(
     options.background === "transparent" &&
       "Fundo: transparente (PNG com canal alfa).",
     options.background === "opaque" && "Fundo: opaco.",
+    options.outputFormat === "gif" &&
+      `Saída: GIF animado, ${options.frameCount ?? 9} quadros, ${options.frameDurationMs ?? 200} ms por quadro. Retorne o arquivo GIF completo, não uma imagem estática nem uma spritesheet.`,
     references === 1 && "1 imagem anexada.",
     references > 1 && `${references} imagens anexadas.`,
   ]
@@ -54,21 +109,7 @@ export function codexImageText(
     .join("\n")
     .trim();
 }
-// Size and transparency, read from the PNG header and chunks.
-export function pngInfo(bytes: Buffer) {
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  const colorType = bytes[25];
-  let alpha = colorType === 4 || colorType === 6;
-  for (let at = 8; !alpha && at + 8 <= bytes.length;) {
-    const length = bytes.readUInt32BE(at);
-    const type = bytes.toString("latin1", at + 4, at + 8);
-    if (type === "tRNS") alpha = true;
-    if (type === "IDAT" || type === "IEND") break;
-    at += 12 + length;
-  }
-  return { width, height, alpha };
-}
+export { pngInfo } from "./image-info";
 async function initCodex(channel: Channel) {
   await channel.request("initialize", {
     clientInfo: { name: "codebit", title: "Codebit", version: appVersion },
@@ -77,11 +118,12 @@ async function initCodex(channel: Channel) {
   channel.send({ method: "initialized" });
 }
 export const imageCatalog = [
+  ["gpt-image-2.6-flare", "GPT Image 2.6 · Flare"],
+  ["gpt-image-2.6-sunburst", "GPT Image 2.6 · Sunburst"],
   ["gpt-image-2.5-flare", "GPT Image 2.5 · Flare"],
   ["gpt-image-2.5-sunburst", "GPT Image 2.5 · Sunburst"],
   ["gpt-image-2", "GPT Image 2"],
   ["gpt-image-1.5", "GPT Image 1.5"],
-  ["gpt-image-1", "GPT Image 1"],
   ["gpt-image-1-mini", "GPT Image 1 Mini"],
 ];
 export function sdxlPreset(edit = false): Workflow {
@@ -157,6 +199,71 @@ export function sdxlPreset(edit = false): Workflow {
     },
   };
 }
+// FLUX.1 GGUF: the diffusion model is any .gguf in models/unet or
+// models/diffusion_models (needs ComfyUI-GGUF); the encoders and VAE are the
+// standard FLUX files clip_l, t5xxl and ae.
+export function fluxGgufPreset(): Workflow {
+  return {
+    id: "flux-guf",
+    name: "FLUX.1 · GGUF",
+    kind: "generate",
+    builtin: true,
+    bindings: {
+      prompt: "4.inputs.text",
+      model: "1.inputs.unet_name",
+      seed: "7.inputs.seed",
+      width: "6.inputs.width",
+      height: "6.inputs.height",
+    },
+    graph: {
+      "1": { class_type: "UnetLoaderGGUF", inputs: { unet_name: "" } },
+      "2": {
+        class_type: "DualCLIPLoader",
+        inputs: {
+          clip_name1: "clip_l.safetensors",
+          clip_name2: "t5xxl_fp8_e4m3fn_scaled.safetensors",
+          type: "flux",
+        },
+      },
+      "3": { class_type: "VAELoader", inputs: { vae_name: "ae.safetensors" } },
+      "4": {
+        class_type: "CLIPTextEncode",
+        inputs: { text: "", clip: ["2", 0] },
+      },
+      "5": {
+        class_type: "ConditioningZeroOut",
+        inputs: { conditioning: ["4", 0] },
+      },
+      "6": {
+        class_type: "EmptySD3LatentImage",
+        inputs: { width: 1024, height: 1024, batch_size: 1 },
+      },
+      "7": {
+        class_type: "KSampler",
+        inputs: {
+          seed: 0,
+          steps: 20,
+          cfg: 1,
+          sampler_name: "euler",
+          scheduler: "simple",
+          denoise: 1,
+          model: ["1", 0],
+          positive: ["4", 0],
+          negative: ["5", 0],
+          latent_image: ["6", 0],
+        },
+      },
+      "8": {
+        class_type: "VAEDecode",
+        inputs: { samples: ["7", 0], vae: ["3", 0] },
+      },
+      "9": {
+        class_type: "SaveImage",
+        inputs: { filename_prefix: "Codebit", images: ["8", 0] },
+      },
+    },
+  };
+}
 export function bindWorkflow(
   workflow: Workflow,
   values: Record<string, unknown>,
@@ -229,11 +336,23 @@ export class ImageService {
     private key: () => string | undefined,
     private progress: (taskId: string, message: string) => void,
     private codexInstallation: () => Installation | undefined = () => undefined,
+    // The user's secrets by name, such as VENICE_API_KEY.
+    private secret: (name: string) => string | undefined = () => undefined,
   ) {}
   workflows() {
-    return [sdxlPreset(), sdxlPreset(true), ...this.settings().workflows];
+    return [
+      sdxlPreset(),
+      sdxlPreset(true),
+      fluxGgufPreset(),
+      ...this.settings().workflows,
+    ];
   }
-  async models(provider: ImageProviderId): Promise<ImageModel[]> {
+  // fresh: read ComfyUI itself, starting it if needed, instead of the list
+  // saved from its last answer (Settings → Imagens → check).
+  async models(
+    provider: ImageProviderId,
+    { fresh = false } = {},
+  ): Promise<ImageModel[]> {
     if (provider === "codex") {
       const model = {
         id: codexImageModel,
@@ -286,6 +405,21 @@ export class ImageService {
         channel.close();
       }
     }
+    if (provider === "venice") {
+      const key = this.secret(veniceKeyName);
+      return (await this.veniceCatalog(key, fresh)).map((m) => ({
+        id: m.id,
+        name:
+          (m.model_spec.name || m.id) +
+          (m.type === "inpaint" ? " · edição" : "") +
+          (m.model_spec.uncensored ? " · sem censura" : ""),
+        provider,
+        available: !!key,
+        verified: !!key,
+        kind: m.type === "inpaint" ? ("edit" as const) : ("generate" as const),
+        reason: key ? undefined : veniceKeyMissing,
+      }));
+    }
     if (provider === "openai") {
       const key = this.key();
       if (!key)
@@ -309,9 +443,7 @@ export class ImageService {
         reason: ids.has(id) ? undefined : "Modelo não listado para esta conta.",
       }));
     }
-    const info = await jsonRequest(
-      this.settings().comfyUrl.replace(/\/$/, "") + "/object_info",
-    );
+    const info = await this.comfyInfo(fresh);
     const result: ImageModel[] = [];
     for (const w of this.workflows()) {
       const missing = [
@@ -323,12 +455,17 @@ export class ImageService {
             modelBinding[2]
           ]?.[0]
         : undefined;
-      // SDXL presets are advertised only for explicitly named SDXL checkpoints.
+      // SDXL presets are advertised only for explicitly named SDXL
+      // checkpoints; other loaders already list just what they can load.
+      const sdxlOnly =
+        w.builtin &&
+        w.graph[modelBinding?.[0] ?? ""]?.class_type ===
+          "CheckpointLoaderSimple";
       const models: string[] = Array.isArray(choices)
         ? choices.filter(
             (m: any) =>
               typeof m === "string" &&
-              (!w.builtin ||
+              (!sdxlOnly ||
                 /sdxl|xl[_\-. ]|[_\-. ]xl|juggernautxl|realvisxl/i.test(m)),
           )
         : ["workflow"];
@@ -368,15 +505,30 @@ export class ImageService {
     if (this.jobs.has(taskId))
       throw new Error("A tarefa já tem uma geração em andamento.");
     if (!prompt.trim()) throw new Error("Descreva a imagem que deseja criar.");
+    if (!options.model) throw new Error("Selecione um modelo de imagem.");
+    validateImageOutput(options);
     const abort = new AbortController();
     this.jobs.set(taskId, abort);
     const id = randomUUID();
     this.progress(taskId, "Preparando geração…");
     try {
-      const { bytes, revisedPrompt } =
+      // model: the one the provider actually used, when it picks another
+      // (a Venice edit model for a generation one).
+      const { bytes, revisedPrompt, model } =
         options.provider === "codex"
-          ? await this.codex(taskId, prompt, options, inputPaths, abort.signal)
-          : {
+          ? {
+              ...(await this.codex(
+                taskId,
+                prompt,
+                options,
+                inputPaths,
+                abort.signal,
+              )),
+              model: undefined,
+            }
+          : options.provider === "venice"
+            ? await this.venice(prompt, options, inputPaths, abort.signal)
+            : {
               bytes:
                 options.provider === "openai"
                   ? await this.openai(prompt, options, inputPaths, abort.signal)
@@ -388,21 +540,27 @@ export class ImageService {
                       abort.signal,
                     ),
               revisedPrompt: undefined,
+              model: undefined,
             };
       if (abort.signal.aborted)
         throw new Error(
           "Geração cancelada localmente. O provedor pode concluir a solicitação já enviada.",
         );
-      if (
-        !bytes
-          .subarray(0, 8)
-          .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-      )
+      const info = imageInfo(bytes);
+      if (info.format !== (options.outputFormat ?? "png"))
         throw new Error(
-          "O provedor retornou um formato incompatível. Configure uma saída PNG no workflow.",
+          "O provedor não retornou o formato solicitado. Para GIF, use GPT Image 2.6 com acesso habilitado; pelo Codex, o suporte depende do CLI e da conta.",
         );
+      if (info.format === "gif" && info.frames < 2)
+        throw new Error("O provedor retornou um GIF estático, sem animação.");
       return {
-        ...(await this.save(taskId, prompt, options, bytes, id)),
+        ...(await this.save(
+          taskId,
+          prompt,
+          model ? { ...options, model } : options,
+          bytes,
+          id,
+        )),
         ...(revisedPrompt ? { revisedPrompt } : {}),
         ...(inputPaths.length ? { references: inputPaths } : {}),
       };
@@ -421,7 +579,8 @@ export class ImageService {
   ): Promise<Artifact> {
     const folder = join(this.root, "artifacts", taskId);
     await mkdir(folder, { recursive: true });
-    const path = join(folder, id + ".png");
+    const format = imageInfo(bytes).format;
+    const path = join(folder, id + "." + format);
     await writeFile(path, bytes);
     return {
       id,
@@ -430,7 +589,7 @@ export class ImageService {
       prompt,
       provider: options.provider,
       model: options.model,
-      options,
+      options: { ...options, outputFormat: format },
       createdAt: new Date().toISOString(),
     };
   }
@@ -442,6 +601,197 @@ export class ImageService {
   }
   close() {
     for (const job of this.jobs.values()) job.abort();
+    this.stopComfy();
+  }
+  private comfyChild?: ChildProcess;
+  private comfyStarting?: Promise<void>;
+  private comfyOwners = new Set<string>();
+  private comfyStop?: ReturnType<typeof setTimeout>;
+  private comfyIdle?: ReturnType<typeof setTimeout>;
+  private comfyBase() {
+    return this.settings().comfyUrl.replace(/\/$/, "");
+  }
+  // ComfyUI's last /object_info (nodes and model files), also kept on disk.
+  // Codebit turns ComfyUI off after each generation, and starting it takes
+  // from seconds to minutes: with the server off, the model list comes from
+  // here instead of starting it just to list.
+  private comfyInfoSaved?: { base: string; info: any };
+  private async comfyInfo(fresh: boolean) {
+    const base = this.comfyBase();
+    if (this.comfyInfoSaved?.base !== base) {
+      const disk = await readFile(
+        join(this.root, "comfyui-object-info.json"),
+        "utf8",
+      )
+        .then((text) => JSON.parse(text))
+        .catch(() => undefined);
+      // A fresher answer may have arrived while the file was read.
+      if (this.comfyInfoSaved?.base !== base)
+        this.comfyInfoSaved = disk?.base === base ? disk : undefined;
+    }
+    const saved = this.comfyInfoSaved?.info;
+    if (saved && !fresh && !(await this.comfyReachable())) return saved;
+    try {
+      await this.ensureComfy();
+      return await this.readComfyInfo(base);
+    } catch (e) {
+      if (saved && !fresh) return saved;
+      throw e;
+    }
+  }
+  // Reads and saves /object_info from a server already up; it never starts
+  // ComfyUI.
+  private async readComfyInfo(base: string) {
+    // The answer is large (megabytes with many nodes) and slow right after
+    // the server starts.
+    const info = await jsonRequest(base + "/object_info", {
+      signal: AbortSignal.timeout(60_000),
+    });
+    this.comfyInfoSaved = { base, info };
+    await writeFile(
+      join(this.root, "comfyui-object-info.json"),
+      JSON.stringify({ base, info }),
+    ).catch(() => {});
+    return info;
+  }
+  // The folder Codebit can start ComfyUI from: the configured one, an env
+  // override or the usual install spots.
+  private comfyDir(): string | undefined {
+    const candidates = [
+      this.settings().comfyPath,
+      process.env.CODEBIT_COMFYUI_DIR,
+      "D:\\AI\\ComfyUI",
+      join(homedir(), "ComfyUI"),
+      join(homedir(), "Documents", "ComfyUI"),
+    ];
+    return candidates.find(
+      (d): d is string => !!d && existsSync(join(d, "main.py")),
+    );
+  }
+  private async comfyReachable() {
+    try {
+      await jsonRequest(this.comfyBase() + "/system_stats", {
+        signal: AbortSignal.timeout(4000),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private armComfyIdle() {
+    clearTimeout(this.comfyIdle);
+    this.comfyIdle = setTimeout(() => {
+      if (!this.comfyOwners.size && !this.jobs.size) this.stopComfy();
+    }, 20 * 60_000);
+  }
+  private armComfyStop() {
+    clearTimeout(this.comfyStop);
+    this.comfyStop = setTimeout(() => {
+      if (!this.comfyOwners.size && !this.comfyStarting && !this.jobs.size)
+        this.stopComfy();
+    }, 10_000);
+  }
+  // Brings the ComfyUI server up when it is not answering, spawning it from
+  // the configured folder on local addresses. owner ties the server to a
+  // task: releaseComfy(taskId) turns it off when the task ends.
+  private async ensureComfy(owner?: string) {
+    if (owner) this.comfyOwners.add(owner);
+    this.armComfyIdle();
+    if (await this.comfyReachable()) return;
+    this.comfyStarting ??= this.startComfy(owner).finally(() => {
+      this.comfyStarting = undefined;
+    });
+    await this.comfyStarting;
+  }
+  releaseComfy(owner: string) {
+    if (!this.comfyOwners.delete(owner) || this.comfyOwners.size) return;
+    this.armComfyStop();
+  }
+  private async startComfy(owner?: string) {
+    const base = this.comfyBase();
+    let url: URL;
+    try {
+      url = new URL(base);
+    } catch {
+      throw new Error("Endereço do ComfyUI inválido.");
+    }
+    if (!["127.0.0.1", "localhost", "::1"].includes(url.hostname))
+      throw new Error(
+        "O ComfyUI não respondeu e a inicialização automática só vale para servidor local. Inicie-o manualmente ou ajuste o endereço em Configurações → Imagens.",
+      );
+    // The tests set it: they must never start the ComfyUI installed on the
+    // computer that runs them.
+    if (process.env.CODEBIT_COMFYUI_AUTOSTART === "0")
+      throw new Error(
+        "O ComfyUI não respondeu e a inicialização automática está desligada (CODEBIT_COMFYUI_AUTOSTART=0).",
+      );
+    const dir = this.comfyDir();
+    if (!dir)
+      throw new Error(
+        "ComfyUI não está em execução e a pasta de instalação não foi encontrada. Configure-a em Configurações → Imagens ou inicie o servidor manualmente.",
+      );
+    const port = url.port || "8188";
+    const listen = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
+    const python =
+      [
+        join(dir, "venv", "Scripts", "python.exe"),
+        join(dir, "venv", "bin", "python"),
+        join(dir, "venv", "bin", "python3"),
+      ].find((p) => existsSync(p)) ??
+      (process.platform === "win32" ? "python" : "python3");
+    const logFile = join(this.root, "logs", "comfyui-server.log");
+    await mkdir(join(this.root, "logs"), { recursive: true });
+    this.progress(owner ?? "", "Iniciando o servidor ComfyUI…");
+    const child = spawn(
+      python,
+      [
+        "main.py",
+        "--listen",
+        listen,
+        "--port",
+        port,
+        "--disable-auto-launch",
+      ],
+      { cwd: dir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    this.comfyChild = child;
+    const log = (chunk: Buffer) =>
+      void appendFile(logFile, chunk).catch(() => {});
+    child.stdout?.on("data", log);
+    child.stderr?.on("data", log);
+    const deadline = Date.now() + 180_000;
+    try {
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null)
+          throw new Error(
+            `O ComfyUI encerrou durante a inicialização (código ${child.exitCode}). Detalhes em ${logFile}.`,
+          );
+        if (await this.comfyReachable()) {
+          this.progress(owner ?? "", "");
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      throw new Error(
+        `O ComfyUI não respondeu em 3 minutos. Detalhes em ${logFile}.`,
+      );
+    } catch (e) {
+      if (this.comfyChild === child) {
+        this.comfyChild = undefined;
+        child.kill();
+      }
+      this.progress(owner ?? "", "");
+      throw e;
+    }
+  }
+  private stopComfy() {
+    clearTimeout(this.comfyStop);
+    this.comfyStop = undefined;
+    clearTimeout(this.comfyIdle);
+    this.comfyIdle = undefined;
+    const child = this.comfyChild;
+    this.comfyChild = undefined;
+    if (child && child.exitCode === null && !child.killed) child.kill();
   }
   private codex(
     taskId: string,
@@ -581,12 +931,18 @@ export class ImageService {
       "https://api.openai.com/v1/images/" +
       (inputPaths.length ? "edits" : "generations");
     const headers: Record<string, string> = { Authorization: `Bearer ${key}` };
-    const fields: Record<string, string> = {
+    const fields: Record<string, string | number> = {
       model: options.model,
       prompt,
       size: options.size,
       quality: options.quality,
-      output_format: "png",
+      output_format: options.outputFormat ?? "png",
+      ...(options.outputFormat === "gif"
+        ? {
+            frame_count: options.frameCount ?? 9,
+            frame_duration_ms: options.frameDurationMs ?? 200,
+          }
+        : {}),
       ...(options.background && options.background !== "auto"
         ? { background: options.background }
         : {}),
@@ -594,7 +950,7 @@ export class ImageService {
     let body: any;
     if (inputPaths.length) {
       const form = new FormData();
-      for (const [k, v] of Object.entries(fields)) form.append(k, v);
+      for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
       for (const path of inputPaths)
         form.append(
           "image[]",
@@ -623,6 +979,109 @@ export class ImageService {
       throw new Error("O provedor não retornou uma imagem.");
     return Buffer.from(data.data[0].b64_json, "base64");
   }
+  // The Venice catalog for a while: the model list and each generation
+  // read the constraints of the models from it.
+  private veniceSaved?: { at: number; models: VeniceModel[] };
+  private async veniceCatalog(key?: string, fresh = false) {
+    if (
+      !fresh &&
+      this.veniceSaved &&
+      Date.now() - this.veniceSaved.at < 10 * 60_000
+    )
+      return this.veniceSaved.models;
+    const models = await veniceImageCatalog(key);
+    this.veniceSaved = { at: Date.now(), models };
+    return models;
+  }
+  // A generation from the prompt, or an edit of one image (/image/edit) or
+  // of several (/image/multi-edit). Venice returns the image itself.
+  private async venice(
+    prompt: string,
+    options: ImageOptions,
+    inputPaths: string[],
+    signal: AbortSignal,
+  ) {
+    const key = this.secret(veniceKeyName);
+    if (!key) throw new Error(veniceKeyMissing);
+    const models = await this.veniceCatalog(key);
+    const edit = inputPaths.length > 0;
+    const model = edit
+      ? veniceEditModel(models, options.model)
+      : veniceGenerateModel(models, options.model);
+    if (!model) throw new Error("A Venice não ofereceu nenhum modelo de edição.");
+    const name = model.model_spec.name ?? model.id;
+    const c = model.model_spec.constraints ?? {};
+    if (c.promptCharacterLimit && prompt.length > c.promptCharacterLimit)
+      throw new Error(
+        `O prompt tem ${prompt.length} caracteres; o modelo ${name} da Venice aceita até ${c.promptCharacterLimit}.`,
+      );
+    const fields = {
+      prompt,
+      // Venice blurs adult images unless the user turned this off.
+      safe_mode: this.settings().veniceSafeMode !== false,
+      ...veniceImageFields(model, options, edit),
+    };
+    let path: string, body: Record<string, unknown>;
+    if (!edit) {
+      path = "/image/generate";
+      body = {
+        model: model.id,
+        ...fields,
+        format: "png",
+        return_binary: true,
+        hide_watermark: true,
+        ...(options.seed ? { seed: options.seed } : {}),
+      };
+    } else {
+      const max = c.maxInputImages ?? (c.combineImages === false ? 1 : 3);
+      if (inputPaths.length > Math.max(1, max))
+        throw new Error(
+          `O modelo ${name} da Venice edita até ${max} imagem(ns) por vez.`,
+        );
+      const images = await Promise.all(
+        inputPaths.map(async (p) => {
+          const ext = extname(p).toLowerCase();
+          const type =
+            ext === ".png"
+              ? "image/png"
+              : ext === ".webp"
+                ? "image/webp"
+                : "image/jpeg";
+          return `data:${type};base64,${(await readFile(p)).toString("base64")}`;
+        }),
+      );
+      if (images.length > 1) {
+        path = "/image/multi-edit";
+        body = { modelId: model.id, images, ...fields, output_format: "png" };
+      } else {
+        // A single edit refuses quality.
+        const { quality: _, ...single } = fields as Record<string, unknown>;
+        path = "/image/edit";
+        body = {
+          model: model.id,
+          image: images[0],
+          ...single,
+          output_format: "png",
+        };
+      }
+    }
+    const response = await veniceFetch(path, {
+      key,
+      method: "POST",
+      body,
+      signal,
+      timeout: 600_000,
+    });
+    if (response.headers.get("x-venice-is-content-violation") === "true")
+      throw new Error(
+        "A Venice bloqueou a imagem pela política de conteúdo e devolveu a saída apagada. Ajuste o prompt ou escolha outro modelo.",
+      );
+    return {
+      bytes: Buffer.from(await response.arrayBuffer()),
+      revisedPrompt: undefined,
+      model: model.id,
+    };
+  }
   private async comfy(
     taskId: string,
     prompt: string,
@@ -633,7 +1092,6 @@ export class ImageService {
     if (inputPaths.length > 1)
       throw new Error("O ComfyUI usa uma imagem de entrada por vez.");
     const inputPath = inputPaths[0];
-    const base = this.settings().comfyUrl.replace(/\/$/, "");
     const workflow = this.workflows().find((w) => w.id === options.workflow);
     if (!workflow) throw new Error("Selecione um workflow.");
     if (workflow.kind === "edit" && !inputPath)
@@ -642,6 +1100,10 @@ export class ImageService {
       throw new Error(
         "Selecione um workflow de edição para usar uma imagem de entrada.",
       );
+    await this.ensureComfy(taskId);
+    const base = this.comfyBase();
+    // While it is up, the saved model list catches up with new files.
+    void this.readComfyInfo(base).catch(() => {});
     const [width, height] =
       options.size === "auto"
         ? [1024, 1024]

@@ -11,6 +11,8 @@ import "./styles/board.css";
 import "./styles/gaming-bench.css";
 import "./styles/features.css";
 import "./styles/identity.css";
+import "./styles/member-badge.css";
+import "./styles/reviewer.css";
 import "./styles/responsive.css";
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -3,11 +3,13 @@ import {
   Camera,
   ExternalLink,
   HeartHandshake,
+  MessagesSquare,
   RefreshCw,
   Share2,
   Trash2,
 } from "lucide-react";
 import type {
+  DiscordConnection,
   SocialAccount,
   SocialPost,
   Snapshot,
@@ -46,15 +48,35 @@ export function SocialSettings({
     posts: SocialPost[];
     cloudflared?: { path: string; version: string };
   }>();
+  // The project's Discord bot and the servers it is in.
+  const [discord, setDiscord] = useState<{
+    bot?: DiscordConnection;
+    invite?: string;
+    servers?: {
+      id: string;
+      name: string;
+      members?: number;
+      bot_permissions: string[];
+    }[];
+    error?: string;
+  }>();
   const [token, setToken] = useState("");
+  const [discordToken, setDiscordToken] = useState("");
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState("");
   const [tested, setTested] = useState(false);
   const load = async () => {
-    if (projectId) setState(await api("social.state", { projectId }));
+    if (!projectId) return;
+    const [social, bot] = await Promise.all([
+      api("social.state", { projectId }),
+      api("discord.state", { projectId }),
+    ]);
+    setState(social);
+    setDiscord(bot);
   };
   useEffect(() => {
     setState(undefined);
+    setDiscord(undefined);
     setConfirm("");
     void run(load);
   }, [projectId]);
@@ -79,6 +101,8 @@ export function SocialSettings({
   const instagram = state?.accounts.find((a) => a.network === "instagram");
   const patreon = state?.accounts.find((a) => a.network === "patreon");
   const linkedin = state?.accounts.find((a) => a.network === "linkedin");
+  const bot = discord?.bot;
+  const open = (url: string) => void run(() => api("external.open", { url }));
   const soon =
     instagram?.expiresAt &&
     Date.parse(instagram.expiresAt) - Date.now() < 7 * 24 * 3600 * 1000;
@@ -91,7 +115,7 @@ export function SocialSettings({
             <small>
               Os agentes só publicam nas contas do projeto da tarefa, e cada
               publicação espera a sua aprovação, com a prévia exata, mesmo em
-              Bypass.
+              Bypass. O bot do Discord também é deste projeto.
             </small>
           </div>
           <div className="setting-control">
@@ -342,6 +366,165 @@ export function SocialSettings({
             </button>
           )}
         </div>
+      </div>
+      <div className="settings-card">
+        <div className="card-title">
+          <div className="provider-monogram discord">
+            <MessagesSquare size={23} />
+          </div>
+          <div>
+            <h3>Discord</h3>
+            <p>
+              Gerenciamento de servidores por um bot: canais, cargos,
+              permissões, membros, mensagens e moderação.
+            </p>
+          </div>
+          <span className={`badge ${bot ? "success" : ""}`}>
+            {bot ? "Conectado" : "Não conectado"}
+          </span>
+        </div>
+        {bot ? (
+          <>
+            <div className="property">
+              <span>Bot</span>
+              <strong>{bot.botName}</strong>
+            </div>
+            <div className="property">
+              <span>Listar membros (Server Members Intent)</span>
+              <strong className={bot.membersIntent ? "" : "amber-text"}>
+                {bot.membersIntent ? "Ativo" : "Desligado"}
+              </strong>
+            </div>
+            <div className="property">
+              <span>Ler mensagens (Message Content Intent)</span>
+              <strong className={bot.contentIntent ? "" : "amber-text"}>
+                {bot.contentIntent ? "Ativo" : "Desligado"}
+              </strong>
+            </div>
+            {discord?.servers?.map((s) => (
+              <div className="property" key={s.id}>
+                <span>{s.name}</span>
+                <strong>
+                  {s.members !== undefined ? `${s.members} membros · ` : ""}
+                  {s.bot_permissions.includes("ADMINISTRATOR")
+                    ? "Administrador"
+                    : `${s.bot_permissions.length} permissões`}
+                </strong>
+              </div>
+            ))}
+            {discord?.servers && !discord.servers.length && (
+              <p className="help amber-text">
+                O bot ainda não está em nenhum servidor. Use “Adicionar a um
+                servidor”.
+              </p>
+            )}
+            {(discord?.error || bot.error) && (
+              <p className="help amber-text">{discord?.error || bot.error}</p>
+            )}
+            <p className="help">
+              O token fica cifrado neste computador e os agentes nunca o veem.
+              Leituras são livres; alterações seguem o modo da tarefa; apagar,
+              banir, expulsar, silenciar, conceder Administrador e pingar
+              @everyone sempre esperam a sua aprovação, mesmo em Bypass. No
+              servidor, deixe o cargo do bot acima dos cargos que ele vai
+              gerenciar.
+            </p>
+            <div className="row-actions">
+              {discord?.invite && (
+                <button
+                  className="quiet"
+                  onClick={() => open(discord.invite!)}
+                >
+                  <ExternalLink size={14} />
+                  Adicionar a um servidor
+                </button>
+              )}
+              <button
+                className="quiet"
+                disabled={!!busy}
+                onClick={() =>
+                  void act("discord-check", () =>
+                    api("discord.check", { id: bot.id }),
+                  )
+                }
+              >
+                <RefreshCw
+                  size={14}
+                  className={busy === "discord-check" ? "spin" : ""}
+                />
+                Verificar de novo
+              </button>
+              <button
+                className={`quiet ${confirm === bot.id ? "danger" : ""}`}
+                disabled={!!busy}
+                onClick={() =>
+                  confirm === bot.id
+                    ? void act("remove", () =>
+                        api("discord.remove", { id: bot.id }),
+                      )
+                    : setConfirm(bot.id)
+                }
+              >
+                {confirm === bot.id ? "Confirmar: desconectar" : "Desconectar"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <ol className="steps">
+              <li>
+                No{" "}
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    open("https://discord.com/developers/applications")
+                  }
+                >
+                  Discord Developer Portal
+                </button>
+                , crie um aplicativo (New Application).
+              </li>
+              <li>
+                Na aba Bot, use Reset Token e copie o token. Para listar membros
+                e ler mensagens, ative ali Server Members Intent e Message
+                Content Intent.
+              </li>
+              <li>
+                Cole o token abaixo. Depois, use “Adicionar a um servidor” para
+                convidar o bot com as permissões de gerenciamento.
+              </li>
+            </ol>
+            <label>
+              Token do bot
+              <input
+                type="password"
+                autoComplete="off"
+                aria-label="Token do bot do Discord"
+                placeholder="Token da aba Bot do Developer Portal"
+                value={discordToken}
+                onChange={(e) => setDiscordToken(e.target.value)}
+              />
+            </label>
+            <div className="row-actions">
+              <button
+                className="primary"
+                disabled={!discordToken.trim() || !!busy}
+                onClick={() =>
+                  void act("discord", async () => {
+                    await api("discord.connect", {
+                      projectId,
+                      token: discordToken,
+                    });
+                    setDiscordToken("");
+                  })
+                }
+              >
+                {busy === "discord" && <RefreshCw size={14} className="spin" />}
+                Conectar Discord
+              </button>
+            </div>
+          </>
+        )}
       </div>
       <div className="settings-card">
         <div className="setting-row">

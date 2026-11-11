@@ -17,5 +17,10 @@ export default defineConfig({
   base: "./",
   server: { host: "127.0.0.1", port: 5173, strictPort: true },
   build: { outDir: "dist/renderer" },
-  test: { include: ["tests/**/*.test.ts"], environment: "node" },
+  test: {
+    include: ["tests/**/*.test.ts"],
+    environment: "node",
+    // Tests never start the ComfyUI installed on this computer.
+    env: { CODEBIT_COMFYUI_AUTOSTART: "0" },
+  },
 } as any);

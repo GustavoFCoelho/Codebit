@@ -28,7 +28,7 @@ export interface AntigravityHost {
 }
 export type HookDecision = { decision: "allow" | "deny"; reason?: string };
 // Codebit's own servers; codebit_social asks before each post by itself.
-const internalServers = ["codebit_images", "codebit_agents", "codebit_social"];
+const internalServers = ["codebit_images", "codebit_social"];
 // Tool steps the hook sees in each mode. Reads go ahead everywhere.
 const gatedTools =
   "run_command|send_command_input|call_mcp_tool|write_file|edit_file|.*browser.*";

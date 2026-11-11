@@ -1,0 +1,22 @@
+/* Who wrote a message of a former team or specialist. */
+.member-badge {
+  --member-color: hsl(var(--member-hue, 150) 55% 68%);
+  color: var(--member-color);
+  font-weight: 600;
+  font-size: 12px;
+}
+.entry .member-badge {
+  margin-left: 6px;
+}
+.entry-activity .member-badge {
+  margin-right: 6px;
+  font-weight: 500;
+}
+.log-author .member-badge {
+  margin-left: 4px;
+}
+.entry-to {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}

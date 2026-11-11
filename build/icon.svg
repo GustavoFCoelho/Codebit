@@ -4,11 +4,14 @@
       <stop offset="0" stop-color="#1c2b24"/>
       <stop offset="1" stop-color="#0f1417"/>
     </linearGradient>
+    <filter id="glow" x="-1" y="-1" width="3" height="3">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
   </defs>
   <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#bg)" stroke="#2f5a42" stroke-width="3"/>
-  <g transform="translate(48 48) scale(6.666666666666667)" fill="none" stroke="#64ce8e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m18 16 4-4-4-4"/>
-    <path d="m6 8-4 4 4 4"/>
-    <path d="m14.5 4-5 16"/>
+  <g transform="translate(128 128) scale(1) translate(-128 -128)">
+    <path d="M161 68 92 112v32l69 44" fill="none" stroke="#64ce8e" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="150" y="113" width="30" height="30" rx="6" fill="#64ce8e" opacity="0.55" filter="url(#glow)"/>
+    <rect x="150" y="113" width="30" height="30" rx="6" fill="#7fe0a6"/>
   </g>
 </svg>

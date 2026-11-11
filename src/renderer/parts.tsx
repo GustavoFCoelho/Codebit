@@ -7,6 +7,7 @@ import {
   FileText,
   Globe,
   ListChecks,
+  MessagesSquare,
   Plug,
   Search,
   Share2,
@@ -24,7 +25,6 @@ import type {
   BlastPreview,
   Entry,
   Model,
-  SubagentOptions,
   Task,
 } from "../shared/types";
 import {
@@ -33,8 +33,8 @@ import {
   formatBytes,
   socialNetworkNames,
 } from "../shared/types";
-import { effortLabel } from "../shared/models";
 import { api, fileUrl } from "./api";
+import { effortName, tr } from "./i18n";
 // Pieces shared by the chat, the multitask board and the settings.
 export const statusNames: Record<string, string> = {
   idle: "Pronto",
@@ -44,10 +44,11 @@ export const statusNames: Record<string, string> = {
   interrupted: "Interrompido",
   failed: "Falha na execução",
 };
+// The names above stay in Portuguese, the keys of the translations.
 export const statusName = (t: Task) =>
   t.status === "idle" && t.background
-    ? "Em segundo plano"
-    : statusNames[t.status];
+    ? tr("Em segundo plano")
+    : tr(statusNames[t.status]);
 export const formatTokens = (n: number) =>
   n >= 1_000_000
     ? `${+(n / 1_000_000).toFixed(1)}M`
@@ -71,7 +72,7 @@ export function SectionLabel({
       <button
         className="section-toggle"
         aria-expanded={open}
-        title={open ? "Recolher" : "Expandir"}
+        title={open ? tr("Recolher") : tr("Expandir")}
         onClick={onToggle}
       >
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -159,115 +160,6 @@ export function ActivityIcon({ text, ok }: { text: string; ok?: boolean }) {
     >
       {ok === false ? <X size={11} /> : <Icon size={11} />}
     </span>
-  );
-}
-// Sub-agent options: per chat, or the default in the settings.
-export function SubagentOptionsForm({
-  value,
-  onChange,
-  agents,
-  defaultModels,
-  disabled,
-}: {
-  value: SubagentOptions;
-  onChange: (patch: Partial<SubagentOptions>) => void;
-  agents: AgentInfo[];
-  defaultModels?: Record<AgentId, string>;
-  disabled?: boolean;
-}) {
-  const models = agents.find((a) => a.id === value.agent)?.models ?? [];
-  const model = models.find((m) => m.id === value.model);
-  return (
-    <>
-      <Switch
-        checked={value.enabled}
-        disabled={disabled}
-        onChange={(enabled) => onChange({ enabled })}
-      >
-        Permitir que o agente delegue a sub-agentes
-      </Switch>
-      <div className="subagent-fields">
-        <label>
-          CLI
-          <select
-            aria-label="CLI dos sub-agentes"
-            value={value.agent}
-            disabled={disabled}
-            onChange={(e) => {
-              const agent = e.target.value as AgentId;
-              onChange({
-                agent,
-                model: defaultModels?.[agent] ?? "",
-                effort: "",
-              });
-            }}
-          >
-            {agentIds.map((id) => (
-              <option
-                key={id}
-                value={id}
-                disabled={!agents.find((a) => a.id === id)?.selected}
-              >
-                {agentNames[id]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Modelo
-          <select
-            aria-label="Modelo dos sub-agentes"
-            value={value.model}
-            disabled={disabled}
-            onChange={(e) => onChange({ model: e.target.value, effort: "" })}
-          >
-            <option value="">Padrão do CLI</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-            {value.model && !model && (
-              <option value={value.model}>{value.model} · manual</option>
-            )}
-          </select>
-        </label>
-        {!!model?.efforts?.length && (
-          <label>
-            Esforço
-            <select
-              aria-label="Esforço dos sub-agentes"
-              value={value.effort}
-              disabled={disabled}
-              onChange={(e) => onChange({ effort: e.target.value })}
-            >
-              <option value="">Padrão do modelo</option>
-              {model.efforts.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effortLabel(effort)}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label>
-          Simultâneos
-          <input
-            aria-label="Quantidade de sub-agentes"
-            type="number"
-            min={1}
-            max={8}
-            value={value.max}
-            disabled={disabled}
-            onChange={(e) =>
-              onChange({
-                max: Math.min(8, Math.max(1, Math.round(+e.target.value || 1))),
-              })
-            }
-          />
-        </label>
-      </div>
-    </>
   );
 }
 // What a destructive command reaches, shown before it runs.
@@ -397,6 +289,8 @@ export function RequestCard({
           <ListChecks size={19} />
         ) : r.social ? (
           <Share2 size={18} />
+        ) : r.discord ? (
+          <MessagesSquare size={18} />
         ) : (
           <TerminalIcon size={19} />
         )}
@@ -405,6 +299,12 @@ export function RequestCard({
       </div>
       {r.blast && <BlastView blast={r.blast} />}
       {r.detail && <pre>{r.detail}</pre>}
+      {r.discord && !entry.resolved && (
+        <p className="help amber-text">
+          Isto será feito no servidor do Discord, em nome do bot, e pode não ter
+          volta.
+        </p>
+      )}
       {r.social && (
         <div className="social-preview">
           <div className="social-meta">
@@ -501,7 +401,7 @@ export function RequestCard({
                   ? "Continuar planejando"
                   : r.social
                     ? "Não publicar"
-                    : r.blast
+                    : r.blast || r.discord
                       ? "Cancelar"
                       : "Recusar"}
               </button>
@@ -514,7 +414,9 @@ export function RequestCard({
                   ? "Aprovar e executar"
                   : r.social
                     ? "Publicar"
-                    : "Permitir"}
+                    : r.discord
+                      ? "Confirmar no Discord"
+                      : "Permitir"}
               </button>
             </>
           ) : (

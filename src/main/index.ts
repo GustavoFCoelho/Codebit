@@ -24,6 +24,7 @@ import { Store } from "./store";
 import { VoiceController } from "./voice";
 import { VoskVoiceEngine } from "./voice-vosk";
 import { Runtime } from "./runtime";
+import { reviewerOptionsSchema } from "./reviewer";
 import { ImageBridge } from "./bridge";
 import { files, fileContent, changes } from "./workspace";
 import { skills, nativeMcp } from "./extensions";
@@ -31,6 +32,7 @@ import { validateWorkflow } from "./images";
 import { Updater, waitForExit } from "./updater";
 import { buildProject, SourceMode } from "./source";
 import { SocialService } from "./social";
+import { DiscordService, discordInviteUrl } from "./discord";
 import { mentionedPath, resolveMention } from "./mentions";
 import { imagePreview, prepareInstagramImage } from "./jpeg";
 import { SecretVault } from "./secrets";
@@ -38,6 +40,7 @@ import { Patreon } from "./patreon";
 import { findCloudflared, hostFiles } from "./tunnel";
 import { capture } from "./process";
 import { appVersion } from "../shared/types";
+import { translate } from "../shared/i18n";
 import type {
   Artifact,
   AppEvent,
@@ -67,6 +70,7 @@ let bridge: ImageBridge;
 let updater: Updater;
 let source: SourceMode | undefined;
 let social: SocialService;
+let discord: DiscordService;
 let patreon: Patreon;
 let shuttingDown = false;
 const terminals = new Map<string, import("node-pty").IPty>();
@@ -75,11 +79,22 @@ const notices = new Set<Notification>();
 const appId = "local.codebit.desktop";
 const terminalBuffers = new Map<string, string>();
 const id = z.string().min(1).max(500);
-const agent = z.enum(["codex", "claude", "devin", "antigravity", "deepseek"]);
-const imageProvider = z.enum(["codex", "openai", "comfyui"]);
+const agent = z.enum([
+  "codex",
+  "claude",
+  "devin",
+  "antigravity",
+  "deepseek",
+  "venice",
+]);
+const imageProvider = z.enum(["codex", "openai", "comfyui", "venice"]);
 const imageOptions = z.object({
+  outputFormat: z.enum(["png", "gif"]).optional(),
+  frameCount: z.number().int().min(2).max(16).optional(),
+  frameDurationMs: z.number().int().min(20).max(2000).multipleOf(10).optional(),
   provider: imageProvider,
-  model: z.string().min(1).max(500),
+  // Empty while the user has not picked a model yet; generate() rejects it.
+  model: z.string().max(500),
   quality: z.enum(["auto", "low", "medium", "high"]),
   size: z.enum(["auto", "1024x1024", "1536x1024", "1024x1536", "2048x1152"]),
   workflow: z.string().max(200),
@@ -90,13 +105,6 @@ const imageOptions = z.object({
     .max(2 ** 32 - 1),
   inputImage: z.string().max(2000).optional(),
   background: z.enum(["auto", "transparent", "opaque"]).optional(),
-});
-const subagentOptions = z.object({
-  enabled: z.boolean(),
-  agent,
-  model: z.string().max(200),
-  effort: z.string().max(50),
-  max: z.number().int().min(1).max(8),
 });
 const voiceOptionsSchema = z.object({
   wakePhrase: z.string().trim().min(3).max(80),
@@ -111,14 +119,18 @@ const settingsSchema = z.object({
     devin: z.string().optional(),
     antigravity: z.string().optional(),
     deepseek: z.string().optional(),
+    venice: z.string().optional(),
   }),
   comfyUrl: z.url().refine((v) => /^https?:\/\//.test(v), "Use HTTP ou HTTPS."),
+  comfyPath: z.string().max(1000).optional(),
+  veniceSafeMode: z.boolean().optional(),
   defaultModels: z.object({
     codex: z.string(),
     claude: z.string(),
     devin: z.string().default(""),
     antigravity: z.string().default(""),
     deepseek: z.string().default("deepseek-flash"),
+    venice: z.string().default(""),
   }),
   mcp: z.array(
     z.object({
@@ -130,6 +142,7 @@ const settingsSchema = z.object({
         "devin",
         "antigravity",
         "deepseek",
+        "venice",
         "both",
       ]),
       enabled: z.boolean(),
@@ -143,17 +156,10 @@ const settingsSchema = z.object({
   workflows: z.array(z.any()),
   guidelines: z.string().max(20000).optional(),
   notifications: z.boolean().optional(),
+  language: z.enum(["pt-BR", "en"]).optional(),
   defaultMode: z.enum(["plan", "execute", "bypass"]).optional(),
   updateFolder: z.string().max(1000).optional(),
-  defaultSubagents: subagentOptions.optional(),
-  syncSubagents: z.boolean().optional(),
-  loopGuard: z
-    .object({
-      enabled: z.boolean(),
-      repeats: z.number().int().min(2).max(50),
-      failures: z.number().int().min(2).max(50),
-    })
-    .optional(),
+  defaultReviewer: reviewerOptionsSchema.optional(),
   deleteGuard: z.object({ enabled: z.boolean() }).optional(),
   gamingBenchPrompts: z.array(z.object({
     id: z.string().min(1).max(100),
@@ -162,6 +168,8 @@ const settingsSchema = z.object({
     prompt: z.string().trim().min(1).max(20000),
   })).max(200).optional(),
 });
+// Menus drawn here follow the interface language of the settings.
+const tr = (text: string) => translate(store.settings().language, text);
 function emit(event: AppEvent) {
   if (event.type === "task-signal") voice?.signal(event.signal);
   if (win && !win.isDestroyed()) win.webContents.send("codebit:event", event);
@@ -341,10 +349,10 @@ async function handle(method: string, args: any = {}) {
           click: () => resolve(action),
         });
         Menu.buildFromTemplate([
-          item("Nova tarefa", "new"),
-          item("Abrir a pasta", "folder"),
+          item(tr("Nova tarefa"), "new"),
+          item(tr("Abrir a pasta"), "folder"),
           { type: "separator" },
-          item("Remover do Codebit…", "delete"),
+          item(tr("Remover do Codebit…"), "delete"),
         ]).popup({
           window: win,
           // A click comes before or right after the menu closes.
@@ -372,7 +380,8 @@ async function handle(method: string, args: any = {}) {
               createdAt: z.string().datetime(),
             }).optional(),
           })
-          .parse(args),
+          // Members get their status from Codebit.
+          .parse(args) as Parameters<typeof runtime.createTask>[0],
       );
     case "task.update": {
       const input = z
@@ -384,15 +393,14 @@ async function handle(method: string, args: any = {}) {
             effort: z.string().max(50).optional(),
             mode: z.enum(["plan", "execute", "bypass"]).optional(),
             agent: agent.optional(),
+            apiPriority: z.object({ codex: z.boolean().optional(), claude: z.boolean().optional() }).optional(),
             archived: z.boolean().optional(),
             images: imageOptions.optional(),
-            subagents: subagentOptions.nullable().optional(),
+            reviewer: reviewerOptionsSchema.optional(),
           }),
         })
         .parse(args);
       inactive(input.id);
-      // null: the chat follows the default sub-agents again.
-      if (input.patch.subagents === null) input.patch.subagents = undefined;
       return runtime.updateTask(input.id, input.patch);
     }
     case "task.read": {
@@ -403,6 +411,10 @@ async function handle(method: string, args: any = {}) {
         artifacts: store.artifacts(task.id),
       };
     }
+    case "review.list":
+      return runtime.reviewHistory(id.parse(args.id));
+    case "review.start":
+      return runtime.startReview(id.parse(args.id));
     case "task.send": {
       const a = z
         .object({
@@ -415,6 +427,10 @@ async function handle(method: string, args: any = {}) {
     }
     case "task.interrupt":
       return runtime.interrupt(id.parse(args.id));
+    case "task.approvePlan": {
+      const a = z.object({ id, revision: z.string().min(1).max(100) }).parse(args);
+      return runtime.approvePlan(a.id, a.revision);
+    }
     case "prompt.save":
       return runtime.savePrompt(
         z
@@ -567,11 +583,15 @@ async function handle(method: string, args: any = {}) {
           click: () => resolve(action),
         });
         Menu.buildFromTemplate([
-          item("Abrir", "open"),
-          item("Renomear", "rename", !busy),
-          item(task.archived ? "Restaurar" : "Arquivar", "archive", !busy),
+          item(tr("Abrir"), "open"),
+          item(tr("Renomear"), "rename", !busy),
+          item(
+            task.archived ? tr("Restaurar") : tr("Arquivar"),
+            "archive",
+            !busy,
+          ),
           { type: "separator" },
-          item("Excluir…", "delete", !busy),
+          item(tr("Excluir…"), "delete", !busy),
         ]).popup({
           window: win,
           // A click comes before or right after the menu closes.
@@ -647,6 +667,40 @@ async function handle(method: string, args: any = {}) {
         await shell.openExternal(post.url);
       return;
     }
+    // The project's Discord bot; the servers come from Discord, best effort.
+    case "discord.state": {
+      const projectId = id.parse(args.projectId);
+      const bot = discord.connection(projectId);
+      if (!bot) return {};
+      try {
+        return {
+          bot,
+          invite: discordInviteUrl(bot.applicationId),
+          servers: await discord.servers(bot),
+        };
+      } catch (e) {
+        return {
+          bot,
+          invite: discordInviteUrl(bot.applicationId),
+          error: (e as Error).message,
+        };
+      }
+    }
+    case "discord.connect": {
+      const a = z
+        .object({ projectId: id, token: z.string().min(1).max(500) })
+        .parse(args);
+      store.get<Project>("project", a.projectId);
+      const bot = await discord.connect(a.projectId, a.token);
+      runtime.refresh();
+      return bot;
+    }
+    case "discord.check":
+      return discord.check(id.parse(args.id));
+    case "discord.remove":
+      discord.remove(id.parse(args.id));
+      runtime.refresh();
+      return;
     case "social.installTunnel": {
       const r = await capture(
         "winget",
@@ -670,9 +724,11 @@ async function handle(method: string, args: any = {}) {
     }
     case "task.handoffSummary":
       return runtime.handoffSummary(id.parse(args.id));
+    case "task.cancelHandoff":
+      return runtime.cancelHandoff(id.parse(args.id));
     case "task.handoff": {
       const a = z
-        .object({ id, agent, summary: z.string().max(30000) })
+        .object({ id, agent, summary: z.string().trim().min(1).max(30000) })
         .parse(args);
       return runtime.handoff(a.id, a.agent, a.summary);
     }
@@ -739,6 +795,8 @@ async function handle(method: string, args: any = {}) {
         previous?.name === "DEEPSEEK_API_KEY"
       )
         runtime.deepseekKeyChanged();
+      for (const [name, agent] of [["CODEX_API_KEY", "codex"], ["CLAUDE_API_KEY", "claude"], ["VENICE_API_KEY", "venice"]] as const)
+        if (secret.name === name || previous?.name === name) runtime.agentKeyChanged(agent);
       runtime.refresh();
       return secret;
     }
@@ -746,6 +804,9 @@ async function handle(method: string, args: any = {}) {
       const previous = runtime.secrets!.list().find((s) => s.id === args.id);
       runtime.secrets!.delete(id.parse(args.id));
       if (previous?.name === "DEEPSEEK_API_KEY") runtime.deepseekKeyChanged();
+      if (previous?.name === "CODEX_API_KEY") runtime.agentKeyChanged("codex");
+      if (previous?.name === "CLAUDE_API_KEY") runtime.agentKeyChanged("claude");
+      if (previous?.name === "VENICE_API_KEY") runtime.agentKeyChanged("venice");
       runtime.refresh();
       return;
     }
@@ -761,7 +822,9 @@ async function handle(method: string, args: any = {}) {
       return { saved: !!value };
     }
     case "images.models":
-      return runtime.images.models(imageProvider.parse(args.provider));
+      return runtime.images.models(imageProvider.parse(args.provider), {
+        fresh: args.fresh === true,
+      });
     case "images.generate": {
       const a = z
         .object({
@@ -776,9 +839,10 @@ async function handle(method: string, args: any = {}) {
       return runtime.images.cancel(id.parse(args.id));
     case "images.export": {
       const a = store.get<Artifact>("artifact", id.parse(args.id));
+      const format = a.path.toLowerCase().endsWith(".gif") ? "gif" : "png";
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: "imagem-" + a.id.slice(0, 8) + ".png",
-        filters: [{ name: "PNG", extensions: ["png"] }],
+        defaultPath: "imagem-" + a.id.slice(0, 8) + "." + format,
+        filters: [{ name: format.toUpperCase(), extensions: [format] }],
       });
       if (!r.canceled && r.filePath) {
         await copyFile(a.path, r.filePath);
@@ -962,15 +1026,15 @@ async function handle(method: string, args: any = {}) {
         ? await resolveMention(pathBase(args), target)
         : undefined;
       const fail = (e: Error) =>
-        dialog.showErrorBox("Não foi possível abrir", e.message);
+        dialog.showErrorBox(tr("Não foi possível abrir"), e.message);
       const missing = args.local && !found;
       const path = found?.path ?? "";
       const items: MenuItemConstructorOptions[] = missing
         ? [
-            { label: "Arquivo não encontrado", enabled: false },
+            { label: tr("Arquivo não encontrado"), enabled: false },
             { type: "separator" },
             {
-              label: "Copiar caminho",
+              label: tr("Copiar caminho"),
               click: () => void clipboard.writeText(target),
             },
           ]
@@ -979,29 +1043,29 @@ async function handle(method: string, args: any = {}) {
               {
                 label:
                   found?.kind === "dir"
-                    ? "Abrir a pasta"
-                    : "Abrir no app padrão",
+                    ? tr("Abrir a pasta")
+                    : tr("Abrir no app padrão"),
                 enabled: !runnable.test(path),
                 click: () => void openMentioned(path).catch(fail),
               },
               {
-                label: "Mostrar na pasta",
+                label: tr("Mostrar na pasta"),
                 click: () => shell.showItemInFolder(path),
               },
               { type: "separator" },
               {
-                label: "Copiar caminho",
+                label: tr("Copiar caminho"),
                 click: () => void clipboard.writeText(path),
               },
             ]
           : [
               {
-                label: "Abrir no navegador",
+                label: tr("Abrir no navegador"),
                 enabled: /^https?:\/\//i.test(target),
                 click: () => void shell.openExternal(target),
               },
               {
-                label: "Copiar endereço",
+                label: tr("Copiar endereço"),
                 click: () => void clipboard.writeText(target),
               },
             ];
@@ -1097,6 +1161,19 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       )),
     });
     runtime.social = social;
+    discord = new DiscordService({
+      store,
+      encrypt: (value) => {
+        if (!safeStorage.isEncryptionAvailable())
+          throw new Error(
+            "O armazenamento seguro do Windows não está disponível.",
+          );
+        return safeStorage.encryptString(value).toString("base64");
+      },
+      decrypt: (value) =>
+        safeStorage.decryptString(Buffer.from(value, "base64")),
+    });
+    runtime.discord = discord;
     // Instagram tokens are renewed weekly, well before their 60 days.
     const renew = () =>
       void social

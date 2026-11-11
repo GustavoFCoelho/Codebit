@@ -72,6 +72,34 @@ test("secrets: criar, editar e excluir sem o valor voltar para a tela", async ()
     await expect(
       page.locator(".secret-row", { hasText: "ANTHROPIC_API_KEY" }),
     ).toHaveCount(0);
+    await page.getByRole("button", { name: "Agentes", exact: true }).click();
+    for (const label of [
+      "Chave de API do Codex (OpenAI)",
+      "Chave de API do Claude (Anthropic)",
+    ]) {
+      const card = page
+        .locator(".provider-card")
+        .filter({ has: page.getByLabel(label) });
+      const input = card.getByLabel(label);
+      await expect(input).toHaveAttribute("type", "password");
+      await input.fill("sk-agent-test-value");
+      await card
+        .getByRole("button", { name: "Salvar chave e consultar modelos" })
+        .click();
+      await expect(input).toHaveValue("");
+      await expect(input).toHaveAttribute(
+        "placeholder",
+        "Chave salva; preencha para substituir",
+      );
+      expect(await page.content()).not.toContain("sk-agent-test-value");
+      await card
+        .getByRole("button", { name: "Remover chave de API" })
+        .click();
+      await expect(input).toHaveAttribute(
+        "placeholder",
+        "Cole sua chave de API",
+      );
+    }
   } finally {
     await app.close();
   }

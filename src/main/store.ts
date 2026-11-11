@@ -11,6 +11,7 @@ import type {
   UserSecret,
 } from "../shared/types";
 import { defaultGuidelines } from "../shared/types";
+import type { ReviewRun } from "../shared/reviewer";
 export class Store {
   db: DatabaseSync;
   constructor(public root: string) {
@@ -28,6 +29,76 @@ export class Store {
         delete t.background;
         this.put("task", t);
       }
+    this.retireDelegation();
+    for (const review of this.all<ReviewRun>("review")) {
+      if (review.status !== "running") continue;
+      review.status = "interrupted";
+      review.endedAt = new Date().toISOString();
+      this.put("review", review);
+      const task = this.all<Task>("task").find(t => t.id === review.taskId);
+      if (task?.review?.id === review.id) this.put("task", { ...task, review, status: "interrupted" });
+    }
+    this.dropTeams();
+  }
+  // Retire configuration without destroying conversations or prior reports.
+  private retireDelegation() {
+    for (const task of this.all<any>("task")) {
+      if (!task.subagents && !task.coordination && !task.coordinationRun) continue;
+      this.put("retired-agent-config", { id: task.id, subagents: task.subagents, coordination: task.coordination });
+      if (task.coordinationRun) {
+        const run = task.coordinationRun;
+        if (["planning", "working", "reviewing", "integrating"].includes(run.status)) {
+          run.status = "interrupted";
+          run.endedAt = new Date().toISOString();
+        }
+        this.put("coordination", run);
+      }
+      delete task.subagents;
+      delete task.coordination;
+      delete task.coordinationRun;
+      this.put("task", task);
+    }
+    const settings = this.all<any>("settings").find(s => s.id === "main");
+    if (settings && (settings.defaultSubagents || settings.syncSubagents !== undefined || settings.professions)) {
+      this.put("retired-agent-config", { id: "settings", defaultSubagents: settings.defaultSubagents, syncSubagents: settings.syncSubagents, professions: settings.professions });
+      delete settings.defaultSubagents;
+      delete settings.syncSubagents;
+      delete settings.professions;
+      this.put("settings", settings);
+    }
+  }
+  // Team conversations and specialists were removed on 2026-11-05. A team
+  // conversation goes on as a conversation of one agent: its coordinator,
+  // or its first member, with the session it had; one without a session
+  // gets the conversation's history with its next message. Their turn
+  // records and proposals go away; the messages stay, with their authors.
+  private dropTeams() {
+    for (const t of this.all<any>("task")) {
+      if (!t.team && !t.experts && !t.pendingTeam) continue;
+      const members: any[] = t.team?.members ?? [];
+      const kept = members.find((m) => m.lead) ?? members[0];
+      if (kept)
+        Object.assign(t, {
+          agent: kept.agent,
+          model: kept.model ?? "",
+          effort: kept.effort ?? "",
+          nativeId: kept.nativeId,
+          ...(kept.nativeId ? {} : { contextPending: true }),
+        });
+      delete t.team;
+      delete t.experts;
+      delete t.pendingTeam;
+      this.put("task", t);
+    }
+    this.db.exec(
+      "DELETE FROM records WHERE kind='turn'; DELETE FROM records WHERE kind='entry' AND json_extract(data, '$.kind')='handoff';",
+    );
+    const settings = this.all<any>("settings").find((x) => x.id === "main");
+    if (settings && (settings.teamTemplates || settings.teamModel)) {
+      delete settings.teamTemplates;
+      delete settings.teamModel;
+      this.put("settings", settings);
+    }
   }
   all<T>(kind: string): T[] {
     return (
@@ -79,6 +150,7 @@ export class Store {
         devin: "",
         antigravity: "",
         deepseek: "deepseek-flash",
+        venice: "",
       },
       mcp: [],
       workflows: [],

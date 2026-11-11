@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import type { ContextPart, Model, Task } from "../shared/types";
 import { agentNames } from "../shared/types";
 import { formatTokens } from "./parts";
+import { uiLocale, tr } from "./i18n";
 // The context of the open task: how full it is, and (Claude Code) what it is
 // made of, so a session that started heavy can be told from one that grew.
 const partNames: Record<ContextPart["id"], string> = {
@@ -81,24 +82,40 @@ export function ContextMeter({
   const used = task.context?.used;
   const share = size ? Math.min(100, ((used ?? 0) / size) * 100) : 0;
   const level = share >= 85 ? "high" : share >= 60 ? "mid" : "";
+  const number = (n: number) => n.toLocaleString(uiLocale());
   const label = !size ? (
-    <>Contexto: {used ? `${formatTokens(used)} usados` : "após a resposta"}</>
+    <>
+      {used
+        ? tr("Contexto: {used} usados", { used: formatTokens(used) })
+        : tr("Contexto: após a resposta")}
+    </>
   ) : (
     <>
       <span className="meter">
         <span style={{ width: `${share}%` }} />
       </span>
-      Contexto:{" "}
       {used === undefined
-        ? formatTokens(size)
-        : `${formatTokens(Math.max(0, size - used))} livres de ${formatTokens(size)}`}
+        ? tr("Contexto: {size}", { size: formatTokens(size) })
+        : tr("Contexto: {free} livres de {size}", {
+            free: formatTokens(Math.max(0, size - used)),
+            size: formatTokens(size),
+          })}
     </>
   );
   const title = !size
-    ? "O agente informa o tamanho do contexto na primeira resposta."
+    ? tr("O agente informa o tamanho do contexto na primeira resposta.")
     : used === undefined
-      ? `Janela de contexto do modelo: ${size.toLocaleString("pt-BR")} tokens.`
-      : `${used.toLocaleString("pt-BR")} de ${size.toLocaleString("pt-BR")} tokens usados na última resposta (${share.toFixed(1)}%).`;
+      ? tr("Janela de contexto do modelo: {size} tokens.", {
+          size: number(size),
+        })
+      : tr(
+          "{used} de {size} tokens usados na última resposta ({percent}%).",
+          {
+            used: number(used),
+            size: number(size),
+            percent: share.toFixed(1),
+          },
+        );
   if (!details)
     return (
       <span className={`context-meter ${level}`} title={title}>
@@ -109,7 +126,7 @@ export function ContextMeter({
     <span className="quota" ref={root}>
       <button
         className={`context-meter ${level}`}
-        title={`${title} Clique para ver do que ele é feito.`}
+        title={`${title} ${tr("Clique para ver do que ele é feito.")}`}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >

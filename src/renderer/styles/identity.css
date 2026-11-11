@@ -31,6 +31,10 @@
   background: var(--deepseek-bg);
   color: var(--deepseek);
 }
+.agent-mark.venice {
+  background: var(--venice-bg);
+  color: var(--venice);
+}
 .agent-mark.antigravity {
   background: var(--antigravity-bg);
   color: var(--antigravity);
@@ -90,8 +94,5 @@
 @media (max-width: 1350px) {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .subagents-defaults .subagent-fields {
-    grid-template-columns: 1fr 1fr;
   }
 }

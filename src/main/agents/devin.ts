@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { Channel } from "./protocol";
 import { nativeModels } from "./models";
-import { guidelinesText, subagentInstructions } from "../extensions";
+import { guidelinesText, singleAgentInstructions } from "../extensions";
 import type {
   AgentEvent,
   AgentSession,
@@ -15,8 +15,7 @@ import { appVersion } from "../../shared/types";
 const modes = { plan: "plan", execute: "accept-edits", bypass: "bypass" };
 // Devin CLI 3000.10 starts MCP servers received over ACP but its MCP tools only
 // see servers from its own config files, so the Codebit tools are not offered.
-const instructions =
-  "Você está no Codebit. Responda em português do Brasil.";
+const instructions = "Você está no Codebit. Responda em português do Brasil.";
 const imageTypes: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -94,12 +93,49 @@ export class DevinSession implements AgentSession {
       this.sessionId = session.sessionId;
     }
     this.catalog = modelOptions(session.configOptions);
-    if (this.task.model)
-      await this.channel.request("session/set_config_option", {
+    let effort = this.task.effort;
+    if (this.task.model) {
+      // `models list` includes thinking variants; ACP lists one model per
+      // family and configures its thinking level separately.
+      const variant = /^(.*)-(low|medium|high|max)$/.exec(this.task.model);
+      const exact = this.catalog.find((m) => m.id === this.task.model);
+      const candidates = variant
+        ? this.catalog.filter(
+            (m) =>
+              /^(.*)-(low|medium|high|max)$/.exec(m.id)?.[1] === variant[1],
+          )
+        : [];
+      const model =
+        exact || (candidates.length === 1 ? candidates[0] : undefined);
+      if (!model)
+        throw new Error(
+          `O modelo "${this.task.model}" não está disponível no Devin ACP. Atualize a lista e selecione outro modelo.`,
+        );
+      effort ||= variant?.[2] || "";
+      session = await this.channel.request("session/set_config_option", {
         sessionId: this.sessionId,
         configId: "model",
-        value: this.task.model,
+        value: model.id,
       });
+    }
+    if (effort) {
+      const thinking = session.configOptions?.find(
+        (o: any) => o.id === "thought_level",
+      );
+      if (thinking?.options?.some((o: any) => o.value === effort))
+        await this.channel.request("session/set_config_option", {
+          sessionId: this.sessionId,
+          configId: "thought_level",
+          value: effort,
+        });
+      else if (
+        this.task.effort ||
+        !this.catalog.some((m) => m.id === this.task.model)
+      )
+        throw new Error(
+          `O nível de raciocínio "${effort}" não está disponível para "${this.task.model}" no Devin.`,
+        );
+    }
     await this.channel.request("session/set_mode", {
       sessionId: this.sessionId,
       modeId: modes[this.task.mode],
@@ -195,8 +231,8 @@ export class DevinSession implements AgentSession {
       {
         type: "text",
         text: this.instructed
-          ? `${subagentInstructions(this.mcp, false)}\n\n${text}`
-          : `${instructions}${guidelinesText(this.guidelines)}${subagentInstructions(this.mcp, false)}\n\n${text}`,
+          ? `${singleAgentInstructions()}\n\n${text}`
+          : `${instructions}${guidelinesText(this.guidelines)}${singleAgentInstructions()}\n\n${text}`,
       },
     ];
     this.instructed = true;

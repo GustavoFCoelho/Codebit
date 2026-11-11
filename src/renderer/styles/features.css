@@ -388,9 +388,6 @@ a.attachment:hover {
   font-size: 12px;
   color: var(--text-2);
 }
-.subagents-synced {
-  margin: 0 0 10px;
-}
 /* Social posts: the exact preview in the approval and the settings. */
 .social-preview {
   display: flex;
@@ -452,6 +449,10 @@ a.attachment:hover {
 .provider-monogram.linkedin {
   background: #dcecf8;
   color: #0a66c2;
+}
+.provider-monogram.discord {
+  background: #e6e8fd;
+  color: #5865f2;
 }
 .steps {
   margin: 0 0 14px;
