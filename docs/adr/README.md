@@ -14,6 +14,7 @@ para a que a substituiu.
 | [0006](0006-especialistas-na-conversa-comum.md) | Especialistas na conversa comum: o agente propõe, o usuário encaminha | Substituída pela 0007 |
 | [0007](0007-remover-equipes.md) | Remover equipes e especialistas; profissões viram predefinições de sub-agente | Parcialmente substituída pela 0009 |
 | [0008](0008-execucao-coordenada.md) | Execução coordenada experimental por conversa | Substituída pela 0009 |
-| [0009](0009-revisor-opcional.md) | Remover delegação e execução coordenada; manter Revisor opcional | Aceita e implementada |
+| [0009](0009-revisor-opcional.md) | Remover delegação e execução coordenada; manter Revisor opcional | Aceita e implementada; a restrição à delegação nativa foi alterada pela 0010 |
+| [0010](0010-subagentes-nativos.md) | Sub-agentes do próprio CLI ligados por padrão; ajustes do harness após a revisão | Aceita e implementada |
 
 Contexto comum: [docs/arquitetura/multiagentes.md](../arquitetura/multiagentes.md).

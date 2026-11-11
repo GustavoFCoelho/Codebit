@@ -55,10 +55,23 @@ describe("secrets", () => {
     await eventually(() => rt.task(t.id).status === "idle");
     expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:subscription");
     await rt.send(t.id, "SUBSCRIPTION_QUOTA ACCESS_CHECK");
+    // Paid use waits for the user: refused, the turn ends with the error
+    // and the next message tries the subscription again.
+    const asked = () => store.entries(t.id).findLast((e) => e.kind === "request" && !e.resolved);
+    await eventually(() => rt.task(t.id).status === "waiting" && !!asked());
+    expect(asked()!.request).toMatchObject({ title: "Continuar pela API?" });
+    rt.respond(t.id, asked()!.id, { decision: "decline" });
+    await eventually(() => rt.task(t.id).status === "failed");
+    expect(store.entries(t.id).filter((e) => e.kind === "error").at(-1)?.text).toContain("continuação pela API foi recusada");
+    expect(rt.task(t.id).agentAccess).toMatchObject({ mode: "subscription" });
+    await rt.send(t.id, "SUBSCRIPTION_QUOTA ACCESS_CHECK");
+    await eventually(() => rt.task(t.id).status === "waiting" && !!asked());
+    rt.respond(t.id, asked()!.id, { decision: "accept" });
     await eventually(() => rt.task(t.id).status === "idle");
     expect(store.entries(t.id).filter((e) => e.kind === "assistant").at(-1)?.text).toBe("access:api");
-    expect(store.entries(t.id).filter((e) => e.kind === "user")).toHaveLength(2);
-    expect(store.entries(t.id).filter((e) => e.kind === "error")).toHaveLength(0);
+    expect(store.entries(t.id).filter((e) => e.kind === "user")).toHaveLength(3);
+    // Only the refused attempt left an error: the accepted one went on.
+    expect(store.entries(t.id).filter((e) => e.kind === "error")).toHaveLength(1);
     expect(rt.task(t.id).agentAccess).toMatchObject({ agent, mode: "api", reason: "quota" });
     // Further messages use API while the subscription reset is pending.
     await rt.send(t.id, "ACCESS_CHECK");

@@ -215,6 +215,18 @@ export default function App() {
   const imageProgressByTask = useRef(new Map<string, string>());
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const refreshing = useRef<{
+    running?: Promise<void>;
+    queued?: Promise<void>;
+  }>({});
+  // What is on screen of the open conversation, and the store revision it
+  // was read at.
+  const loaded = useRef<{
+    id: string;
+    boot: string;
+    revision: number;
+    entries: Entry[];
+  }>(undefined);
   const bottom = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const stickBottom = useRef(true);
@@ -264,7 +276,26 @@ export default function App() {
       if (handoffRequest.current === request) setHandoffLoading(false);
     }
   }
-  async function refresh() {
+  // Streamed updates arrive many times a second, from every task at work.
+  // One read runs at a time, and one more after it covers every update
+  // that arrived meanwhile.
+  function refresh(): Promise<void> {
+    const state = refreshing.current;
+    if (!state.running) {
+      state.running = load().finally(() => {
+        state.running = undefined;
+      });
+      return state.running;
+    }
+    state.queued ??= state.running
+      .catch(() => {})
+      .then(() => {
+        state.queued = undefined;
+        return refresh();
+      });
+    return state.queued;
+  }
+  async function load() {
     const data = await api<Snapshot>("snapshot");
     startTransition(() => setSnapshot(data));
     if (viewRef.current === "board") {
@@ -273,15 +304,43 @@ export default function App() {
     }
     const id = selectedRef.current;
     if (id && data.tasks.some((t) => t.id === id)) {
+      // With the conversation already loaded, only its changed entries come.
+      const have = loaded.current?.id === id ? loaded.current : undefined;
       const value = await api<{
         task: Task;
         entries: Entry[];
         artifacts: Artifact[];
-      }>("task.read", { id });
+        partial: boolean;
+        revision: number;
+        boot: string;
+      }>("task.read", {
+        id,
+        ...(have ? { since: have.revision, boot: have.boot } : {}),
+      });
       if (selectedRef.current === id) {
+        let list = value.entries;
+        if (value.partial && have) {
+          if (!value.entries.length) list = have.entries;
+          else {
+            const changed = new Map(value.entries.map((e) => [e.id, e]));
+            list = have.entries.map((e) => {
+              const next = changed.get(e.id);
+              if (next) changed.delete(e.id);
+              return next ?? e;
+            });
+            // The rest are new, already in the order they were created.
+            list.push(...changed.values());
+          }
+        }
+        loaded.current = {
+          id,
+          boot: value.boot,
+          revision: value.revision,
+          entries: list,
+        };
         startTransition(() => {
           setTask(value.task);
-          setEntries(value.entries);
+          if (list !== have?.entries) setEntries(list);
           setArtifacts(value.artifacts);
         });
       }
@@ -308,6 +367,7 @@ export default function App() {
     });
   }, []);
   useEffect(() => {
+    loaded.current = undefined;
     setTask(undefined);
     setEntries([]);
     setArtifacts([]);
@@ -559,6 +619,24 @@ export default function App() {
   const pendingRequest = entries.findLast(
     (e) => e.kind === "request" && !e.resolved,
   );
+  // Claude keeps a conversation's context cached for about an hour. After
+  // that the next message rereads all of it at full price, which is what
+  // costs most in very long conversations.
+  const [minute, setMinute] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setMinute((m) => m + 1), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const staleContext = useMemo(() => {
+    const used = task?.context?.used ?? 0;
+    const last = Date.parse(entries.at(-1)?.createdAt ?? "");
+    return task?.agent === "claude" &&
+      ["idle", "interrupted", "failed"].includes(task.status) &&
+      used >= 200_000 &&
+      Date.now() - last > 3_600_000
+      ? used
+      : 0;
+  }, [task, entries, minute]);
   // "Ocultar contexto" keeps the conversation and drops tool runs and
   // approvals already answered; "Ocultar pensamentos" drops the thoughts.
   const visibleEntries = useMemo(
@@ -1532,6 +1610,17 @@ export default function App() {
                     <span className="pending-go">{tr("Ver")}</span>
                   </button>
                 )}
+                {!!staleContext && (
+                  <div className="pending-strip stale-strip" role="note">
+                    <TriangleAlert size={14} />
+                    <span>
+                      {tr(
+                        "Conversa parada há mais de 1 hora com {used} de contexto: a próxima mensagem relê tudo sem o desconto de cache. Para gastar menos, envie /compact ou use Continuar com outro agente.",
+                        { used: formatTokens(staleContext) },
+                      )}
+                    </span>
+                  </div>
+                )}
                 <QueuePanel task={task} run={run} notify={setError} />
                 {task.images.inputImage && (
                   <div className="input-image-tag">
@@ -1743,6 +1832,29 @@ export default function App() {
                               {task.agentAccess?.agent === task.agent && <p className="help">
                                 {tr("Último acesso:")} {task.agentAccess.mode === "api" ? tr("API · cobrança por consumo") : tr("Assinatura")}
                               </p>}
+                            </div>
+                          )}
+                          {task.agent !== "deepseek" && (
+                            <div>
+                              <label className="checkbox">
+                                <input
+                                  type="checkbox"
+                                  aria-label={tr("Sub-agentes do CLI")}
+                                  checked={task.nativeSubagents !== false}
+                                  disabled={locked}
+                                  onChange={(e) =>
+                                    void run(() =>
+                                      patch({ nativeSubagents: e.target.checked }),
+                                    )
+                                  }
+                                />
+                                {tr("Sub-agentes do CLI")}
+                              </label>
+                              <p className="help">
+                                {tr(
+                                  "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes. Desmarcado: todo o trabalho fica nesta sessão.",
+                                )}
+                              </p>
                             </div>
                           )}
                           <label>

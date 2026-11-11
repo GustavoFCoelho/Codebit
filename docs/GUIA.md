@@ -50,11 +50,21 @@ Referência completa dos recursos. Para instalar e dar os primeiros passos, come
 
 Em **Configurações → Agentes**, cadastre a chave da OpenAI no cartão do Codex ou a chave da Anthropic no cartão do Claude. O CLI correspondente continua necessário. Cadastrar a chave não muda o acesso padrão: a assinatura é usada primeiro.
 
-Na seleção **Agente e modelo** de cada conversa, a checkbox **Priorizar API** é salva separadamente para Codex e Claude. Desmarcada, usa a assinatura e muda automaticamente para a API quando o CLI informa que a cota esgotou, desde que haja chave cadastrada. Marcada, usa a API desde o início, mesmo com cota na assinatura. A API tem cobrança por consumo, separada da assinatura. A checkbox não desativa a troca automática.
+Na seleção **Agente e modelo** de cada conversa, a checkbox **Priorizar API** é salva separadamente para Codex e Claude. Desmarcada, usa a assinatura; quando o CLI informa que a cota esgotou e há chave cadastrada, a conversa mostra o cartão **Continuar pela API?** e espera a sua resposta. Marcada, usa a API desde o início, mesmo com cota na assinatura, sem perguntar. A API tem cobrança por consumo, separada da assinatura.
+
+A pergunta existe porque o gasto pela API cresce com o tamanho da conversa: cada ação do agente relê o contexto inteiro. Aceitar continua a resposta pela API; recusar encerra a resposta com o erro de cota, sem gastar nada, e a próxima mensagem tenta a assinatura de novo.
 
 O seletor mostra o último acesso usado e a conversa registra a troca por esgotamento. O Codebit retoma a sessão nativa com o mesmo modelo e contexto; se já houve trabalho parcial, instrui o agente a conferir os resultados antes de continuar, sem repetir ações concluídas. Erros comuns de rede, autenticação e capacidade não acionam a troca. Se a API também falhar, o erro é apresentado, sem alternância em ciclo. Sem chave, informa onde cadastrá-la.
 
-Após um esgotamento, novas mensagens usam a API até o horário de renovação informado pelo CLI; sem esse horário, uma nova sessão tenta a assinatura novamente após cinco minutos. Com **Priorizar API** marcado, a API continua prioritária. Sessões com trabalho em andamento mantêm o acesso até terminar. Subagentes herdam a preferência da conversa para seu agente; o chat rápido usa assinatura primeiro e também tem troca automática.
+Depois de aceitar, as novas mensagens desse agente usam a API sem perguntar de novo até o horário de renovação informado pelo CLI; sem esse horário, uma nova sessão tenta a assinatura novamente após cinco minutos. Com **Priorizar API** marcado, a API continua prioritária. Sessões com trabalho em andamento mantêm o acesso até terminar. O Revisor e o chat rápido usam a assinatura primeiro e fazem a mesma pergunta.
+
+### Sub-agentes do CLI
+
+O Claude Code e o Codex têm sub-agentes próprios: o agente abre um deles para uma busca ampla ou uma parte independente, em um contexto separado, e recebe só a conclusão. Isso mantém o contexto da conversa menor. As ações deles aparecem no chat como **Sub-agente do Claude** ou **Sub-agente do Codex**.
+
+A checkbox **Sub-agentes do CLI**, em **Agente e modelo**, vem marcada. Desmarcada, o Codebit retira a ferramenta de delegação do Claude Code (`Agent`), desliga os sub-agentes do Codex e orienta o agente a fazer todo o trabalho na sessão principal. No Devin e no Antigravity só a orientação se aplica, porque esses CLIs não têm uma chave para isso. O DeepSeek Harness fica sempre sem sub-agentes (veja [DeepSeek por API key](#deepseek-por-api-key)).
+
+Esses são os sub-agentes de cada CLI, decididos pelo próprio agente. Os sub-agentes do Codebit, as profissões e a execução coordenada foram removidos e não voltaram (ADRs [0009](adr/0009-revisor-opcional.md) e [0010](adr/0010-subagentes-nativos.md)).
 
 As chaves ficam cifradas em Secrets como `CODEX_API_KEY` e `CLAUDE_API_KEY`, sem retornar à interface. Elas só são entregues ao processo do agente quando a API é escolhida. A chave do Claude é mapeada para `ANTHROPIC_API_KEY`. `OPENAI_API_KEY` para imagens ou scripts continua separada. **Remover chave de API** desabilita o uso daquela credencial nas próximas sessões. Consultar modelos não comprova saldo ou validade da chave.
 
@@ -162,6 +172,8 @@ A fila fica salva na tarefa.
 
 Quando o turno termina com comandos ainda rodando, o Codebit não encerra o CLI, o que os interromperia. A conversa mostra quantos seguem em segundo plano, e a barra de status indica **Em segundo plano**. A próxima mensagem vai para a mesma sessão. O agente, a pasta, o modelo, o esforço e o modo ficam bloqueados até o trabalho terminar. **Interromper** encerra a sessão e tudo o que ela iniciou.
 
+**Interromper** primeiro pede ao CLI que pare o turno, para o agente não seguir agindo, e só então fecha a sessão. Se o CLI não responder em 3 segundos, ou não sair sozinho depois de fechado, o Codebit encerra o processo junto com os comandos que ele iniciou.
+
 - **Claude Code:** comandos com `run_in_background`. Quando terminam, o próprio Claude começa um turno para relatar o resultado.
 - **Codex:** comandos que o turno deixou rodando, como um servidor de desenvolvimento. Como o Codex não retoma sozinho, a sessão fecha alguns segundos depois que tudo termina.
 - **Devin:** o protocolo ACP não informa trabalho em segundo plano, então a sessão fecha ao fim do turno.
@@ -189,6 +201,7 @@ Mostrar não gasta tokens a mais: o raciocínio acontece e conta na cota de qual
 ### Ocultar contexto, uso de contexto e cota
 
 - **Ocultar contexto**, no topo da tarefa, tira do chat as execuções de ferramentas e as aprovações já respondidas, deixando só a conversa. Pedidos pendentes, erros e imagens continuam visíveis. A escolha fica salva.
+- **Conversa parada com contexto grande:** em conversas do Claude com 200 mil tokens ou mais de contexto e sem atividade há mais de uma hora, um aviso aparece acima da mensagem. O Claude guarda o contexto em cache por cerca de uma hora; depois disso, a próxima mensagem relê tudo sem o desconto. Para gastar menos, envie `/compact` ou use **Continuar com outro agente**.
 - **Uso de contexto**, na barra de status, mostra quanto da janela de contexto do modelo ainda está livre, com base no uso informado na última resposta. Codex e Claude informam o tamanho da janela junto com o uso; no Devin, ele vem do catálogo. No Antigravity, o uso é a soma dos tokens de entrada e saída da última chamada, informada por etapa; o tamanho da janela é desconhecido, então não há porcentagem de espaço livre. Trocar de agente ou de modelo limpa a leitura até a próxima resposta.
 - **Do que o contexto é feito:** clique no medidor. No Claude Code, o Codebit lê a composição ao fim de cada resposta, sem chamar o modelo (`get_context_usage`), e a mostra numa barra em quatro partes:
   - **Instruções:** prompt de sistema, diretrizes, instruções do Codebit e arquivos de memória (`CLAUDE.md`).
@@ -208,13 +221,20 @@ Mostrar não gasta tokens a mais: o raciocínio acontece e conta na cota de qual
 
 ### Revisor opcional
 
-No botão **Revisor**, abaixo da mensagem, escolha agente, modelo, esforço e critérios adicionais. Com **Revisar ao concluir a execução**, o Codebit realiza uma única revisão independente ao fim de cada entrega fora do modo Planejar.
+No botão **Revisor**, abaixo da mensagem, escolha agente, modelo, esforço e critérios adicionais. Sem nada configurado, a sugestão é um agente de outro fornecedor (Codex para uma conversa do Claude e vice-versa), com o modelo padrão dele: o mesmo modelo tende a aprovar o que ele próprio escreveu.
 
-O Revisor recebe o pedido, a entrega e o contexto recente. Ele inspeciona os arquivos em modo de leitura e publica um parecer em Markdown, com achados, evidências e limitações. A revisão não divide o trabalho, não implementa correções nem inicia ciclos automáticos. Você pode pedir ao agente principal para corrigir os achados que considerar pertinentes.
+Com **Revisar ao concluir a execução**, o Codebit realiza uma única revisão independente ao fim de cada entrega que alterou arquivos, fora do modo Planejar. Uma resposta que não mudou nada, como uma pergunta, não é revisada sozinha; **Revisar entrega** continua disponível.
+
+O Revisor recebe o pedido, a entrega, o contexto recente e o que o turno alterou:
+
+- **Em pasta Git:** a lista de arquivos e o diff do turno. O Codebit compara a pasta antes e depois do turno, então o diff traz só o que o agente fez, mesmo quando já havia alterações sem commit, e inclui o que foi alterado por comandos. Arquivos ignorados pelo Git ficam de fora. A comparação usa um índice e uma pasta de objetos próprios, na pasta de dados do Codebit: não mexe no índice nem deixa objetos no repositório. O envio da mensagem espera essa leitura da pasta, que costuma levar menos de um segundo.
+- **Fora do Git:** os arquivos que as ferramentas de edição do agente informaram. Alterações feitas só por comandos não aparecem, e nesse caso a revisão automática não dispara.
+
+Ele inspeciona os arquivos em modo de leitura, sem sub-agentes, e publica um parecer em Markdown, com achados, evidências e limitações. A revisão não divide o trabalho, não implementa correções nem inicia ciclos automáticos. Você pode pedir ao agente principal para corrigir os achados que considerar pertinentes.
 
 Abra **Ver pareceres** ou a aba **Revisor** para acompanhar e consultar o histórico. **Revisar entrega** executa uma avaliação manual, inclusive de propostas no modo Planejar. **Configurações → Comportamento → Revisor padrão** define o padrão para conversas sem configuração própria.
 
-Subagentes, profissões e execução coordenada foram removidos. As conversas, as entregas e os registros antigos continuam preservados; configurações antigas não ativam o Revisor automaticamente. A remoção e o fluxo atual estão na [ADR 0009](adr/0009-revisor-opcional.md).
+Os sub-agentes do Codebit, as profissões e a execução coordenada foram removidos. As conversas, as entregas e os registros antigos continuam preservados; configurações antigas não ativam o Revisor automaticamente. A remoção e o fluxo atual estão na [ADR 0009](adr/0009-revisor-opcional.md). Os sub-agentes de cada CLI são outra coisa e continuam disponíveis (veja [Sub-agentes do CLI](#sub-agentes-do-cli)).
 
 ### Modo Multitarefa
 
@@ -594,7 +614,7 @@ O agente **Venice** usa os modelos de texto da Venice nas conversas. Não há CL
 - Em **Configurações → Agentes → Venice**, informe a chave e clique em **Salvar chave e consultar modelos**. Ela fica cifrada como `VENICE_API_KEY` em Secrets e serve também às imagens da Venice. O Codebit valida a chave e mostra o saldo da conta no medidor de cota do agente.
 - O catálogo vem de `GET /models?type=text`, só com os modelos que usam ferramentas; os de criptografia ponta a ponta ficam de fora, porque a API Responses os recusa. A escolha da Venice para código vem primeiro e é o modelo usado quando a conversa não escolhe outro. Os modelos com níveis de raciocínio oferecem esforço baixo, médio e alto.
 - Os modelos `openai-*` passam direto à API Responses da OpenAI e são os mais compatíveis com o Codex. Os demais passam por uma tradução da Venice para Chat Completions, que acrescenta o prompt de sistema da Venice; esse prompt só pode ser desligado por um campo que o Codex não envia.
-- Como roda no Codex CLI, o agente tem as mesmas ferramentas, skills (com `$`), aprovações, modos e MCPs do Codex, inclusive `codebit_images` e `codebit_agents`. A cota da assinatura do ChatGPT não se aplica a ele.
+- Como roda no Codex CLI, o agente tem as mesmas ferramentas, skills (com `$`), aprovações, modos e MCPs do Codex, inclusive `codebit_images`. A cota da assinatura do ChatGPT não se aplica a ele.
 
 Referências: [API Responses da Venice](https://docs.venice.ai/guides/features/responses-api) e [modelos](https://docs.venice.ai/api-reference/endpoint/models/list).
 

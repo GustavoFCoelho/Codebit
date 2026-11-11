@@ -19,17 +19,29 @@ export interface ReviewRun {
   startedAt: string;
   endedAt?: string;
 }
+// available: the agents installed. With nothing configured, the suggestion
+// is an agent of another vendor, with its default model: the same model
+// tends to approve what it wrote itself.
 export function reviewerFor(
   task: Pick<Task, "reviewer" | "agent" | "model" | "effort">,
   settings: Pick<Settings, "defaultReviewer"> = {},
+  available: AgentId[] = [],
 ): ReviewerOptions {
-  return (
-    task.reviewer ??
-    settings.defaultReviewer ?? {
-      enabled: false,
-      agent: task.agent,
-      model: task.model,
-      effort: task.effort ?? "",
-    }
+  if (task.reviewer) return task.reviewer;
+  if (settings.defaultReviewer) return settings.defaultReviewer;
+  const other = (["claude", "codex"] as AgentId[]).find(
+    (id) =>
+      id !== task.agent &&
+      // Venice runs on the Codex CLI, with other models.
+      !(id === "codex" && task.agent === "venice") &&
+      available.includes(id),
   );
+  return other
+    ? { enabled: false, agent: other, model: "", effort: "" }
+    : {
+        enabled: false,
+        agent: task.agent,
+        model: task.model,
+        effort: task.effort ?? "",
+      };
 }

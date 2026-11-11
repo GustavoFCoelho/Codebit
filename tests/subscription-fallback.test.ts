@@ -68,13 +68,33 @@ describe("subscription/API routing", () => {
     expect(opened).toHaveLength(0);
     wrapper.close();
   });
-  it("switches once, resumes the native thread and ignores stale done/error events", async () => {
-    const { wrapper, opened, events, changed } = setup();
+  // The question the wrapper puts on screen before any paid use.
+  const question = (events: AgentEvent[]) => {
+    const asked = events.findLast((e) => e.type === "request");
+    if (asked?.type !== "request") throw new Error("No question asked");
+    return asked.request;
+  };
+  it("asks before paid use, then switches once, resumes the native thread and ignores stale done/error events", async () => {
+    const { wrapper, opened, events, changed, exhausted } = setup();
     await wrapper.send("Build it", ["ref.png"]);
     opened[0].emit({ type: "native", id: "native-1" });
     opened[0].emit({ type: "error", text: "exhausted", quotaExceeded: true });
     opened[0].emit({ type: "done" });
+    await Promise.resolve();
+    // Nothing is spent, and the turn has not ended, until the user answers.
+    expect(opened).toHaveLength(1);
+    expect(changed).not.toHaveBeenCalled();
+    expect(exhausted).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === "done" || e.type === "error")).toBe(
+      false,
+    );
+    expect(question(events)).toMatchObject({
+      kind: "approval",
+      title: "Continuar pela API?",
+    });
+    wrapper.respond(question(events).id, { decision: "accept" });
     await vi.waitFor(() => expect(opened).toHaveLength(2));
+    expect(exhausted).toHaveBeenCalledOnce();
     expect(opened[0].session.close).toHaveBeenCalledOnce();
     expect(opened[1].mode).toBe("api");
     expect(opened[1].task.nativeId).toBe("native-1");
@@ -95,12 +115,32 @@ describe("subscription/API routing", () => {
     expect(opened).toHaveLength(2);
     wrapper.close();
   });
+  it("a refused switch ends the turn with the quota error and spends nothing", async () => {
+    const { wrapper, opened, events, changed, exhausted } = setup();
+    await wrapper.send("Build it", []);
+    opened[0].emit({ type: "error", text: "exhausted", quotaExceeded: true });
+    wrapper.respond(question(events).id, { decision: "decline" });
+    // The error comes after the caller has recorded the answer.
+    expect(events.at(-1)?.type).toBe("request");
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        type: "error",
+        text: expect.stringContaining("continuação pela API foi recusada"),
+      }),
+    );
+    expect(opened).toHaveLength(1);
+    expect(changed).not.toHaveBeenCalled();
+    // The next sessions try the subscription again, and ask again.
+    expect(exhausted).not.toHaveBeenCalled();
+    wrapper.close();
+  });
   it("continues after partial work and carries changed permission mode", async () => {
-    const { wrapper, opened } = setup();
+    const { wrapper, opened, events } = setup();
     await wrapper.send("Deploy", []);
     await wrapper.setMode("bypass");
     opened[0].emit({ type: "activity", text: "Built" });
     opened[0].emit({ type: "error", text: "You've hit your usage limit" });
+    wrapper.respond(question(events).id, { decision: "accept" });
     await vi.waitFor(() => expect(opened).toHaveLength(2));
     expect(opened[1].session.send.mock.calls[0][0]).toContain(
       "não repita ações concluídas",
@@ -146,12 +186,27 @@ describe("subscription/API routing", () => {
     network.wrapper.close();
   });
   it("cancellation prevents a scheduled API attempt", async () => {
-    const { wrapper, opened } = setup();
+    const { wrapper, opened, events } = setup();
     await wrapper.send("Test", []);
     opened[0].emit({ type: "error", text: "exhausted", quotaExceeded: true });
+    wrapper.respond(question(events).id, { decision: "accept" });
     await wrapper.interrupt();
     await Promise.resolve();
     expect(opened).toHaveLength(1);
+  });
+  it("interrupting stops the turn in the CLI and drops what it still sends", async () => {
+    const { wrapper, opened, events } = setup();
+    await wrapper.send("Test", []);
+    const stop = vi.spyOn(opened[0].session, "interrupt");
+    await wrapper.interrupt();
+    expect(stop).toHaveBeenCalledOnce();
+    // The session is closed by its owner afterwards, not by the interrupt.
+    expect(opened[0].session.close).not.toHaveBeenCalled();
+    opened[0].emit({ type: "error", text: "exhausted", quotaExceeded: true });
+    opened[0].emit({ type: "done" });
+    expect(events).toEqual([]);
+    wrapper.close();
+    expect(opened[0].session.close).toHaveBeenCalledOnce();
   });
   it("recognizes only explicit quota exhaustion and isolates auth environment", () => {
     expect(quotaFailure("other", "usageLimitExceeded")).toBe(true);

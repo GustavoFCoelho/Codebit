@@ -206,6 +206,9 @@ export interface Task {
   plan?: { text: string; path: string; agent: AgentId; at: string; revision?: string; sourceEntryId?: string };
   reviewer?: import("./reviewer").ReviewerOptions;
   review?: import("./reviewer").ReviewRun;
+  // The CLI's own sub-agents (Claude's Agent tool, Codex multi-agent).
+  // Missing = allowed; false keeps all the work in the main session.
+  nativeSubagents?: boolean;
   parentId?: string;
   gamingBenchBatch?: {
     id: string;

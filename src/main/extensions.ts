@@ -80,10 +80,17 @@ export async function nativeMcp(cwd?: string) {
   }
   return rows;
 }
-export function codebitInstructions(mcp: Record<string, any>, guidelines = "") {
+// delegation: whether the CLI's own sub-agents are allowed in this session.
+export function codebitInstructions(
+  mcp: Record<string, any>,
+  guidelines = "",
+  delegation = false,
+) {
   return (
     "Você está no Codebit. Responda em português do Brasil." +
-    " Use o MCP codebit_images para gerar ou editar imagens; ele utiliza o provedor e modelo escolhidos na tarefa. Ele aceita formato, fundo transparente, várias imagens de referência (inclusive arquivos da pasta) e saveAs para salvar no projeto. Para animações, use outputFormat gif, frameCount (2–16) e frameDurationMs (20–2000, múltiplos de 10), com saveAs .gif; requer suporte do provedor e modelo selecionados." +
+    (mcp.codebit_images
+      ? " Use o MCP codebit_images para gerar ou editar imagens; ele utiliza o provedor e modelo escolhidos na tarefa. Ele aceita formato, fundo transparente, várias imagens de referência (inclusive arquivos da pasta) e saveAs para salvar no projeto. Para animações, use outputFormat gif, frameCount (2–16) e frameDurationMs (20–2000, múltiplos de 10), com saveAs .gif; requer suporte do provedor e modelo selecionados."
+      : "") +
     (mcp.codebit_social
       ? " Para publicar nas redes sociais deste projeto, use o MCP codebit_social (social_accounts, instagram_publish, linkedin_publish, patreon_publish). Cada publicação mostra a prévia exata e espera a aprovação do usuário; nunca publique por outro meio, como scripts, navegador ou APIs chamadas por você. O LinkedIn nesta versão publica somente no perfil pessoal, não em páginas empresariais."
       : "") +
@@ -91,11 +98,13 @@ export function codebitInstructions(mcp: Record<string, any>, guidelines = "") {
       ? " Para gerenciar os servidores do Discord deste projeto, use o MCP codebit_discord: comece por discord_servers e discord_server para ver a estrutura e os IDs antes de alterar. O token do bot fica no Codebit; nunca peça o token nem use outro meio, como scripts ou bibliotecas de bot. Leituras são livres; alterações seguem o modo da tarefa; apagar, banir, expulsar, silenciar, conceder Administrador e pingar @everyone pedem a aprovação do usuário. Informe reason nas alterações: ele vai para o log de auditoria do servidor."
       : "") +
     guidelinesText(guidelines) +
-    singleAgentInstructions()
+    (delegation ? "" : singleAgentInstructions())
   );
 }
+// For conversations where the user turned the CLI's own sub-agents off, and
+// for sessions that never delegate (the Revisor, DeepSeek).
 export function singleAgentInstructions() {
-  return "\n\nExecute o trabalho nesta sessão. Não use subagentes, equipes ou ferramentas de delegação. A revisão opcional é iniciada pelo Codebit depois da entrega.";
+  return "\n\nExecute o trabalho nesta sessão. Não use subagentes, equipes ou ferramentas de delegação.";
 }
 // User guidelines from Settings, sent to every agent.
 export function guidelinesText(guidelines = "") {

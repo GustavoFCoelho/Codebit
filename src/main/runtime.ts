@@ -63,7 +63,13 @@ import { probeCommands, probeModels } from "./agents/catalog";
 import { probeQuota } from "./agents/quota";
 import { SubscriptionFallback, type AccessMode } from "./agents/subscription-fallback";
 import { agentSessionEnv } from "./agents/api-auth";
-import { createWorktree, isGit, removeWorktree } from "./workspace";
+import {
+  createWorktree,
+  isGit,
+  removeWorktree,
+  snapshotTree,
+  treeDiff,
+} from "./workspace";
 import { codexImageModel, ImageService } from "./images";
 import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
@@ -80,6 +86,11 @@ const sessionTypes = {
 };
 // The conversation a separate read-only session belongs to.
 const roomOf = (id: string) => id.split("#")[0];
+interface TurnChanges {
+  files: string[];
+  diff?: string;
+  truncated?: boolean;
+}
 interface HandoffSummary {
   text: string;
   error?: string;
@@ -127,6 +138,15 @@ export class Runtime {
   private calls = new Map<string, Map<string, string>>();
   // Tasks whose turn ended while background work kept the session open.
   private parked = new Set<string>();
+  // Tasks whose turn is being interrupted in the CLI.
+  private stopping = new Set<string>();
+  // Snapshots of the folder before the latest turn of tasks with a Revisor.
+  private baselines = new Map<
+    string,
+    { dir: string; tree: Promise<string | undefined> }
+  >();
+  // Tasks whose finished turn is being compared with its snapshot.
+  private comparing = new Map<string, object>();
   // Last chat that changed each file (by absolute path) and when each run
   // started, to warn when parallel chats in one folder change the same file.
   private edits = new Map<string, { taskId: string; at: number }>();
@@ -175,9 +195,10 @@ export class Runtime {
       () => this.agents.find((a) => a.id === "codex")?.selected,
       (name) => this.secrets?.value(name) || process.env[name],
     );
-    // Plugins of Antigravity sessions from an earlier run, and the channels
-    // of the team conversations Codebit no longer has.
-    for (const dir of ["antigravity", "channels"])
+    // Plugins of Antigravity sessions from an earlier run, the channels of
+    // the team conversations Codebit no longer has, and folder snapshots
+    // made for the Revisor.
+    for (const dir of ["antigravity", "channels", "review-snapshots"])
       void rm(join(store.root, dir), {
         recursive: true,
         force: true,
@@ -536,17 +557,13 @@ export class Runtime {
       .filter((t) => t.boardAt && !t.archived)
       .sort((a, b) => a.boardAt!.localeCompare(b.boardAt!))
       .map((task) => {
-        const entries = this.store.entries(task.id);
-        const recent = entries
-          .filter((e) => e.kind !== "request" && e.kind !== "thought")
-          .slice(-8);
+        // Only the end of each conversation: the board is read on every
+        // streamed update of any of its tasks.
+        const recent = this.store.tail(task.id, 8, ["request", "thought"]);
         const image = recent.findLast((e) => e.kind === "image");
         return {
           task,
-          entries: [
-            ...recent,
-            ...entries.filter((e) => e.kind === "request" && !e.resolved),
-          ],
+          entries: [...recent, ...this.store.openRequests(task.id)],
           artifact: image?.artifactId
             ? this.store
                 .artifacts(task.id)
@@ -741,6 +758,12 @@ export class Runtime {
     // Tasks run right away, including several chats in the same folder.
     const task = this.updateTask(taskId, { status: "running" });
     this.runStarts.set(taskId, Date.now());
+    this.setBaseline(
+      taskId,
+      !handoff && task.mode !== "plan" && this.reviewer(task).enabled
+        ? task.cwd
+        : undefined,
+    );
     void this.run(task, {
       text,
       attachments,
@@ -769,6 +792,18 @@ export class Runtime {
     const agent = this.agents.find((a) => a.id === task.agent);
     const installation = agent?.selected;
     if (!installation) throw new Error("CLI não encontrado.");
+    // With a Revisor, the folder is read before the agent changes it.
+    const baseline = this.baselines.get(task.id);
+    if (baseline) {
+      await baseline.tree;
+      // Interrupted meanwhile.
+      if (
+        this.disposed ||
+        this.baselines.get(task.id) !== baseline ||
+        this.task(task.id).status !== "running"
+      )
+        return;
+    }
     // A session kept open for background work takes the next message; its
     // settings cannot change meanwhile (see "task.update").
     const live = this.parked.delete(task.id)
@@ -839,27 +874,95 @@ export class Runtime {
       .all<ReviewRun>("review")
       .filter((r) => r.taskId === taskId);
   }
+  private installed() {
+    return this.agents.filter((a) => a.selected).map((a) => a.id);
+  }
+  private reviewer(task: Task) {
+    return reviewerFor(task, this.store.settings(), this.installed());
+  }
+  // The folder as it is before a turn, for the Revisor to see what the turn
+  // changed. Kept until the task's next message, for a review asked later.
+  private setBaseline(taskId: string, cwd?: string) {
+    const old = this.baselines.get(taskId);
+    if (old) void rm(old.dir, { recursive: true, force: true }).catch(() => {});
+    this.baselines.delete(taskId);
+    if (!cwd) return;
+    const dir = join(this.store.root, "review-snapshots", randomUUID());
+    const baseline = { dir, tree: snapshotTree(cwd, dir) };
+    this.baselines.set(taskId, baseline);
+    return baseline;
+  }
+  // What the latest turn changed: the files and, in a Git folder, the diff
+  // since the turn began. Undefined when nothing changed.
+  private async turnChanges(taskId: string): Promise<TurnChanges | undefined> {
+    const task = this.task(taskId);
+    // Files the agent's edit tools reported; shell commands are not there.
+    const reported = [...this.edits.entries()]
+      .filter(
+        ([, e]) =>
+          e.taskId === taskId &&
+          e.at >= (this.runStarts.get(taskId) ?? Infinity),
+      )
+      .map(([path]) => path);
+    const baseline = this.baselines.get(taskId);
+    const from = await baseline?.tree;
+    const to = baseline && from && (await snapshotTree(task.cwd, baseline.dir));
+    if (baseline && from && to && to !== from) {
+      const diff = await treeDiff(task.cwd, baseline.dir, from, to).catch(
+        () => undefined,
+      );
+      if (diff?.files.length) return diff;
+    }
+    return reported.length ? { files: reported } : undefined;
+  }
   private completeMessage(taskId: string) {
     const task = this.task(taskId);
     if (
-      !this.handoffSummaries.has(taskId) &&
-      task.mode !== "plan" &&
-      reviewerFor(task, this.store.settings()).enabled
+      this.handoffSummaries.has(taskId) ||
+      task.mode === "plan" ||
+      !this.reviewer(task).enabled
     ) {
-      try {
-        this.startReview(taskId, true);
-        return;
-      } catch (e) {
-        this.entry(
-          taskId,
-          "warning",
-          `A entrega terminou, mas a revisão não iniciou: ${(e as Error).message}`,
-        );
-      }
+      this.finish(taskId, "idle");
+      return;
     }
-    this.finish(taskId, "idle");
+    // The comparison takes a moment: meanwhile the task takes no message,
+    // also when background work had left it idle.
+    const token = {};
+    this.comparing.set(taskId, token);
+    this.parked.delete(taskId);
+    if (task.status !== "running") this.updateTask(taskId, { status: "running" });
+    void this.turnChanges(taskId)
+      .catch(() => undefined)
+      .then((changes) => {
+        // Interrupted, failed or resumed by the agent meanwhile.
+        if (this.disposed || this.comparing.get(taskId) !== token) return;
+        this.comparing.delete(taskId);
+        // An answer that changed no file has nothing to review.
+        if (changes)
+          try {
+            this.startReview(taskId, true, changes);
+            return;
+          } catch (e) {
+            this.entry(
+              taskId,
+              "warning",
+              `A entrega terminou, mas a revisão não iniciou: ${(e as Error).message}`,
+            );
+          }
+        this.finish(taskId, "idle");
+      });
   }
-  startReview(taskId: string, automatic = false): ReviewRun {
+  // A review the user asked for, of the latest delivery.
+  async review(taskId: string) {
+    this.task(taskId);
+    const changes = await this.turnChanges(taskId).catch(() => undefined);
+    return this.startReview(taskId, false, changes);
+  }
+  startReview(
+    taskId: string,
+    automatic = false,
+    changes?: TurnChanges,
+  ): ReviewRun {
     const parent = this.task(taskId);
     if (
       this.reviews.has(taskId) ||
@@ -880,7 +983,7 @@ export class Runtime {
     );
     if (!source || !reply?.text.trim())
       throw new Error("Ainda não há uma entrega para revisar.");
-    const config = { ...reviewerFor(parent, this.store.settings()) };
+    const config = { ...this.reviewer(parent) };
     const agent = this.agents.find((a) => a.id === config.agent);
     if (!agent?.selected)
       throw new Error(
@@ -934,13 +1037,9 @@ export class Runtime {
       "activity",
       `Revisor · ${agentNames[config.agent]} · ${config.model || "padrão"} · validando a entrega`,
     );
-    const changed = [...this.edits.entries()]
-      .filter(
-        ([, e]) =>
-          e.taskId === taskId &&
-          e.at >= (this.runStarts.get(taskId) ?? Infinity),
-      )
-      .map(([path]) => path);
+    const changed = changes?.diff
+      ? `Alterações deste turno, pela comparação da pasta antes e depois dele (arquivos ignorados pelo Git ficam fora):\n${changes.files.join("\n")}\n\nDiff do turno${changes.truncated ? " (truncado; leia os arquivos para o restante)" : ""}:\n${changes.diff}`
+      : `Arquivos reportados durante a execução (lista pode ser incompleta):\n${changes?.files.join("\n") || "Não informados. Inspecione a pasta conforme necessário."}`;
     // Request and delivery are included in full below; do not send them
     // twice. Earlier reports are useful when the user asks for fixes.
     const context = this.transcript(
@@ -960,8 +1059,10 @@ export class Runtime {
       contextPending: false,
       reviewer: undefined,
       review: undefined,
+      // One reading pass: the review does not delegate.
+      nativeSubagents: false,
     };
-    const prompt = `Revise a entrega concluída nesta pasta. Não implemente, não altere arquivos, não delegue e não peça ao usuário que coordene outros agentes. Inspecione os arquivos reais e execute apenas verificações compatíveis com leitura. Não confie somente no relato do autor.\n\nPedido do usuário:\n${source.text}\n\nEntrega do agente principal:\n${reply.text}\n\nContexto recente:\n${context}\n\nArquivos reportados durante a execução (lista pode ser incompleta):\n${changed.join("\n") || "Não informados. Inspecione a pasta conforme necessário."}\n\nCritérios adicionais do usuário:\n${config.instructions || "Verificar atendimento ao pedido, erros, regressões e cobertura das verificações."}\n\nPublique um único parecer em português, em Markdown. Comece com Resultado: aprovado, requer correções ou inconclusivo. Liste achados concretos por gravidade com arquivo/linha ou evidência observada, o que verificou e o que não pôde verificar. Se houver correções, descreva-as; esta revisão termina no parecer. Não devolva JSON nem abra um ciclo de correção.`;
+    const prompt = `Revise a entrega concluída nesta pasta. Não implemente, não altere arquivos, não delegue e não peça ao usuário que coordene outros agentes. Inspecione os arquivos reais e execute apenas verificações compatíveis com leitura. Não confie somente no relato do autor.\n\nPedido do usuário:\n${source.text}\n\nEntrega do agente principal:\n${reply.text}\n\nContexto recente:\n${context}\n\n${changed}\n\nCritérios adicionais do usuário:\n${config.instructions || "Verificar atendimento ao pedido, erros, regressões e cobertura das verificações."}\n\nPublique um único parecer em português, em Markdown. Comece com Resultado: aprovado, requer correções ou inconclusivo. Liste achados concretos por gravidade com arquivo/linha ou evidência observada, o que verificou e o que não pôde verificar. Se houver correções, descreva-as; esta revisão termina no parecer. Não devolva JSON nem abra um ciclo de correção.`;
     let publishTimer: NodeJS.Timeout | undefined;
     const publish = () => {
       clearTimeout(publishTimer);
@@ -1201,7 +1302,13 @@ export class Runtime {
       .slice(-limit);
   }
   private handle(taskId: string, event: AgentEvent) {
-    if (this.disposed || !this.sessions.has(taskId)) return;
+    // What a turn being interrupted still sends must not end or restart it.
+    if (
+      this.disposed ||
+      !this.sessions.has(taskId) ||
+      this.stopping.has(taskId)
+    )
+      return;
     if (event.type === "native") {
       this.updateTask(taskId, { nativeId: event.id });
       return;
@@ -1558,6 +1665,7 @@ export class Runtime {
     const session = this.sessions.get(id);
     this.sessions.delete(id);
     this.parked.delete(id);
+    this.comparing.delete(id);
     session?.close();
     this.assistantIds.delete(id);
     this.thoughtIds.delete(id);
@@ -1669,6 +1777,7 @@ export class Runtime {
     )
       paths.push(task.cwd);
     this.images.cancel(id);
+    this.setBaseline(id);
     for (const e of this.store.entries(id)) this.store.delete("entry", e.id);
     for (const a of this.store.artifacts(id))
       this.store.delete("artifact", a.id);
@@ -1689,7 +1798,24 @@ export class Runtime {
   }
   async interrupt(id: string) {
     const s = this.sessions.get(id);
-    if (s) await s.interrupt().catch(() => {});
+    // A review stops by closing its session (see finish). A turn is first
+    // stopped in the CLI, so the agent does not go on working while its
+    // process closes; a CLI that does not answer is closed all the same.
+    if (s && !this.reviews.has(id)) {
+      this.stopping.add(id);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          s.interrupt().catch(() => {}),
+          new Promise<void>((done) => (timer = setTimeout(done, 3000))),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        this.stopping.delete(id);
+      }
+      // Already stopped by another request, and maybe working again.
+      if (this.disposed || this.sessions.get(id) !== s) return;
+    }
     this.images.cancel(id);
     this.finish(id, "interrupted");
   }
@@ -2634,6 +2760,7 @@ export class Runtime {
     }
     this.reviews.clear();
     this.disposed = true;
+    for (const id of [...this.baselines.keys()]) this.setBaseline(id);
     for (const pending of this.handoffSummaries.values())
       pending.reject(new Error("Geração do prompt de transferência interrompida ao fechar o Codebit."));
     this.handoffSummaries.clear();

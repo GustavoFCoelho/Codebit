@@ -488,6 +488,38 @@ const lastReply = (rt: Runtime, id: string) =>
     .filter((e) => e.kind === "assistant")
     .at(-1)!;
 describe("runtime: agentes, conversas e sub-agentes", () => {
+  it.each(["claude", "codex"] as const)(
+    "%s: os sub-agentes do próprio CLI ficam ligados, e desligam por conversa",
+    async (agent) => {
+      const rt = await runtime([agent]);
+      const t = await rt.createTask({ title: "Delegação", agent });
+      const delegation = async () => {
+        await rt.send(t.id, "DELEGATION");
+        await eventually(() => rt.task(t.id).status === "idle");
+        return JSON.parse(lastReply(rt, t.id).text);
+      };
+      // Nothing takes the CLI's delegation away, nor tells the agent not to.
+      expect(await delegation()).toEqual({ off: false, instructed: false });
+      rt.updateTask(t.id, { nativeSubagents: false });
+      expect(await delegation()).toEqual({ off: true, instructed: true });
+    },
+  );
+  it("interromper para o turno no CLI antes de fechar a sessão", async () => {
+    const rt = await runtime(["claude"]);
+    const t = await rt.createTask({ title: "Parar", agent: "claude" });
+    const calls: string[] = [];
+    vi.spyOn(rt as any, "createSession").mockImplementation(() => ({
+      send: async () => {},
+      interrupt: async () => void calls.push("interrupt"),
+      close: () => void calls.push("close"),
+      respond() {},
+      models: async () => [],
+    }));
+    await rt.send(t.id, "Trabalhe");
+    await rt.interrupt(t.id);
+    expect(calls).toEqual(["interrupt", "close"]);
+    expect(rt.task(t.id).status).toBe("interrupted");
+  });
   it("novas tarefas começam no modo padrão das configurações, Bypass se vazio", async () => {
     const rt = await runtime(["codex"]);
     const create = () => rt.createTask({ title: "Modo", agent: "codex" });
@@ -639,7 +671,7 @@ describe("trabalho em segundo plano", () => {
     expect(lastReply(rt, t.id).text).toBe("iniciado");
     // Sub-agent messages share the stream: only their tool use is shown.
     const texts = rt.store.entries(t.id).map((e) => e.text);
-    expect(texts).toContain("Sub-agente · Bash · sleep 1");
+    expect(texts).toContain("Sub-agente do Claude · Bash · sleep 1");
     expect(texts.some((text) => text.includes("SUBAGENT"))).toBe(false);
     await eventually(
       () => lastReply(rt, t.id).text === "concluído em segundo plano",

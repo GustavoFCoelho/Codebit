@@ -1,4 +1,10 @@
-import type { AgentEvent, AgentSession, Task } from "../../shared/types";
+import { randomUUID } from "node:crypto";
+import {
+  agentNames,
+  type AgentEvent,
+  type AgentSession,
+  type Task,
+} from "../../shared/types";
 
 export type AccessMode = "subscription" | "api";
 type Failure = Extract<AgentEvent, { type: "error" }>;
@@ -26,6 +32,9 @@ export class SubscriptionFallback implements AgentSession {
   private nativeId?: string;
   private mode: AccessMode;
   private permissionMode: Task["mode"];
+  // The question on screen about continuing with the API, and the failure
+  // that raised it.
+  private asking?: { id: string; error: Failure };
   constructor(
     private options: {
       task: Task;
@@ -84,8 +93,8 @@ export class SubscriptionFallback implements AgentSession {
       !(error.quotaExceeded || quotaFailure(error.text))
     )
       return false;
-    this.options.exhausted(error.resetsAt);
     if (!this.options.hasKey()) {
+      this.options.exhausted(error.resetsAt);
       this.options.emit({
         ...error,
         text: `${error.text}\nCadastre a chave de API deste agente em Configurações → Agentes para continuar quando a cota da assinatura acabar.`,
@@ -94,18 +103,37 @@ export class SubscriptionFallback implements AgentSession {
       return true;
     }
     if (!this.job) return false;
-    this.switched = true;
-    this.mode = "api";
-    const job = this.job;
-    const text = this.progressed
-      ? `[Codebit] A cota da assinatura acabou. Continue a solicitação abaixo usando o contexto desta conversa. Confira o que já foi concluído e os resultados das ferramentas antes de agir; não repita ações concluídas.\n\n${job.text}`
-      : job.text;
-    // Invalidate before close(): close can reject pending requests immediately.
+    // The process that hit the limit has nothing more to say. Invalidate
+    // before close(): close can reject pending requests immediately.
     ++this.generation;
     this.session?.close();
     this.session = undefined;
-    this.options.changed();
     this.options.emit({ type: "background", count: 0 });
+    // Paid use starts only when the user says so: a long conversation
+    // rereads its whole context on every action.
+    this.asking = { id: `api-fallback-${randomUUID()}`, error };
+    this.options.emit({
+      type: "request",
+      request: {
+        id: this.asking.id,
+        kind: "approval",
+        title: "Continuar pela API?",
+        detail: `A cota da assinatura do ${agentNames[this.options.task.agent]} acabou.\n\nAceitar continua esta resposta pela API, com cobrança por consumo: cada ação relê o contexto inteiro da conversa. As próximas mensagens deste agente também vão pela API até a cota voltar.\n\nRecusar encerra esta resposta.`,
+        choices: ["decline", "accept"],
+      },
+    });
+    return true;
+  }
+  private continueWithApi(error: Failure) {
+    const job = this.job;
+    if (this.closed || !job) return;
+    this.options.exhausted(error.resetsAt);
+    this.switched = true;
+    this.mode = "api";
+    const text = this.progressed
+      ? `[Codebit] A cota da assinatura acabou. Continue a solicitação abaixo usando o contexto desta conversa. Confira o que já foi concluído e os resultados das ferramentas antes de agir; não repita ações concluídas.\n\n${job.text}`
+      : job.text;
+    this.options.changed();
     this.options.emit({
       type: "activity",
       text: "Cota da assinatura esgotada. Continuando pela API, com cobrança por consumo.",
@@ -122,7 +150,6 @@ export class SubscriptionFallback implements AgentSession {
       .finally(() => {
         this.switching = undefined;
       });
-    return true;
   }
   async send(text: string, attachments: string[]) {
     if (this.closed) throw new Error("Sessão encerrada.");
@@ -163,13 +190,39 @@ export class SubscriptionFallback implements AgentSession {
     await this.session?.setMode?.(mode);
   }
   respond(id: string, value: any) {
-    this.session?.respond(id, value);
+    const asking = this.asking;
+    if (!asking || id !== asking.id) {
+      this.session?.respond(id, value);
+      return;
+    }
+    this.asking = undefined;
+    if (value?.decision === "accept") {
+      this.continueWithApi(asking.error);
+      return;
+    }
+    this.job = undefined;
+    // After the caller has recorded the answer: the error ends the turn.
+    queueMicrotask(() => {
+      if (!this.closed)
+        this.options.emit({
+          ...asking.error,
+          text: `${asking.error.text}\nA resposta parou: a cota da assinatura acabou e a continuação pela API foi recusada.`,
+        });
+    });
   }
+  // Stops the turn in the CLI before the session is closed, so the agent
+  // does not go on working. Nothing that still arrives from it may reach
+  // the conversation or start the switch to the API.
   async interrupt() {
-    this.close();
+    const session = this.session;
+    this.closed = true;
+    this.asking = undefined;
+    ++this.generation;
+    await session?.interrupt();
   }
   close() {
     this.closed = true;
+    this.asking = undefined;
     ++this.generation;
     this.session?.close();
   }

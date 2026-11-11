@@ -1,5 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
-import { launch } from "../process";
+import { killTree, launch } from "../process";
 import { apiAuthArgs } from "./api-auth";
 import { quotaFailure } from "./subscription-fallback";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -156,7 +156,8 @@ export class Channel {
     this.closing = true;
     this.rejectAll(new Error("Sessão encerrada."));
     this.child.stdin.end();
-    const timer = setTimeout(() => this.child.kill(), 2500);
+    // A CLI that does not leave on its own goes with the commands it runs.
+    const timer = setTimeout(() => killTree(this.child), 2500);
     timer.unref();
     this.child.once("close", () => clearTimeout(timer));
   }

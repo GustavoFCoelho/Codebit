@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 export interface CaptureOptions {
   env?: Record<string, string>;
@@ -32,6 +33,29 @@ export function launch(
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
+}
+// Ends a process together with the ones it started. On Windows kill() ends
+// only the process itself and leaves its commands and servers running.
+export function killTree(child: { pid?: number; kill: () => boolean }) {
+  if (process.platform === "win32" && child.pid) {
+    try {
+      const killer = spawn(
+        join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
+        ["/pid", String(child.pid), "/T", "/F"],
+        { windowsHide: true, stdio: "ignore" },
+      );
+      killer.on("error", () => {
+        try {
+          child.kill();
+        } catch {}
+      });
+      killer.unref();
+      return;
+    } catch {}
+  }
+  try {
+    child.kill();
+  } catch {}
 }
 export function capture(
   command: string,

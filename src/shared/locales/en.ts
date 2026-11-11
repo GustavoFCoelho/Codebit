@@ -7,6 +7,11 @@ export const en: Record<string, string> = {
   "Último acesso:": "Last access:",
   "API · cobrança por consumo": "API · usage-based billing",
   Assinatura: "Subscription",
+  "Conversa parada há mais de 1 hora com {used} de contexto: a próxima mensagem relê tudo sem o desconto de cache. Para gastar menos, envie /compact ou use Continuar com outro agente.":
+    "This chat has been idle for over an hour with {used} of context: the next message rereads all of it without the cache discount. To spend less, send /compact or use Continue with another agent.",
+  "Sub-agentes do CLI": "CLI sub-agents",
+  "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes. Desmarcado: todo o trabalho fica nesta sessão.":
+    "Checked: the agent may start the CLI's own sub-agents, in separate contexts, for searches and independent parts. Unchecked: all the work stays in this session.",
   "Nova tarefa": "New task",
   "Nova tarefa (Ctrl+N)": "New task (Ctrl+N)",
   "Nova conversa": "New chat",

@@ -76,16 +76,25 @@ export class CodexSession implements AgentSession {
             "mcp_servers." + name,
             value,
           ]),
-          // Delegation is provided only by Codebit's gated MCP tool.
-          ["agents.enabled", false],
-          ["features.multi_agent", false],
+          // Codex's own sub-agents follow the CLI's settings unless the user
+          // turned them off for this conversation.
+          ...(this.task.nativeSubagents === false
+            ? [
+                ["agents.enabled", false],
+                ["features.multi_agent", false],
+              ]
+            : []),
           // Threads created by earlier Codebit builds may retain this MCP.
           ["mcp_servers.codebit_agents.enabled", false],
           // Codex still requires a valid transport for a disabled server.
           ["mcp_servers.codebit_agents.command", process.execPath],
         ],
       ),
-      developerInstructions: codebitInstructions(mcp, this.guidelines),
+      developerInstructions: codebitInstructions(
+        mcp,
+        this.guidelines,
+        this.task.nativeSubagents !== false,
+      ),
     };
     const r = await this.channel.request(
       this.task.nativeId ? "thread/resume" : "thread/start",
@@ -229,7 +238,7 @@ export class CodexSession implements AgentSession {
       if (i?.type === "collabAgentToolCall")
         this.emit({
           type: "activity",
-          text: `Sub-agente · ${i.tool}${i.prompt ? ` · ${i.prompt.slice(0, 120)}` : ""}`,
+          text: `Sub-agente do Codex · ${i.tool}${i.prompt ? ` · ${i.prompt.slice(0, 120)}` : ""}`,
         });
       if (i?.type === "fileChange") {
         const files = (i.changes || []).map((c: any) => c.path);
@@ -327,7 +336,7 @@ export class CodexSession implements AgentSession {
     if (msg.method === "item/started" && p.item?.type === "commandExecution")
       this.emit({
         type: "activity",
-        text: `Sub-agente · Terminal · ${p.item.command}`,
+        text: `Sub-agente do Codex · Terminal · ${p.item.command}`,
       });
   }
   private reportBackground() {

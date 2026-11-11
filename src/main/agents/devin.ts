@@ -227,12 +227,18 @@ export class DevinSession implements AgentSession {
   async send(text: string, attachments: string[]) {
     await this.ready;
     // ACP has no system prompt, so new sessions get the instructions inline.
+    // Devin has no switch for its own sub-agents: turned off for the
+    // conversation, every message says so.
+    const single =
+      this.task.nativeSubagents === false
+        ? `${singleAgentInstructions()}\n\n`
+        : "";
     const prompt: any[] = [
       {
         type: "text",
         text: this.instructed
-          ? `${singleAgentInstructions()}\n\n${text}`
-          : `${instructions}${guidelinesText(this.guidelines)}${singleAgentInstructions()}\n\n${text}`,
+          ? `${single}${text}`
+          : `${instructions}${guidelinesText(this.guidelines)}${single || "\n\n"}${text}`,
       },
     ];
     this.instructed = true;

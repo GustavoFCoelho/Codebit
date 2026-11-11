@@ -43,7 +43,8 @@ export function ReviewerForm({
         Revisar ao concluir a execução
       </Switch>
       <p className="help">
-        Uma revisão independente, em modo de leitura, depois da entrega. O
+        Uma revisão independente, em modo de leitura, depois de cada entrega
+        que alterou arquivos. O
         resultado aparece no parecer.
       </p>
       <div className="reviewer-fields">
@@ -162,7 +163,11 @@ export function ReviewerControl({
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
-  const value = reviewerFor(task, settings);
+  const value = reviewerFor(
+    task,
+    settings,
+    agents.filter((a) => a.selected).map((a) => a.id),
+  );
   return (
     <div className="chip-wrap" ref={container}>
       <button

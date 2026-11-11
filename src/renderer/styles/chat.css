@@ -514,6 +514,14 @@
   border: 1px solid var(--amber-border);
   border-radius: var(--radius);
 }
+.stale-strip {
+  align-items: flex-start;
+  line-height: 1.5;
+}
+.stale-strip svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 .pending-strip strong {
   font-weight: 600;
 }

@@ -74,7 +74,7 @@ export function writePlugin(
   // it for the work folder.
   writeFileSync(
     join(plugin, "rules", "AGENTS.md"),
-    `${codebitInstructions(mcp, guidelines)}\n\nA pasta de trabalho desta conversa é ${task.cwd}. A pasta ${root} só guarda a configuração do Codebit para o Antigravity: não crie, leia nem altere arquivos nela.\n`,
+    `${codebitInstructions(mcp, guidelines, task.nativeSubagents !== false)}\n\nA pasta de trabalho desta conversa é ${task.cwd}. A pasta ${root} só guarda a configuração do Codebit para o Antigravity: não crie, leia nem altere arquivos nela.\n`,
   );
   if (!hook?.command) return;
   // Hooks run through cmd /c in the plugin folder; quoted paths break there,

@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -14,6 +15,15 @@ import { defaultGuidelines } from "../shared/types";
 import type { ReviewRun } from "../shared/reviewer";
 export class Store {
   db: DatabaseSync;
+  // This run of the app: the revisions below restart with it.
+  readonly boot = randomUUID();
+  // Counts the writes of chat entries. The interface keeps the number of its
+  // last read and asks only for what changed since, instead of the whole
+  // conversation on every streamed update.
+  revision = 0;
+  private changed = new Map<string, Map<string, number>>();
+  // Tasks that lost entries: only a full read is right for an older revision.
+  private resets = new Map<string, number>();
   constructor(public root: string) {
     mkdirSync(root, { recursive: true });
     this.db = new DatabaseSync(join(root, "codebit.sqlite"));
@@ -120,10 +130,64 @@ export class Store {
         "INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
       )
       .run(kind, value.id, JSON.stringify(value));
+    if (kind === "entry") {
+      const taskId = (value as { taskId?: string }).taskId ?? "";
+      const ids = this.changed.get(taskId) ?? new Map<string, number>();
+      this.changed.set(taskId, ids);
+      // A changed entry keeps its place: entries come out in creation order.
+      ids.set(value.id, ++this.revision);
+    }
     return value;
   }
   delete(kind: string, id: string) {
+    if (kind === "entry") {
+      const row = this.db
+        .prepare(
+          "SELECT json_extract(data, '$.taskId') task FROM records WHERE kind='entry' AND id=?",
+        )
+        .get(id) as { task?: string } | undefined;
+      if (row) {
+        this.resets.set(row.task ?? "", ++this.revision);
+        this.changed.get(row.task ?? "")?.delete(id);
+      }
+    }
     this.db.prepare("DELETE FROM records WHERE kind=? AND id=?").run(kind, id);
+  }
+  // The entries of a task written after a revision, in creation order.
+  // Undefined when only the whole conversation is certain: the revision is
+  // from another run of the app, or entries were removed since.
+  entriesSince(taskId: string, since: number): Entry[] | undefined {
+    if (since > this.revision || (this.resets.get(taskId) ?? 0) > since)
+      return undefined;
+    const entries: Entry[] = [];
+    for (const [id, revision] of this.changed.get(taskId) ?? [])
+      if (revision > since)
+        try {
+          entries.push(this.get<Entry>("entry", id));
+        } catch {}
+    return entries;
+  }
+  // The latest entries of a task, oldest first, leaving some kinds out.
+  tail(taskId: string, limit: number, without: Entry["kind"][] = []): Entry[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT data FROM records WHERE kind='entry' AND json_extract(data, '$.taskId')=? AND json_extract(data, '$.kind') NOT IN (${without.map(() => "?").join(",") || "''"}) ORDER BY rowid DESC LIMIT ?`,
+        )
+        .all(taskId, ...without, limit) as { data: string }[]
+    )
+      .map((r) => JSON.parse(r.data))
+      .reverse();
+  }
+  // Requests of a task still waiting for the user.
+  openRequests(taskId: string): Entry[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT data FROM records WHERE kind='entry' AND json_extract(data, '$.taskId')=? AND json_extract(data, '$.kind')='request' AND json_extract(data, '$.resolved') IS NOT 1 ORDER BY rowid",
+        )
+        .all(taskId) as { data: string }[]
+    ).map((r) => JSON.parse(r.data));
   }
   private byTask<T>(kind: string, taskId: string): T[] {
     return (

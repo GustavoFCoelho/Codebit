@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/main/store";
@@ -76,9 +77,12 @@ async function eventually(check: () => boolean) {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+// edits: whether the main session reports a changed file, as the agents'
+// edit tools do. A turn that changes nothing is not reviewed on its own.
 function mockSessions(
   rt: Runtime,
   reviewText = "Resultado: requer correções\n\n- Falta teste para entrada vazia.",
+  edits = true,
 ) {
   const seen: { task: Task; mcp: object; prompt: string }[] = [];
   vi.spyOn(rt as any, "createSession").mockImplementation(
@@ -95,6 +99,12 @@ function mockSessions(
               type: "native",
               id: task.id.includes("#review") ? "review-thread" : "main-thread",
             });
+            if (edits && !task.id.includes("#review"))
+              emit({
+                type: "activity",
+                text: "Alterar arquivos · validacao.ts",
+                files: ["validacao.ts"],
+              });
             emit({
               type: "text",
               text: task.id.includes("#review")
@@ -153,6 +163,11 @@ describe("Revisor opcional", () => {
             queueMicrotask(() => {
               if (child.id === task.id) {
                 mainEmit = emit;
+                emit({
+                  type: "activity",
+                  text: "Alterar arquivos · build.ts",
+                  files: ["build.ts"],
+                });
                 emit({
                   type: "text",
                   text: "Entrega concluída, build em segundo plano.",
@@ -246,6 +261,113 @@ describe("Revisor opcional", () => {
     expect(rt.reviewHistory(task.id)).toHaveLength(2);
     expect(seen[2].prompt).not.toContain("**Revisor");
   });
+  it("não revisa sozinho uma resposta que não alterou arquivos; a revisão manual continua disponível", async () => {
+    const { rt, task } = await setup();
+    rt.updateTask(task.id, { reviewer: model });
+    const seen = mockSessions(rt, undefined, false);
+    await rt.send(task.id, "O que este módulo faz?");
+    await eventually(() => rt.task(task.id).status === "idle");
+    expect(seen).toHaveLength(1);
+    expect(rt.reviewHistory(task.id)).toHaveLength(0);
+    await rt.review(task.id);
+    await eventually(() => rt.task(task.id).status === "idle");
+    expect(rt.reviewHistory(task.id)).toHaveLength(1);
+  });
+  it("em pasta Git, entrega ao Revisor o diff do turno sem o que já estava alterado e sem tocar no índice", async () => {
+    const { rt, task, root } = await setup();
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=Teste", "-c", "user.email=teste@example.com", ...args],
+        { cwd: root, encoding: "utf8" },
+      );
+    git("init", "-q");
+    // The test keeps Codebit's data inside the folder; a project does not.
+    await writeFile(join(root, ".gitignore"), "data/\n");
+    await writeFile(join(root, "antigo.ts"), "export const antigo = 1;\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "inicial");
+    // Work the user had not committed before the turn.
+    await writeFile(join(root, "antigo.ts"), "export const antigo = 2;\n");
+    await writeFile(join(root, "rascunho.ts"), "export const rascunho = 0;\n");
+    const before = git("status", "--porcelain");
+    rt.updateTask(task.id, { reviewer: model });
+    const seen: { task: Task; prompt: string }[] = [];
+    vi.spyOn(rt as any, "createSession").mockImplementation(
+      (...args: unknown[]) => {
+        const child = args[1] as Task,
+          emit = args[3] as (e: AgentEvent) => void;
+        const item = { task: child, prompt: "" };
+        seen.push(item);
+        return {
+          send: async (text: string) => {
+            item.prompt = text;
+            // Changed through a command: no edit tool reports these files.
+            if (child.id === task.id) {
+              await writeFile(
+                join(root, "novo.ts"),
+                "export const novo = 'feito no turno';\n",
+              );
+              await writeFile(
+                join(root, "rascunho.ts"),
+                "export const rascunho = 1;\n",
+              );
+            }
+            queueMicrotask(() => {
+              emit({
+                type: "text",
+                text: child.id === task.id ? "Feito." : "Resultado: aprovado",
+              });
+              emit({ type: "done" });
+            });
+          },
+          close() {},
+          respond() {},
+          interrupt: async () => {},
+          models: async () => [],
+        } satisfies AgentSession;
+      },
+    );
+    await rt.send(task.id, "Crie o módulo novo");
+    await eventually(() => rt.task(task.id).review?.status === "completed");
+    const prompt = seen[1].prompt;
+    expect(prompt).toContain("Diff do turno");
+    expect(prompt).toContain("+export const novo = 'feito no turno';");
+    // Only the turn's part of a file that was already changed.
+    expect(prompt).toContain("-export const rascunho = 0;");
+    expect(prompt).toContain("+export const rascunho = 1;");
+    expect(prompt).not.toContain("antigo = 2");
+    expect(prompt).not.toContain("antigo.ts");
+    // The repository itself is as the turn left it: nothing staged.
+    expect(git("status", "--porcelain").split("\n").sort()).toEqual(
+      (before + "?? novo.ts\n").split("\n").sort(),
+    );
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+    // The review itself does not delegate.
+    expect(seen[1].task.nativeSubagents).toBe(false);
+  });
+  it("sem nada configurado, sugere um agente de outro fornecedor para revisar", () => {
+    const claude = { agent: "claude" as const, model: "main", effort: "high" };
+    expect(reviewerFor(claude, {}, ["claude", "codex"])).toEqual({
+      enabled: false,
+      agent: "codex",
+      model: "",
+      effort: "",
+    });
+    expect(
+      reviewerFor({ ...claude, agent: "codex" }, {}, ["claude", "codex"]).agent,
+    ).toBe("claude");
+    // Venice runs on the Codex CLI: Codex is not another vendor's opinion.
+    expect(
+      reviewerFor({ ...claude, agent: "venice" }, {}, ["codex", "venice"]),
+    ).toMatchObject({ agent: "venice", model: "main" });
+    // Only the author's own agent installed.
+    expect(reviewerFor(claude, {}, ["claude"])).toMatchObject({
+      agent: "claude",
+      model: "main",
+      effort: "high",
+    });
+  });
   it("usa o padrão global sem ativar recursos antigos e permite configuração por conversa", () => {
     const task = { agent: "claude" as const, model: "main", effort: "high" };
     expect(reviewerFor(task).enabled).toBe(false);
@@ -295,6 +417,11 @@ describe("Revisor opcional", () => {
       return {
         send: async () => {
           queueMicrotask(() => {
+            emit({
+              type: "activity",
+              text: "Alterar arquivos · a.ts",
+              files: ["a.ts"],
+            });
             emit({ type: "text", text: "Entrega pronta" });
             emit({ type: "done" });
           });

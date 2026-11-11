@@ -71,12 +71,12 @@ export class ClaudeSession implements AgentSession {
       "--mcp-config",
       JSON.stringify({ mcpServers: mcp }),
       "--append-system-prompt",
-      codebitInstructions(mcp, guidelines),
-      // Keep native delegation out of the session; Codebit's own MCP tool is
-      // exposed only when the user's per-session setting enables it.
-      "--disallowedTools",
-      "Agent",
-      "Task",
+      codebitInstructions(mcp, guidelines, task.nativeSubagents !== false),
+      // Claude Code's own sub-agents (the Agent tool, once called Task) stay
+      // unless the user turned them off for this conversation.
+      ...(task.nativeSubagents === false
+        ? ["--disallowedTools", "Agent", "Task"]
+        : []),
     ];
     // Permit switching after explicit plan approval; the initial mode above
     // still controls permissions until the user approves.
@@ -189,7 +189,7 @@ export class ClaudeSession implements AgentSession {
           this.emit({
             type: "activity",
             id: block.id,
-            text: `${subagent ? "Sub-agente · " : ""}${block.name} · ${block.input?.command || block.input?.file_path || block.input?.url || block.input?.query || block.input?.description || ""}`,
+            text: `${subagent ? "Sub-agente do Claude · " : ""}${block.name} · ${block.input?.command || block.input?.file_path || block.input?.url || block.input?.query || block.input?.description || ""}`,
             // Claude writes a new description on each call; the action is
             // the rest of the input.
             key: `${block.name} · ${JSON.stringify({ ...block.input, description: undefined })}`,

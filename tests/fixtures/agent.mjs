@@ -769,6 +769,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       if (text.includes("GUIDE"))
         responseText = threadParams.developerInstructions;
+      // Whether the thread came with Codex's own sub-agents turned off.
+      if (text.includes("DELEGATION"))
+        responseText = JSON.stringify({
+          off:
+            threadParams.config?.["agents.enabled"] === false &&
+            threadParams.config?.["features.multi_agent"] === false,
+          instructed: threadParams.developerInstructions.includes(
+            "Não use subagentes",
+          ),
+        });
       // The model provider of the thread and the -c overrides it came with.
       if (text.includes("PROVIDER"))
         responseText = JSON.stringify({
@@ -1065,6 +1075,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ),
       });
       if (text.includes("GUIDE")) responseText = flag("--append-system-prompt");
+      // Whether the session came with Claude's own sub-agents turned off.
+      if (text.includes("DELEGATION")) {
+        const at = process.argv.indexOf("--disallowedTools");
+        responseText = JSON.stringify({
+          off:
+            at >= 0 &&
+            process.argv[at + 1] === "Agent" &&
+            process.argv[at + 2] === "Task",
+          instructed: flag("--append-system-prompt").includes(
+            "Não use subagentes",
+          ),
+        });
+      }
       if (text.includes("BACKGROUND") || text.includes("BGWAIT")) {
         out({
           type: "system",

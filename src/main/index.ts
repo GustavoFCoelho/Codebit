@@ -397,6 +397,7 @@ async function handle(method: string, args: any = {}) {
             archived: z.boolean().optional(),
             images: imageOptions.optional(),
             reviewer: reviewerOptionsSchema.optional(),
+            nativeSubagents: z.boolean().optional(),
           }),
         })
         .parse(args);
@@ -404,17 +405,34 @@ async function handle(method: string, args: any = {}) {
       return runtime.updateTask(input.id, input.patch);
     }
     case "task.read": {
-      const task = runtime.task(id.parse(args.id));
+      // since/boot: what the interface already has. It then gets only the
+      // entries that changed, not the whole conversation on every update.
+      const a = z
+        .object({
+          id,
+          since: z.number().int().nonnegative().optional(),
+          boot: z.string().max(100).optional(),
+        })
+        .parse(args);
+      const task = runtime.task(a.id);
+      const revision = store.revision;
+      const changed =
+        a.since !== undefined && a.boot === store.boot
+          ? store.entriesSince(task.id, a.since)
+          : undefined;
       return {
         task,
-        entries: store.entries(task.id),
+        entries: changed ?? store.entries(task.id),
+        partial: !!changed,
+        revision,
+        boot: store.boot,
         artifacts: store.artifacts(task.id),
       };
     }
     case "review.list":
       return runtime.reviewHistory(id.parse(args.id));
     case "review.start":
-      return runtime.startReview(id.parse(args.id));
+      return runtime.review(id.parse(args.id));
     case "task.send": {
       const a = z
         .object({
