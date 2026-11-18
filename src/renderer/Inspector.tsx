@@ -763,7 +763,7 @@ export function Inspector({
                   ...(e.target.value === "gif" ? { size: "auto", background: "opaque" as const } : {}),
                 } }))}>
                 <option value="png">PNG · Imagem estática</option>
-                <option value="gif" disabled={task.images.provider === "comfyui" || task.images.provider === "venice" || (task.images.provider === "openai" && !/^gpt-image-2\.6-(flare|sunburst)$/.test(task.images.model))}>GIF · Animação</option>
+                <option value="gif" disabled={task.images.provider === "comfyui" || task.images.provider === "venice" || task.images.provider === "google" || (task.images.provider === "openai" && !/^gpt-image-2\.6-(flare|sunburst)$/.test(task.images.model))}>GIF · Animação</option>
               </select>
             </label>
             {task.images.outputFormat === "gif" && <>
@@ -799,7 +799,8 @@ export function Inspector({
                 )}
               </select>
             </label>
-            {task.images.provider !== "comfyui" && (
+            {task.images.provider !== "comfyui" &&
+              task.images.provider !== "google" && (
               <label>
                 Fundo
                 <select
@@ -821,8 +822,9 @@ export function Inspector({
                 </select>
               </label>
             )}
-            {/* Venice: only the models that offer quality levels use it. */}
+            {/* Venice: only the models that offer quality levels use it. Google Gemini 3+ maps quality to 1K/2K/4K. */}
             {(task.images.provider === "openai" ||
+              task.images.provider === "google" ||
               task.images.provider === "venice") && (
               <label>
                 Qualidade

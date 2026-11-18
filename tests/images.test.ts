@@ -43,7 +43,11 @@ afterEach(async () => {
     });
   }
 });
-async function setup(key?: string, installation?: Installation) {
+async function setup(
+  key?: string,
+  installation?: Installation,
+  secrets: Record<string, string> = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "codebit-image-test-"));
   roots.push(root);
   const settings: Settings = {
@@ -56,6 +60,7 @@ async function setup(key?: string, installation?: Installation) {
       antigravity: "",
       deepseek: "",
       venice: "",
+      local: "",
     },
     mcp: [],
     workflows: [],
@@ -66,6 +71,7 @@ async function setup(key?: string, installation?: Installation) {
     () => key,
     () => {},
     () => installation,
+    (name) => secrets[name],
   );
 }
 describe("provedores de imagem", () => {
@@ -506,5 +512,195 @@ describe("GIF animado", () => {
         model: "gpt-image",
       }),
     ).rejects.toThrow("formato solicitado");
+  });
+});
+
+describe("imagens pelo Google (Gemini Image e Imagen 4)", () => {
+  const googleOptions: ImageOptions = {
+    ...defaultImages,
+    provider: "google",
+    model: "gemini-3-pro-image-preview",
+  };
+
+  it("exige GEMINI_API_KEY antes de habilitar modelos ou gerar", async () => {
+    const service = await setup();
+    const models = await service.models("google");
+    expect(models.length).toBeGreaterThan(0);
+    expect(models.every((m) => !m.available)).toBe(true);
+    expect(models[0].reason).toContain("GEMINI_API_KEY");
+    await expect(
+      service.generate("t", "Farol em aquarela", googleOptions),
+    ).rejects.toThrow("GEMINI_API_KEY");
+  });
+
+  it("lista modelos via x-goog-api-key e gera com Gemini Image e Imagen 4", async () => {
+    const calls: Array<{ url: string; headers: any; body?: any }> = [];
+    vi.stubGlobal("fetch", async (url: any, init: any) => {
+      calls.push({
+        url: String(url),
+        headers: init?.headers,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      const u = String(url);
+      if (u.includes("/models?pageSize=100")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "models/gemini-3-pro-image-preview",
+                supportedGenerationMethods: ["generateContent"],
+              },
+              {
+                name: "models/imagen-4.0-generate-001",
+                supportedGenerationMethods: ["predict"],
+              },
+              {
+                name: "models/gemini-4.0-ultra-image-preview",
+                displayName: "Gemini 4 Ultra Image",
+                supportedGenerationMethods: ["generateContent"],
+              },
+              {
+                name: "models/gemini-2.5-pro",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith(":generateContent")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: "Imagem gerada" },
+                    {
+                      inlineData: {
+                        mimeType: "image/png",
+                        data: png.toString("base64"),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          predictions: [{ bytesBase64Encoded: png.toString("base64") }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const service = await setup(undefined, undefined, {
+      GEMINI_API_KEY: "AIzaSyTestGoogleImageKey",
+    });
+    const models = await service.models("google", { fresh: true });
+    expect(calls[0].url).toMatch(/\/models\?pageSize=100$/);
+    expect(calls[0].url).not.toContain("AIza");
+    expect(calls[0].headers["x-goog-api-key"]).toBe("AIzaSyTestGoogleImageKey");
+    expect(
+      models.filter((m) => m.available).map((m) => m.id),
+    ).toEqual([
+      "gemini-4.0-ultra-image-preview",
+      "gemini-3-pro-image-preview",
+      "imagen-4.0-generate-001",
+    ]);
+
+    const refA = join(roots.at(-1)!, "ref-a.png");
+    const refB = join(roots.at(-1)!, "ref-b.webp");
+    await writeFile(refA, png);
+    await writeFile(refB, png);
+
+    const geminiOut = await service.generate(
+      "t",
+      "Combine os dois ícones em estilo isométrico",
+      {
+        ...googleOptions,
+        size: "1536x1024",
+        quality: "high",
+      },
+      [refA, refB],
+    );
+    expect(geminiOut.provider).toBe("google");
+    expect(geminiOut.model).toBe("gemini-3-pro-image-preview");
+    expect(geminiOut.references).toEqual([refA, refB]);
+    expect(await readFile(geminiOut.path)).toEqual(png);
+    expect(calls[1].url).toContain(
+      "/models/gemini-3-pro-image-preview:generateContent",
+    );
+    expect(calls[1].body).toMatchObject({
+      contents: [
+        {
+          parts: [
+            { inlineData: { mimeType: "image/png", data: png.toString("base64") } },
+            { inlineData: { mimeType: "image/webp", data: png.toString("base64") } },
+            { text: "Combine os dois ícones em estilo isométrico" },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ["TEXT", "IMAGE"],
+        imageConfig: { aspectRatio: "3:2", imageSize: "4K" },
+      },
+    });
+
+    const imagenOut = await service.generate(
+      "t",
+      "Pôster minimalista de montanha",
+      {
+        ...googleOptions,
+        model: "imagen-4.0-generate-001",
+        size: "1024x1536",
+      },
+    );
+    expect(imagenOut.model).toBe("imagen-4.0-generate-001");
+    expect(calls[2].url).toContain("/models/imagen-4.0-generate-001:predict");
+    expect(calls[2].body).toEqual({
+      instances: [{ prompt: "Pôster minimalista de montanha" }],
+      parameters: {
+        sampleCount: 1,
+        aspectRatio: "3:4",
+        outputOptions: { mimeType: "image/png" },
+      },
+    });
+
+    await expect(
+      service.generate(
+        "t",
+        "Editar com Imagen",
+        { ...googleOptions, model: "imagen-4.0-generate-001" },
+        [refA],
+      ),
+    ).rejects.toThrow("Gemini Image");
+  });
+
+  it("rejeita fundo transparente e GIF no provedor Google antes de chamar a rede", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const service = await setup(undefined, undefined, {
+      GEMINI_API_KEY: "AIzaSyTestGoogleImageKey",
+    });
+    await expect(
+      service.generate("t", "Ícone", {
+        ...googleOptions,
+        background: "transparent",
+      }),
+    ).rejects.toThrow("transparente");
+    await expect(
+      service.generate("t", "Animação", {
+        ...googleOptions,
+        outputFormat: "gif",
+        frameCount: 4,
+        frameDurationMs: 120,
+      }),
+    ).rejects.toThrow("Google não gera GIF");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

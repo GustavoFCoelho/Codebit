@@ -6,7 +6,8 @@ export type AgentId =
   | "devin"
   | "antigravity"
   | "deepseek"
-  | "venice";
+  | "venice"
+  | "local";
 export const agentIds: AgentId[] = [
   "codex",
   "claude",
@@ -14,6 +15,7 @@ export const agentIds: AgentId[] = [
   "antigravity",
   "deepseek",
   "venice",
+  "local",
 ];
 export const agentNames: Record<AgentId, string> = {
   codex: "Codex",
@@ -22,15 +24,17 @@ export const agentNames: Record<AgentId, string> = {
   antigravity: "Antigravity",
   deepseek: "DeepSeek",
   venice: "Venice",
+  local: "Local",
 };
-export type ImageProviderId = "codex" | "openai" | "comfyui" | "venice";
+export type ImageProviderId = "codex" | "openai" | "google" | "comfyui" | "venice";
 // Agents that run on the Codex CLI and speak its App Server protocol: the
 // Venice agent is the Codex CLI with Venice as the model provider.
 export const codexCli = (agent: AgentId) =>
-  agent === "codex" || agent === "venice";
+  agent === "codex" || agent === "venice" || agent === "local";
 export const imageProviderNames: Record<ImageProviderId, string> = {
   codex: "Codex",
   openai: "OpenAI",
+  google: "Google",
   comfyui: "ComfyUI",
   venice: "Venice",
 };
@@ -129,10 +133,24 @@ const agentOwnVariables: Record<AgentId, RegExp> = {
   deepseek: /^(DSH_|DEEPSEEK_BASE_URL$)/,
   // The Venice agent runs on the Codex CLI with its own provider.
   venice: /^(CODEX_|OPENAI_BASE_URL$)/,
+  local: /^(CODEX_|OPENAI_|CODEBIT_LOCAL_)/,
 };
 export function secretBlockedFor(name: string, agent: AgentId) {
-  if (name === "CODEX_API_KEY" || name === "CLAUDE_API_KEY")
-    return name !== (agent === "codex" ? "CODEX_API_KEY" : agent === "claude" ? "CLAUDE_API_KEY" : "");
+  if (
+    name === "CODEX_API_KEY" ||
+    name === "CLAUDE_API_KEY" ||
+    name === "ANTIGRAVITY_API_KEY"
+  )
+    return (
+      name !==
+      (agent === "codex"
+        ? "CODEX_API_KEY"
+        : agent === "claude"
+          ? "CLAUDE_API_KEY"
+          : agent === "antigravity"
+            ? "ANTIGRAVITY_API_KEY"
+            : "")
+    );
   return agentOwnVariables[agent].test(name);
 }
 export interface AgentInfo {
@@ -173,7 +191,7 @@ export interface ImageOptions {
 export type TaskMode = "plan" | "execute" | "bypass";
 export interface Task {
   // Independent priority for each agent in this conversation. Missing = subscription first.
-  apiPriority?: Partial<Record<"codex" | "claude", boolean>>;
+  apiPriority?: Partial<Record<"codex" | "claude" | "antigravity", boolean>>;
   // Last selected access, for display; never carries credentials.
   agentAccess?: { agent: AgentId; mode: "subscription" | "api"; reason: "priority" | "quota" | "default" };
   id: string;
@@ -182,6 +200,9 @@ export interface Task {
   title: string;
   agent: AgentId;
   model: string;
+  modelInfo?: Model;
+  // Each agent retains the user's selection when switching away and back.
+  agentModels?: Partial<Record<AgentId, { model: string; effort?: string; modelInfo?: Model }>>;
   cwd: string;
   effort?: string;
   worktree: boolean;
@@ -377,6 +398,8 @@ export interface Entry {
   createdAt: string;
   request?: RequestPrompt;
   reviewId?: string;
+  // A local context command, rather than a new request about the work.
+  contextCommand?: boolean;
   artifactId?: string;
   attachments?: string[];
   resolved?: boolean;

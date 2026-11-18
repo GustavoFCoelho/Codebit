@@ -1,0 +1,19 @@
+diff --git a/loader.py b/loader.py
+index 38492e3..cbcf8a1 100644
+--- a/loader.py
++++ b/loader.py
+@@ -558,6 +558,14 @@ def gguf_gemma3_tokenizer_loader(path):
+ def gguf_clip_loader(path):
+     sd, extra = gguf_sd_loader(path, is_text_model=True)
+     arch = extra.get("arch_str", None)
++    # MiniMax's truncated Qwen3-VL GGUF uses native Comfy keys and embeds
++    # the vision tower. It is not a llama.cpp text/mmproj pair.
++    if (arch == "qwen3vl" and "model.layers.49.self_attn.q_proj.weight" in sd
++            and "visual.deepstack_merger_list.0.norm.weight" in sd
++            and "model.embed_tokens.weight" in sd):
++        logging.info("Loading native MiniMax Qwen3-VL GGUF with embedded vision weights.")
++        sd["model.embed_tokens.weight"] = dequantize_tensor(sd["model.embed_tokens.weight"], dtype=torch.float16)
++        return sd
+     if arch in {"t5", "t5encoder"}:
+         temb_key = "token_embd.weight"
+         if temb_key in sd and sd[temb_key].shape == (256384, 4096):

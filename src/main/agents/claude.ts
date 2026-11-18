@@ -37,16 +37,19 @@ export class ClaudeSession implements AgentSession {
   private textSeen = false;
   private thoughtSeen = false;
   private model = "";
+  private modelRejected = false;
   private used = 0;
   private quotaRejected = false;
   private quotaResetsAt?: number;
   // Messages sent but not yet taken by Claude, which echoes each one it
   // accepts (--replay-user-messages).
   private pending = new Set<string>();
+  private commands = new Map<string, string>();
+  private commandError?: string;
   // Claude reported a background task of an earlier process as stopped.
   private notified = false;
   constructor(
-    i: Installation,
+    private i: Installation,
     private task: Task,
     mcp: Record<string, any>,
     private emit: (event: AgentEvent) => void,
@@ -68,6 +71,10 @@ export class ClaudeSession implements AgentSession {
       permissionModes[task.mode],
       "--setting-sources",
       "user,project,local",
+      // In headless mode, a refusal must remain a refusal. The user chooses
+      // whether to retry with another model in Codebit's selector.
+      "--settings",
+      JSON.stringify({ switchModelsOnFlag: false, fallbackModel: [] }),
       "--mcp-config",
       JSON.stringify({ mcpServers: mcp }),
       "--append-system-prompt",
@@ -122,11 +129,59 @@ export class ClaudeSession implements AgentSession {
     );
   }
   private receive(msg: any) {
+    if (this.modelRejected) return;
+    const reported = !msg.parent_tool_use_id && (
+      (msg.type === "system" && msg.subtype === "init" ? msg.model : undefined) ||
+      (msg.type === "assistant" ? msg.message?.model : undefined) ||
+      (msg.type === "stream_event" && msg.event?.type === "message_start" ? msg.event.message?.model : undefined)
+    );
+    if (typeof reported === "string" && reported !== "<synthetic>") {
+      const requested = this.task.model.replace(/\[1m\]$/, "");
+      const expected = /^claude-/.test(requested)
+        ? requested
+        : requested && !["default", "opusplan"].includes(requested) ? this.model : "";
+      const actual = reported.replace(/\[1m\]$/, "");
+      const datedVersion = actual.startsWith(`${expected}-`) && /^\d{8}$/.test(actual.slice(expected.length + 1));
+      if (expected && actual !== expected && !datedVersion) {
+        this.modelRejected = true;
+        this.channel.close();
+        this.emit({ type: "error", text: `O Claude informou o modelo ${reported}, mas a tarefa selecionou ${this.task.model || expected}. A execução foi interrompida para evitar uma troca de modelo não solicitada. Selecione outro modelo explicitamente se quiser continuar.` });
+        return;
+      }
+      this.model = actual;
+    }
+    if (msg.type === "command_lifecycle") {
+      const command = this.commands.get(msg.command_uuid);
+      if (msg.state === "started") {
+        this.pending.delete(msg.command_uuid);
+        if (command)
+          this.emit({
+            type: "activity",
+            id: msg.command_uuid,
+            text: `Executando /${command}…`,
+          });
+      } else if (["completed", "failed", "cancelled"].includes(msg.state)) {
+        if (command)
+          this.emit({
+            type: "outcome",
+            id: msg.command_uuid,
+            ok: msg.state === "completed",
+          });
+        this.commands.delete(msg.command_uuid);
+      }
+      return;
+    }
+    if (
+      msg.type === "system" && msg.subtype === "status" &&
+      msg.status === "compacting"
+    )
+      this.emit({ type: "activity", text: "Compactando o contexto da conversa…" });
+    if (msg.type === "system" && msg.subtype === "compact_boundary")
+      this.emit({ type: "activity", text: "Contexto da conversa compactado." });
     // Every turn starts with init, including the ones Claude starts on its
     // own to report background work that finished.
-    if (msg.type === "system" && msg.subtype === "init") {
+    if (msg.type === "system" && msg.subtype === "init" && !msg.parent_tool_use_id) {
       if (msg.session_id) this.emit({ type: "native", id: msg.session_id });
-      this.model = msg.model || "";
       this.textSeen = false;
       this.thoughtSeen = false;
       this.emit({ type: "turn" });
@@ -139,6 +194,11 @@ export class ClaudeSession implements AgentSession {
       this.emit({ type: "background", count: (msg.tasks || []).length });
     // Sub-agent messages share the stream; only their tool use is shown.
     const subagent = !!msg.parent_tool_use_id;
+    if (!subagent && msg.local_command_outcome?.kind === "failed")
+      this.commandError = (msg.message?.content || [])
+        .filter((block: any) => block.type === "text")
+        .map((block: any) => block.text)
+        .join("\n") || "O comando do Claude falhou.";
     if (msg.type === "rate_limit_event") {
       const info = msg.rate_limit_info;
       this.quotaRejected = info?.status === "rejected" && /five_hour|seven_day/.test(info?.rateLimitType || "");
@@ -209,6 +269,9 @@ export class ClaudeSession implements AgentSession {
             ok: !block.is_error,
             id: block.tool_use_id,
           });
+    if (msg.type === "result")
+      for (const id of [msg.user_message_uuid, ...(msg.user_message_uuids || [])])
+        this.pending.delete(id);
     // Resuming a session that stopped abruptly with background work running,
     // Claude first reports that work as stopped in a turn of its own, ending
     // in an empty result before it takes our message. Taken as the end of our
@@ -226,12 +289,15 @@ export class ClaudeSession implements AgentSession {
         Math.max(0, ...models.map(([, m]) => m.contextWindow || 0));
       const used = this.used;
       this.used = 0;
-      if (msg.is_error) {
+      const commandError = this.commandError;
+      this.commandError = undefined;
+      if (msg.is_error || commandError) {
         // Local commands such as /context do not call the model.
         if (used) this.emit({ type: "usage", used, size: size || undefined });
         this.emit({
           type: "error",
-          text: (msg.errors || [msg.result || "Falha no Claude."]).join("\n"),
+          text: commandError ||
+            (msg.errors || [msg.result || "Falha no Claude."]).join("\n"),
           quotaExceeded: this.quotaRejected,
           resetsAt: this.quotaResetsAt,
         });
@@ -363,6 +429,9 @@ export class ClaudeSession implements AgentSession {
     this.allowed.clear();
     const uuid = randomUUID();
     this.pending.add(uuid);
+    const command = /^\/(compact|context)(?:\s|$)/.exec(text.trim())?.[1];
+    if (command) this.commands.set(uuid, command);
+    this.commandError = undefined;
     const content: any[] = [{ type: "text", text }];
     for (const path of attachments) {
       const mime = (
@@ -452,7 +521,10 @@ export class ClaudeSession implements AgentSession {
   }
   async models(): Promise<Model[]> {
     const r = await this.ready;
-    return nativeModels("claude", r.models || []);
+    return nativeModels("claude", r.models || [], {
+      ...process.env,
+      ...this.i.env,
+    });
   }
   async setMode(mode: Task["mode"]) {
     await this.ready;

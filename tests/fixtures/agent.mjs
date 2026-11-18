@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 const dialect = process.argv[2];
@@ -15,6 +15,10 @@ let userMessages = 0;
 let permissionMode = null;
 // NOCONTEXT plays a Claude Code without get_context_usage.
 let noContext = false;
+let compacted = false;
+const chosenClaudeModel = process.argv[process.argv.indexOf("--model") + 1];
+const actualClaudeModel = process.env.CODEBIT_FIXTURE_CLAUDE_ACTUAL_MODEL ||
+  (process.argv.includes("--model") ? chosenClaudeModel === "fable" ? "claude-fable-5-2" : chosenClaudeModel : "test-model");
 // PreToolUse hooks registered by the client; DELETE:<command> asks them about
 // a Bash command before "running" it. DELETEASK:<command> then asks for
 // permission too, as Claude Code can after a hook allows.
@@ -106,7 +110,8 @@ const respondTo = (text, mode) => {
         : `Continue o trabalho a partir das decisões desta conversa. Prompt preparado pelo agente ${dialect}.`;
     return text.includes("SLOW") ? 600 : 30;
   }
-  if (text.includes("ACCESS_CHECK")) responseText = `access:${(dialect === "codex" ? process.env.CODEX_API_KEY : process.env.ANTHROPIC_API_KEY) ? "api" : "subscription"}`;
+  if (text.includes("ACCESS_CHECK"))
+    responseText = `access:${(dialect === "codex" ? process.env.CODEX_API_KEY : dialect === "antigravity" ? process.env.GEMINI_API_KEY : process.env.ANTHROPIC_API_KEY) ? "api" : "subscription"}`;
   if (text.includes("MODE")) responseText = JSON.stringify(mode);
   if (text.includes("ECHO")) responseText = text;
   // ENVVAR:NAME answers with that variable of the agent's process.
@@ -119,6 +124,21 @@ if (process.argv[3] === "--version") {
   process.stdout.write(process.env.CODEBIT_FIXTURE_VERSION ?? "fixture");
   process.exit(0);
 }
+if (
+  dialect === "antigravity" &&
+  process.argv[3] === "plugin" &&
+  process.argv[4] === "import" &&
+  process.argv[5] === "claude"
+) {
+  if (process.argv.includes("--fixture-import-error")) {
+    process.stderr.write("Configuração do Claude não encontrada.\n");
+    process.exit(1);
+  }
+  process.stdout.write(
+    "Importados 2 plugins e 3 skills do Claude Code para o Antigravity.\n",
+  );
+  process.exit(0);
+}
 if (dialect === "antigravity" && process.argv.includes("models")) {
   if (process.argv.includes("--fixture-models-error")) {
     process.stderr.write("Entre com a sua conta Google.");
@@ -129,10 +149,22 @@ if (dialect === "antigravity" && process.argv.includes("models")) {
       "Fetching available models...",
       ...(process.argv.includes("--fixture-models-empty")
         ? []
-        : [
-            "gemini-4-argon-medium\tGemini 4 Argon (Medium)",
-            "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
-          ]),
+        : process.argv.includes("--fixture-models-grouped")
+          ? [
+              "gemini-4-argon-low\tGemini 4 Argon (Low)",
+              "gemini-4-argon-medium\tGemini 4 Argon (Medium)",
+              "gemini-4-argon-high\tGemini 4 Argon (High)",
+              "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
+              "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+              "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)",
+              "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+              "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+              "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)",
+            ]
+          : [
+              "gemini-4-argon-medium\tGemini 4 Argon (Medium)",
+              "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+            ]),
       "",
     ].join("\r\n"),
   );
@@ -287,115 +319,338 @@ const finish = () => {
     });
   }
 };
+const agy = {
+  sessionId: "81519a41-d90e-44ed-8751-6896089148c7",
+  mode: "default",
+  model: "gemini-4-argon",
+  effort: "",
+  resumed: false,
+  promptId: null,
+};
+const agyConfigOptions = [
+  {
+    id: "model",
+    options: [
+      { value: "gemini-4-argon", name: "Gemini 4 Argon" },
+      { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    ],
+  },
+  {
+    id: "thought_level",
+    options: ["low", "medium", "high", "xhigh", "max"].map((value) => ({
+      value,
+    })),
+  },
+];
 createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   if (dialect === "antigravity") {
-    if (m.event !== "user" || typeof m.message?.content !== "string") return;
-    const text = m.message.content;
-    const flag = (name) =>
-      process.argv.includes(name)
-        ? process.argv[process.argv.indexOf(name) + 1]
-        : undefined;
-    const conversation = process.argv.includes("--conversation")
-      ? flag("--conversation")
-      : "81519a41-d90e-44ed-8751-6896089148c7";
-    const trace = {
+    const reply = (result) => out({ jsonrpc: "2.0", id: m.id, result });
+    const agyUpdate = (update) =>
+      out({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: agy.sessionId, update },
+      });
+    const buildTrace = (extra = {}) => ({
       argv: process.argv.slice(3),
-      input: m,
       pid: process.pid,
+      sessionId: agy.sessionId,
+      resumed: agy.resumed,
+      mode: agy.mode,
+      model: agy.model,
+      effort: agy.effort,
       hook: Object.fromEntries(
         ["NODE", "SCRIPT", "URL", "TOKEN"].map((key) => [
           key,
           process.env["CODEBIT_HOOK_" + key],
         ]),
       ),
-    };
-    if (process.env.CODEBIT_AGY_TRACE)
-      writeFileSync(process.env.CODEBIT_AGY_TRACE, JSON.stringify(trace));
-    const step = (update) =>
-      out({
-        event: "step_update",
-        step_update: { conversation_id: conversation, ...update },
-      });
-    const tool = (index, name, parameters, state = "DONE", extra = {}) =>
-      step({
-        step_index: index,
-        state,
-        step_type: "tool",
-        tool_name: name,
-        duration_seconds: 0.05,
-        tool_info: { name, parameters, ...extra },
-      });
-    out({
-      event: "init",
-      conversation_id: conversation,
-      init: {
-        model: flag("--model"),
-        cwd: process.cwd(),
-        tools: ["run_command"],
-        permission_mode: "always-proceed",
-      },
+      ...extra,
     });
-    step({ step_index: 0, state: "DONE", step_type: "user_input" });
-    // Keep running even after stdin closes: interrupt must kill this process.
+    const saveTrace = (extra = {}) => {
+      const trace = buildTrace(extra);
+      if (process.env.CODEBIT_AGY_TRACE)
+        writeFileSync(process.env.CODEBIT_AGY_TRACE, JSON.stringify(trace));
+      return trace;
+    };
+    if (m.method === "initialize") {
+      reply({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true },
+        },
+      });
+      return;
+    }
+    if (m.method === "session/new") {
+      agy.resumed = false;
+      saveTrace();
+      reply({
+        sessionId: agy.sessionId,
+        configOptions: agyConfigOptions,
+        modes: {
+          currentModeId: agy.mode,
+          availableModes: [
+            { id: "default", name: "Default" },
+            { id: "accept-edits", name: "Accept Edits" },
+            { id: "plan", name: "Plan" },
+          ],
+        },
+        _meta: {
+          antigravity: {
+            tier: { name: "Google AI Ultra", id: "g1-ultra-tier" },
+          },
+        },
+      });
+      agyUpdate({
+        sessionUpdate: "available_commands_update",
+        availableCommands: [
+          { name: "plan", description: "Planeja a entrega", input: { hint: "" } },
+          { name: "boost", description: "Pesquisa profunda", input: { hint: "" } },
+          { name: "compact", description: "Compacta o contexto", input: { hint: "" } },
+        ],
+      });
+      agyUpdate({ sessionUpdate: "usage_update", used: 0, size: 1048576 });
+      return;
+    }
+    if (m.method === "session/load") {
+      agy.sessionId = m.params?.sessionId || agy.sessionId;
+      agy.resumed = true;
+      agyUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "REPLAY_IGNORADO" },
+      });
+      saveTrace();
+      reply({
+        sessionId: agy.sessionId,
+        configOptions: agyConfigOptions,
+        modes: {
+          currentModeId: agy.mode,
+          availableModes: [
+            { id: "default", name: "Default" },
+            { id: "accept-edits", name: "Accept Edits" },
+            { id: "plan", name: "Plan" },
+          ],
+        },
+      });
+      return;
+    }
+    if (m.method === "session/set_config_option") {
+      if (m.params.configId === "model") agy.model = m.params.value;
+      else if (m.params.configId === "thought_level")
+        agy.effort = m.params.value;
+      saveTrace();
+      reply({ configOptions: agyConfigOptions });
+      return;
+    }
+    if (m.method === "session/set_mode") {
+      agy.mode = m.params.modeId;
+      saveTrace();
+      reply({});
+      return;
+    }
+    if (m.method === "session/close") {
+      reply({});
+      return;
+    }
+    if (m.method === "session/cancel") {
+      if (agy.promptId != null && !agy.holdCancel) {
+        out({
+          jsonrpc: "2.0",
+          id: agy.promptId,
+          result: { stopReason: "cancelled" },
+        });
+        agy.promptId = null;
+      }
+      if (m.id != null) reply({});
+      return;
+    }
+    if (m.method !== "session/prompt") return;
+    agy.promptId = m.id;
+    agy.prompts = (agy.prompts || 0) + 1;
+    const agyHook = async (payload) => {
+      if (!process.env.CODEBIT_HOOK_URL || !process.env.CODEBIT_HOOK_TOKEN)
+        return null;
+      const res = await fetch(process.env.CODEBIT_HOOK_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.CODEBIT_HOOK_TOKEN}`,
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      return res ? res.json().catch(() => null) : null;
+    };
+    const promptBlocks = m.params?.prompt || [];
+    const text =
+      promptBlocks.find((b) => b.type === "text")?.text || "";
+    const trace = saveTrace({ prompt: promptBlocks });
     if (text.includes("HOLD")) {
+      agy.holdCancel = true;
       setInterval(() => {}, 1000);
       return;
     }
-    if (text.includes("FAILTURN") || text.includes("FAILSHORT")) {
-      process.stdout.write(
-        JSON.stringify({
-          event: "result",
-          result: {
-            conversation_id: conversation,
-            status: "ERROR",
-            ...(text.includes("FAILTURN")
-              ? { error: "Falha informada no result." }
-              : {}),
-          },
-        }) + "\n",
+    if (text.includes("SUBSCRIPTION_QUOTA") && !process.env.GEMINI_API_KEY) {
+      out({
+        jsonrpc: "2.0",
+        id: m.id,
+        error: {
+          code: -32000,
+          message:
+            "TerminalQuotaError: You have exhausted your capacity on this model. Your quota will reset after 2h.",
+        },
+      });
+      return;
+    }
+    if (text.includes("FAILTURN")) {
+      out({
+        jsonrpc: "2.0",
+        id: m.id,
+        error: { code: -32000, message: "Falha informada no result." },
+      });
+      return;
+    }
+    if (text.includes("FAILSHORT")) {
+      process.stderr.write(
+        'AGY_ERROR: {"short_error":"Falha curta do agy.","status":"UNKNOWN"}\n',
         () =>
-          process.stderr.write(
-            'AGY_ERROR: {"short_error":"Falha curta do agy.","status":"UNKNOWN"}\n',
-            () => process.exit(3),
-          ),
+          out({
+            jsonrpc: "2.0",
+            id: m.id,
+            error: { code: -32000, message: "Internal error" },
+          }),
       );
       return;
     }
     let response = "PITANGA\n";
+    if (
+      text.includes("ACCESS_CHECK") ||
+      text.includes("ENVVAR:") ||
+      text.includes("REVIEW_FIXTURE") ||
+      text.includes("O usuário clicou em Continuar com outro agente no Codebit.") ||
+      text.includes("MODE")
+    ) {
+      respondTo(text, {
+        mode: agy.mode,
+        model: agy.model,
+        ...(agy.effort ? { effort: agy.effort } : {}),
+      });
+      response = responseText;
+    }
+    if (text.includes("GUIDE")) {
+      const addDir = process.argv[process.argv.indexOf("--add-dir") + 1];
+      response = readFileSync(
+        join(addDir, ".agents", "plugins", "codebit", "rules", "AGENTS.md"),
+        "utf8",
+      );
+    }
     if (text.includes("ECHO")) response = text;
     if (text.includes("OPTIONS")) response = JSON.stringify(trace);
+    if (text.includes("THINK")) {
+      for (const chunk of ["Lendo o pedido.", "\n\nVou responder."])
+        agyUpdate({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: chunk },
+        });
+    }
     if (text.includes("STREAM")) {
-      step({
-        step_index: 1,
-        state: "DONE",
-        step_type: "agent_response",
-        duration_seconds: 3.6,
-        usage: { input_tokens: 7126, output_tokens: 44, total_tokens: 7170 },
-      });
       const cmd = {
         CommandLine: "npm test",
         toolSummary: "testar",
         WaitMsBeforeAsync: 10,
       };
-      tool(2, "run_command", cmd, "ACTIVE");
-      tool(2, "run_command", cmd);
-      tool(3, "run_command", { CommandLine: "echo oi" }, "ERROR", {
-        error: { type: "TOOL_ERROR", message: "permission denied" },
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "2",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: cmd,
       });
-      const parameters = {
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "2",
+        status: "completed",
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "3",
+        name: "run_command",
+        kind: "execute",
+        status: "failed",
+        rawInput: { CommandLine: "echo oi" },
+      });
+      const mcpParams = {
         Arguments: {},
         ServerName: "codebit_probe",
         ToolName: "probe_echo",
       };
-      tool(4, "call_mcp_tool", parameters, "ACTIVE");
-      tool(4, "call_mcp_tool", parameters, "DONE", { output: "PITANGA" });
-      tool(6, "write_file", { Path: "src/new.ts" }, "ACTIVE");
-      tool(6, "write_file", { Path: "src/new.ts" });
-      tool(7, "edit_file", { Path: "src/edited.ts" });
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "4",
+        name: "call_mcp_tool",
+        status: "in_progress",
+        rawInput: mcpParams,
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "4",
+        status: "completed",
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "6",
+        name: "write_file",
+        kind: "edit",
+        status: "in_progress",
+        rawInput: { Path: "src/new.ts" },
+        locations: [{ path: "src/new.ts" }],
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "6",
+        status: "completed",
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "7",
+        name: "edit_file",
+        kind: "edit",
+        status: "completed",
+        rawInput: { Path: "src/edited.ts" },
+        locations: [{ path: "src/edited.ts" }],
+      });
+    }
+    if (text.includes("IMAGEGEN")) {
+      const generatedPath = join(process.cwd(), "generated-banner.png");
+      writeFileSync(generatedPath, Buffer.from(png, "base64"));
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "9",
+        name: "invoke_subagent",
+        status: "in_progress",
+        rawInput: {
+          TypeName: "image-generator",
+          Role: "Banner Designer",
+          Prompt: "Um banner espacial",
+        },
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "9",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: { type: "text", text: `Saved image to ${generatedPath}` },
+          },
+        ],
+      });
     }
     if (/PLAN(FILE|MISSING|OUTSIDE)/.test(text)) {
-      // Only tests that explicitly isolate HOME may create plan files.
       if (
         resolve(homedir()) !== resolve(process.env.CODEBIT_AGY_TEST_HOME || ".")
       )
@@ -407,7 +662,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ".gemini",
         "antigravity-cli",
         "brain",
-        conversation,
+        agy.sessionId,
       );
       const path = join(
         text.includes("PLANOUTSIDE") ? process.cwd() : brain,
@@ -420,83 +675,218 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           "# Plano do Antigravity\n\n1. Cobrir a integração.\n",
         );
       }
-      tool(8, "write_file", { Path: path });
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "8",
+        name: "write_file",
+        kind: "edit",
+        status: "completed",
+        rawInput: { Path: path },
+        locations: [{ path }],
+      });
       response = "Plano pronto na conversa.";
     }
     if (text.includes("PLANREPLY"))
       response = "# Plano na resposta\n\n1. Testar.";
-    const finishAgy = () => {
+    let afterFinishAgy = null;
+    let beforeFinishAgy = null;
+    if (text.includes("BGWAIT")) {
+      response = "aguardando em segundo plano";
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "bg-wait-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { CommandLine: "npm run watch" },
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-wait-1",
+        status: "completed",
+        rawOutput:
+          "Tool is running as a background task with task id: conv/task-wait-1",
+      });
+      beforeFinishAgy = () =>
+        agyHook({
+          hookEventName: "Stop",
+          conversationId: agy.sessionId,
+          terminationReason: "NO_TOOL_CALL",
+          fullyIdle: false,
+          finalModelOutput: response,
+        });
+    }
+    if (text.includes("COUNT")) response = `mensagens:${agy.prompts}`;
+    if (text.includes("BACKGROUND")) {
+      response = "iniciado";
+      const txDir = join(process.cwd(), ".agy-test-logs");
+      mkdirSync(txDir, { recursive: true });
+      const transcriptPath = join(txDir, "transcript_full.jsonl");
+      writeFileSync(
+        transcriptPath,
+        [
+          JSON.stringify({
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          }),
+          JSON.stringify({
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: response,
+          }),
+        ].join("\n") + "\n",
+      );
+      agyUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "bg-wf-1",
+        name: "run_workflow",
+        status: "in_progress",
+        rawInput: { Description: "Pipeline assíncrono" },
+      });
+      agyUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-wf-1",
+        status: "completed",
+        rawOutput:
+          "Tool is running as a background task with task id: conv/task-bg-1",
+      });
+      beforeFinishAgy = () =>
+        agyHook({
+          hookEventName: "Stop",
+          conversationId: agy.sessionId,
+          terminationReason: "NO_TOOL_CALL",
+          fullyIdle: false,
+          finalModelOutput: response,
+          transcriptPath,
+        });
+      afterFinishAgy = () => {
+        setTimeout(async () => {
+          if (process.env.CODEBIT_HOOK_URL) {
+            await agyHook({
+              hookEventName: "Stop",
+              conversationId: "child-subagent-conv",
+              terminationReason: "NO_TOOL_CALL",
+              fullyIdle: true,
+              finalModelOutput: "SUBAGENT_INTERNAL",
+              transcriptPath: join(txDir, "child_transcript.jsonl"),
+            });
+            appendFileSync(
+              transcriptPath,
+              [
+                JSON.stringify({
+                  step_index: 2,
+                  source: "MODEL",
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  thinking: "Analisando retorno do workflow.",
+                  tool_calls: [
+                    {
+                      name: "write_file",
+                      args: { Path: JSON.stringify("src/wakeup.ts") },
+                    },
+                  ],
+                }),
+                JSON.stringify({
+                  step_index: 3,
+                  source: "MODEL",
+                  type: "GENERIC",
+                  status: "DONE",
+                  content: "Wrote src/wakeup.ts",
+                }),
+                JSON.stringify({
+                  step_index: 4,
+                  source: "MODEL",
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content: "concluído em segundo plano",
+                }),
+              ].join("\n") + "\n",
+            );
+            setTimeout(() => {
+              void agyHook({
+                hookEventName: "Stop",
+                conversationId: agy.sessionId,
+                terminationReason: "NO_TOOL_CALL",
+                fullyIdle: true,
+                finalModelOutput: "concluído em segundo plano",
+                transcriptPath,
+              });
+            }, 40);
+          } else {
+            agyUpdate({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "concluído em segundo plano" },
+            });
+            agyUpdate({
+              sessionUpdate: "tool_call",
+              toolCallId: "bg-done-1",
+              name: "manage_task",
+              status: "completed",
+              rawInput: { Action: "status", TaskId: "conv/task-bg-1" },
+              rawOutput: "Task conv/task-bg-1\nStatus: DONE",
+            });
+          }
+        }, 80);
+      };
+    }
+    const finishAgy = async () => {
       const split = text.includes("STREAM")
         ? 5
         : Math.ceil(response.length / 2);
-      step({
-        step_index: 5,
-        state: "ACTIVE",
-        step_type: "agent_response",
-        text_delta: response.slice(0, split),
+      agyUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: response.slice(0, split) },
       });
-      step({
-        step_index: 5,
-        state: "DONE",
-        step_type: "agent_response",
-        text_delta: response.slice(split),
-        duration_seconds: 2.1,
-        usage: {
-          input_tokens: 7406,
-          output_tokens: 3,
-          thinking_tokens: 20,
-          cache_read_tokens: 100,
-          total_tokens: 7529,
-        },
+      agyUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: response.slice(split) },
       });
-      // STALEERROR: the answer ends the turn, yet the result repeats an API
-      // error the CLI already retried, as Antigravity CLI 1.4 does.
-      // ERRORAFTER: a model call fails after the answer.
-      if (text.includes("ERRORAFTER"))
-        step({
-          step_index: 6,
-          state: "DONE",
-          step_type: "error_message",
-          error: "API error (attempt 3): UNAVAILABLE (code 503)",
+      agyUpdate({
+        sessionUpdate: "usage_update",
+        used: 7409,
+        size: 1048576,
+      });
+      if (text.includes("ERRORAFTER")) {
+        agyUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "err-after",
+          name: "run_command",
+          status: "failed",
+          rawInput: { CommandLine: "echo retry" },
         });
-      if (text.includes("STALEERROR") || text.includes("ERRORAFTER")) {
-        process.stdout.write(
-          JSON.stringify({
-            event: "result",
-            result: {
-              conversation_id: conversation,
-              status: "ERROR",
-              response,
-              error:
-                "API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.",
-            },
-          }) + "\n",
-          () =>
-            process.stderr.write(
-              'AGY_ERROR: {"short_error":"API error","status":"UNKNOWN"}\n',
-              () => process.exit(3),
-            ),
-        );
+        out({
+          jsonrpc: "2.0",
+          id: m.id,
+          error: {
+            code: -32000,
+            message: "API error (attempt 3): UNAVAILABLE (code 503)",
+          },
+        });
         return;
       }
-      out({
-        event: "result",
-        result: {
-          conversation_id: conversation,
-          status: "SUCCESS",
-          response,
-          duration_seconds: 8.2,
-          num_turns: 1,
-          usage: {
-            input_tokens: 21825,
-            output_tokens: 81,
-            total_tokens: 21906,
+      if (text.includes("STALEERROR")) {
+        out({
+          jsonrpc: "2.0",
+          id: m.id,
+          error: {
+            code: -32000,
+            message:
+              "API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.",
           },
-        },
-      });
+        });
+        return;
+      }
+      if (beforeFinishAgy) await beforeFinishAgy();
+      out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+      afterFinishAgy?.();
     };
-    if (text.includes("SLOW")) setTimeout(finishAgy, 200);
-    else finishAgy();
+    if (text.includes("SLOW")) setTimeout(() => void finishAgy(), 200);
+    else void finishAgy();
     return;
   }
   if (line.includes("THINK")) thinking = true;
@@ -996,10 +1386,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             r.subtype === "get_context_usage"
               ? noContext
                 ? {}
-                : contextUsage
+                : compacted
+                  ? { ...contextUsage, totalTokens: 4096 }
+                  : contextUsage
               : r.subtype === "initialize"
                 ? {
                     models: [
+                      ...(process.env.CODEBIT_FIXTURE_FABLE_CATALOG ? [{
+                        value: process.env.CODEBIT_FIXTURE_FABLE_CATALOG === "old" ? "claude-fable-5-1" : "claude-fable-5-2",
+                        resolvedModel: process.env.CODEBIT_FIXTURE_FABLE_CATALOG === "old" ? "claude-fable-5-1" : "claude-fable-5-2",
+                        displayName: process.env.CODEBIT_FIXTURE_FABLE_CATALOG === "old" ? "Fable 5.1" : "Fable 5.2", supportsEffort: true,
+                        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+                      }] : []),
                       {
                         value: "test-model",
                         displayName: "Test model",
@@ -1021,6 +1419,26 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     if (m.type === "user") {
       const text = m.message.content[0].text;
+      if (/^\/(compact|context)(?:\s|$)/.test(text)) {
+        const command = /^\/(\w+)/.exec(text)[1];
+        out({ type: "system", subtype: "task_notification", task_id: "old-background", status: "stopped" });
+        out({ type: "command_lifecycle", command_uuid: m.uuid, state: "started" });
+        out({ type: "system", subtype: "init", session_id: "native-claude", model: actualClaudeModel });
+        out({ type: "system", subtype: "status", status: "compacting" });
+        if (text.includes("HOLD")) return;
+        setTimeout(() => {
+          const failed = text.includes("FAIL_COMPACT");
+          if (!failed) {
+            compacted = true;
+            out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 100000 } });
+          }
+          out({ type: "assistant", message: { content: [{ type: "text", text: failed ? "Error: No messages to compact" : "Contexto compactado." }] },
+            ...(failed ? { local_command_outcome: { kind: "failed" } } : {}) });
+          out({ type: "result", subtype: "success", is_error: false, result: "", local_command: command, user_message_uuid: m.uuid, modelUsage: {} });
+          out({ type: "command_lifecycle", command_uuid: m.uuid, state: "completed" });
+        }, 30);
+        return;
+      }
       if (text.includes("NOCONTEXT")) noContext = true;
       // ORPHAN: a session that stopped abruptly with background work comes
       // back reporting it stopped, in a turn of its own that ends in an empty
@@ -1046,8 +1464,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         type: "system",
         subtype: "init",
         session_id: "native-claude",
-        model: "test-model",
+        model: actualClaudeModel,
       });
+      if (text.includes("MODEL_DRIFT"))
+        out({ type: "stream_event", event: { type: "message_start", message: { model: "claude-fable-5-1" } } });
+      if (text.includes("MODEL_SUBAGENT"))
+        out({ type: "assistant", parent_tool_use_id: "subagent-call", message: { model: "claude-haiku-5-5", content: [] } });
       userMessages++;
       if (text.includes("SUBSCRIPTION_QUOTA") && !process.env.ANTHROPIC_API_KEY) {
         out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: Math.floor(Date.now() / 1000) + 60 } });

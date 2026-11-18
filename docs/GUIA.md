@@ -46,11 +46,11 @@ Referência completa dos recursos. Para instalar e dar os primeiros passos, come
 
 ## Conversas e agentes
 
-### Chaves de API do Codex e Claude
+### Chaves de API do Codex, Claude e Antigravity
 
-Em **Configurações → Agentes**, cadastre a chave da OpenAI no cartão do Codex ou a chave da Anthropic no cartão do Claude. O CLI correspondente continua necessário. Cadastrar a chave não muda o acesso padrão: a assinatura é usada primeiro.
+Em **Configurações → Agentes**, cadastre a chave da OpenAI no cartão do Codex, a chave da Anthropic no cartão do Claude ou a chave da Gemini API no cartão do Antigravity. O CLI correspondente continua necessário. Cadastrar a chave não muda o acesso padrão: a assinatura é usada primeiro.
 
-Na seleção **Agente e modelo** de cada conversa, a checkbox **Priorizar API** é salva separadamente para Codex e Claude. Desmarcada, usa a assinatura; quando o CLI informa que a cota esgotou e há chave cadastrada, a conversa mostra o cartão **Continuar pela API?** e espera a sua resposta. Marcada, usa a API desde o início, mesmo com cota na assinatura, sem perguntar. A API tem cobrança por consumo, separada da assinatura.
+Na seleção **Agente e modelo** de cada conversa, a checkbox **Priorizar API** é salva separadamente para Codex, Claude e Antigravity. Desmarcada, usa a assinatura; quando o CLI informa que a cota esgotou e há chave cadastrada, a conversa mostra o cartão **Continuar pela API?** e espera a sua resposta. Marcada, usa a API desde o início, mesmo com cota na assinatura, sem perguntar. A API tem cobrança por consumo, separada da assinatura.
 
 A pergunta existe porque o gasto pela API cresce com o tamanho da conversa: cada ação do agente relê o contexto inteiro. Aceitar continua a resposta pela API; recusar encerra a resposta com o erro de cota, sem gastar nada, e a próxima mensagem tenta a assinatura de novo.
 
@@ -62,11 +62,11 @@ Depois de aceitar, as novas mensagens desse agente usam a API sem perguntar de n
 
 O Claude Code e o Codex têm sub-agentes próprios: o agente abre um deles para uma busca ampla ou uma parte independente, em um contexto separado, e recebe só a conclusão. Isso mantém o contexto da conversa menor. As ações deles aparecem no chat como **Sub-agente do Claude** ou **Sub-agente do Codex**.
 
-A checkbox **Sub-agentes do CLI**, em **Agente e modelo**, vem marcada. Desmarcada, o Codebit retira a ferramenta de delegação do Claude Code (`Agent`), desliga os sub-agentes do Codex e orienta o agente a fazer todo o trabalho na sessão principal. No Devin e no Antigravity só a orientação se aplica, porque esses CLIs não têm uma chave para isso. O DeepSeek Harness fica sempre sem sub-agentes (veja [DeepSeek por API key](#deepseek-por-api-key)).
+A checkbox **Sub-agentes do CLI**, em **Agente e modelo**, vem marcada. Desmarcada, o Codebit retira a ferramenta de delegação do Claude Code (`Agent`), desliga os sub-agentes do Codex, bloqueia `invoke_subagent` e `swarm` pelo hook do Antigravity e orienta o agente a fazer todo o trabalho na sessão principal. No Devin só a orientação se aplica, porque o CLI não tem uma chave para isso. O DeepSeek Harness fica sempre sem sub-agentes (veja [DeepSeek por API key](#deepseek-por-api-key)).
 
 Esses são os sub-agentes de cada CLI, decididos pelo próprio agente. Os sub-agentes do Codebit, as profissões e a execução coordenada foram removidos e não voltaram (ADRs [0009](adr/0009-revisor-opcional.md) e [0010](adr/0010-subagentes-nativos.md)).
 
-As chaves ficam cifradas em Secrets como `CODEX_API_KEY` e `CLAUDE_API_KEY`, sem retornar à interface. Elas só são entregues ao processo do agente quando a API é escolhida. A chave do Claude é mapeada para `ANTHROPIC_API_KEY`. `OPENAI_API_KEY` para imagens ou scripts continua separada. **Remover chave de API** desabilita o uso daquela credencial nas próximas sessões. Consultar modelos não comprova saldo ou validade da chave.
+As chaves ficam cifradas em Secrets como `CODEX_API_KEY`, `CLAUDE_API_KEY` e `ANTIGRAVITY_API_KEY`, sem retornar à interface. Elas só são entregues ao processo do agente quando a API é escolhida. A chave do Claude é mapeada para `ANTHROPIC_API_KEY` e a do Antigravity para `GEMINI_API_KEY` apenas em modo API (nas sessões por assinatura, `GEMINI_API_KEY` fica vazia para preservar o login Google AI). `OPENAI_API_KEY` e `GEMINI_API_KEY` para geração de imagens ou scripts continuam separadas. **Remover chave de API** desabilita o uso daquela credencial nas próximas sessões. Consultar modelos não comprova saldo ou validade da chave.
 
 O Codex recebe o provedor por processo via [env_key](https://developers.openai.com/codex/config-reference/); o Claude usa [autenticação por variável de ambiente](https://code.claude.com/docs/en/authentication).
 
@@ -91,10 +91,17 @@ Escolha um modelo explícito para habilitar os esforços que ele anuncia:
 
 - No Codex, **Padrão · Médio**, por exemplo, aplica o padrão anunciado pelo modelo.
 - No Claude, **Padrão do CLI** usa a configuração nativa.
+- Conversas salvas com `fable` reconhecem o Fable disponível no catálogo e seus esforços, incluindo **Muito alto** quando anunciado. Ao selecionar um alias de família do Claude ou enviar a próxima mensagem de uma conversa antiga, o Codebit salva o identificador completo anunciado pelo catálogo. A versão fica fixa: uma consulta posterior que só liste Fable 5.1 não substitui uma seleção de Fable 5.2.
 - No Devin e no Antigravity, o esforço já faz parte da variante do modelo; o seletor de esforço fica vazio.
 - **Padrão do CLI**, no seletor de modelo, mantém a escolha nativa de modelo e esforço.
 
 Modelos manuais, ou sem capacidades anunciadas, continuam disponíveis, com esforço controlado pelo CLI. Um esforço incompatível é limpo ao trocar de modelo. Mudanças de modelo e esforço valem a partir da próxima mensagem e preservam a sessão da tarefa. O modelo padrão de cada agente fica em **Configurações → Agentes**.
+
+Cada tarefa guarda o nome e as capacidades do modelo escolhido. Se ele deixar de aparecer no catálogo, o seletor o mantém como **salvo anteriormente**, sem afirmar que o acesso continua disponível; o CLI valida o acesso ao executar. Alternar entre agentes também preserva o modelo e o esforço escolhidos para cada um. **Padrão do CLI** continua seguindo a configuração nativa.
+
+No Claude, recusas encerram o turno em vez de autorizar uma troca automática de modelo (`switchModelsOnFlag: false`). Se o processo informar outra versão no início ou durante a resposta principal, o Codebit interrompe com um erro que identifica os dois modelos e preserva a seleção. Modelos usados pelos subagentes não alteram o modelo principal. Os modos nativos **default** e **opusplan** mantêm seu comportamento dinâmico.
+
+No Claude, `/compact` e `/context` são enviados diretamente ao CLI, sem acrescentar histórico de outros agentes ou referências de imagens. Eles funcionam mesmo quando o catálogo ou o esforço salvo não pôde ser verificado. O chat mostra o andamento da compactação e permite interrompê-la; esses comandos não iniciam a revisão automática de arquivos.
 
 Integrações: [`model/list` e `turn/start` do Codex App Server](https://learn.chatgpt.com/docs/app-server) e [configuração de modelo e esforço do Claude Code](https://code.claude.com/docs/en/model-config).
 
@@ -120,13 +127,11 @@ O Codebit encontra o Antigravity CLI (`agy`, do Google) em `%LOCALAPPDATA%\agy\b
 irm https://antigravity.google/cli/install.ps1 | iex
 ```
 
-Para fazer login, abra `agy` no terminal e entre com a sua conta Google. O Codebit confere o acesso com `agy models`. O catálogo vem desse mesmo comando, em linhas `id<TAB>nome`; cada variante já traz o esforço no nome, como Gemini 4 Argon (High) ou Claude Opus 5.5 (Low). Como no Devin, não há esforço separado para escolher.
+Para fazer login, abra `agy` no terminal e entre com a sua conta Google. O Codebit confere o acesso e monta o catálogo a partir de `agy models`, agrupando famílias multi-variante (como Gemini 4 Argon, Gemini 4 Hydrogen com `xhigh`, Gemini 3.8 Flash e Claude 5.5) com seletor próprio de **Esforço** e janela de contexto de 1M tokens. O nível da assinatura (por exemplo, **Google AI Ultra**) aparece no medidor de plano da barra de status.
 
-Cada turno roda num processo headless com `--input-format stream-json --output-format stream-json`, retomando a conversa com `--conversation <id>`. **Interromper** encerra o processo, porque o `agy` não tem comando de cancelar; a próxima mensagem retoma a conversa. Imagens anexadas chegam como caminhos de arquivo no texto, e o agente abre o arquivo.
+A sessão mantém um processo persistente via protocolo ACP (`agy acp --add-dir …`), retomando conversas existentes com `session/load`, trocando de modo ao vivo com `session/set_mode` e cancelando turnos em andamento com `session/cancel` antes de encerrar a árvore de processos se necessário. Pensamentos do agente chegam em streaming, comandos e skills nativos aparecem ao digitar `/`, imagens anexadas são enviadas como blocos multimodais junto dos caminhos locais, e imagens geradas pelo sub-agente nativo `image-generator` do `agy` entram automaticamente na galeria da tarefa.
 
-O `agy` 1.4 às vezes encerra um turno já respondido repetindo um erro de API que ele mesmo superou ao tentar de novo, como `API error (attempt 1): UNAVAILABLE (code 503)`, inclusive em turnos seguintes da mesma conversa. Quando a última etapa do turno é a resposta do agente, o Codebit considera o turno concluído. Uma falha que impede a resposta continua aparecendo como erro.
-
-O Antigravity usa as ferramentas internas do Codebit: imagens e redes sociais e Discord. Como o CLI não aceita servidores MCP nem instruções por sessão, o Codebit cria um plugin temporário `codebit` em `antigravity/<id>/.agents/plugins/codebit`, na própria pasta de dados, e passa a pasta `antigravity/<id>` com `--add-dir`. O plugin leva `codebit_images`, `codebit_social` e `codebit_discord`, os servidores stdio e HTTP configurados para `antigravity` ou `both`, as instruções e diretrizes em `rules/AGENTS.md` e um hook `PreToolUse`. Ele é apagado quando a sessão fecha; sobras são removidas quando o Codebit inicia.
+O Antigravity usa as ferramentas internas do Codebit: imagens e redes sociais e Discord. Como o CLI não aceita servidores MCP nem instruções por sessão, o Codebit cria um plugin temporário `codebit` em `antigravity/<id>/.agents/plugins/codebit`, na própria pasta de dados, e passa a pasta `antigravity/<id>` com `--add-dir`. O plugin leva `codebit_images`, `codebit_social` e `codebit_discord`, os servidores stdio e HTTP configurados para `antigravity` ou `both`, as instruções e diretrizes em `rules/AGENTS.md` e os hooks `PreToolUse` e `Stop`. Ele é apagado quando a sessão fecha; sobras são removidas quando o Codebit inicia.
 
 O modo headless do `agy` não consegue perguntar ao usuário e nega comandos e MCP por conta própria. Por isso o Codebit usa `--dangerously-skip-permissions` e deixa a decisão com o hook, que consulta o bridge local antes das ferramentas controladas, conforme o modo abaixo. Se não alcançar o Codebit, a ferramenta é negada. Escrever na pasta do plugin é negado em todos os modos.
 
@@ -177,7 +182,7 @@ Quando o turno termina com comandos ainda rodando, o Codebit não encerra o CLI,
 - **Claude Code:** comandos com `run_in_background`. Quando terminam, o próprio Claude começa um turno para relatar o resultado.
 - **Codex:** comandos que o turno deixou rodando, como um servidor de desenvolvimento. Como o Codex não retoma sozinho, a sessão fecha alguns segundos depois que tudo termina.
 - **Devin:** o protocolo ACP não informa trabalho em segundo plano, então a sessão fecha ao fim do turno.
-- **Antigravity:** cada turno roda num processo próprio, encerrado ao terminar. **Interromper** encerra o processo; a próxima mensagem retoma a conversa com o mesmo identificador.
+- **Antigravity:** comandos assíncronos (`run_command`), workflows (`run_workflow`), sub-agentes (`invoke_subagent`), agendamentos (`schedule`) e `swarm` mantêm o processo `agy acp` aberto em espera (`fullyIdle: false` no hook `Stop`); quando terminam, o próprio Antigravity desperta de forma reativa e entrega o resultado na conversa antes de encerrar a sessão.
 
 ### Conflitos entre conversas
 
@@ -328,6 +333,8 @@ Se o Codex concluir uma imagem sem arquivo, o Codebit espera o fim do turno, ou 
 
 **API OpenAI.** Sem intermediário: o prompt, o tamanho, a qualidade, o fundo e as referências vão como parâmetros da API. Salve uma chave em **Configurações → Imagens**, ou abra o app com `OPENAI_API_KEY` no ambiente. A chave salva é cifrada pelo Windows (Electron safeStorage) e não volta para a interface. A conta da API é separada da assinatura do Codex. O catálogo de GPT Image é cruzado com `/v1/models`; um modelo listado ainda pode depender de acesso e cota. O app não repete sozinho gerações que falham.
 
+**Google (Gemini Image & Imagen 4).** Usa a Gemini API oficial (`generativelanguage.googleapis.com`) com a chave `GEMINI_API_KEY`, cadastrada em **Configurações → Imagens → Google** ou em **Configurações → Secrets** (enviada sempre via cabeçalho `x-goog-api-key` e isolada do login da assinatura Google AI no Antigravity). O catálogo cruza os modelos Gemini Image (Nano Banana / Nano Banana Pro) e Imagen 4 com `GET /v1beta/models`. Os modelos Gemini Image geram e editam imagens com uma ou várias referências anexadas (nos modelos Gemini 3+, **Qualidade** seleciona 1K, 2K ou 4K); os modelos Imagen 4 são voltados à geração texto para imagem. Gera PNG estático opaco.
+
 **ComfyUI.** Inicie o servidor e salve o endereço (padrão `http://127.0.0.1:8188`). **Verificar conexão** consulta os nós e modelos instalados.
 
 - Os presets incluídos usam SDXL para geração e edição; os checkpoints precisam ter nomes identificáveis como SDXL. Para edição, os presets trocam sozinhos para imagem-para-imagem. O ComfyUI usa uma imagem de entrada por vez e não aplica fundo transparente.
@@ -361,7 +368,7 @@ Digite `/` no início da mensagem para abrir a lista de skills e comandos do age
 - **Claude:** comandos e skills anunciados pelo Claude Code, executados como `/nome argumentos`.
 - **Codex:** skills de `skills/list`, inseridas como `$nome` e enviadas ao Codex como skill.
 - **Devin:** skills de `devin skills list` e, depois da primeira mensagem, os comandos anunciados pelo ACP (`/compact`, `/context`…).
-- **Antigravity:** não lista skills nem comandos no Codebit. Os comandos de barra do `agy`, como `/usage`, só funcionam no terminal dele.
+- **Antigravity:** comandos e skills anunciados pelo `agy acp` (`available_commands_update`, como `/plan`, `/boost`, `/teamwork`, `/compact` e skills locais), inseridos como `/nome`. Em **Configurações → Skills**, há também um atalho para importar plugins, skills e MCPs do Claude Code para o Antigravity (`agy plugin import claude`).
 
 Em projetos ainda não confiáveis, a lista só aparece depois da confirmação, porque consultar o CLI carrega as configurações do projeto.
 
@@ -620,7 +627,7 @@ Referências: [API Responses da Venice](https://docs.venice.ai/guides/features/r
 
 **Estrutura:**
 
-- `src/main/agents`: adaptadores de protocolo de cada CLI (Codex App Server, Claude Code stream-json, Devin ACP e Antigravity stream-json). O adaptador do Antigravity cria o plugin temporário com MCPs e instruções; `src/main/agy-hook.ts` encaminha as decisões de ferramentas ao Codebit pelo bridge local.
+- `src/main/agents`: adaptadores de protocolo de cada CLI (Codex App Server, Claude Code stream-json, Devin ACP, DeepSeek ACP e Antigravity ACP). O adaptador do Antigravity combina `agy acp` com o plugin temporário de MCPs e instruções; `src/main/agy-hook.ts` encaminha as decisões de ferramentas ao Codebit pelo bridge local.
 - `src/main/runtime.ts`: sessões, fila, Revisor e execuções rápidas.
 - `src/main/images.ts`: provedores de imagem. `src/main/store.ts`: persistência SQLite.
 - `src/main/bridge.ts` e `src/main/image-mcp.ts`: as pontes MCP internas (`codebit_images`, `codebit_social`, `codebit_discord`). `src/main/discord-tools.ts` define as ferramentas do Discord e o risco de cada chamada; `src/main/discord.ts` faz as chamadas à API.

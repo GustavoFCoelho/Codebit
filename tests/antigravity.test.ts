@@ -18,11 +18,16 @@ import {
   type HookDecision,
   type HookServer,
 } from "../src/main/agents/antigravity";
-import { antigravityModels, probeModels } from "../src/main/agents/catalog";
+import {
+  antigravityModels,
+  probeCommands,
+  probeModels,
+} from "../src/main/agents/catalog";
+import { probeQuota } from "../src/main/agents/quota";
 import { answerHook } from "../src/main/agy-hook";
 import { ImageBridge } from "../src/main/bridge";
 import { checkAuth, discover } from "../src/main/discovery";
-import { mcpFor, nativeMcp } from "../src/main/extensions";
+import { mcpFor, nativeMcp, skills } from "../src/main/extensions";
 import * as processes from "../src/main/process";
 import { Runtime } from "../src/main/runtime";
 import { Store } from "../src/main/store";
@@ -245,6 +250,56 @@ describe("Antigravity: catálogo e descoberta", () => {
     await expect(
       probeModels(installation(["--fixture-models-error"]), await temp()),
     ).rejects.toThrow("Entre com a sua conta Google.");
+    expect(
+      await probeModels(
+        installation(["--fixture-models-grouped"]),
+        await temp(),
+      ),
+    ).toMatchObject([
+      {
+        id: "gemini-4-argon",
+        name: "Gemini 4 Argon",
+        verified: true,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "high",
+        contextWindow: 1_048_576,
+      },
+      {
+        id: "gemini-4-hydrogen",
+        name: "Gemini 4 Hydrogen",
+        verified: true,
+        efforts: ["medium", "high", "xhigh"],
+        defaultEffort: "high",
+        contextWindow: 1_048_576,
+      },
+      {
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        verified: true,
+        efforts: ["low", "high"],
+        defaultEffort: "high",
+      },
+      {
+        id: "gpt-oss-120b-medium",
+        name: "GPT-OSS 120B (Medium)",
+        verified: true,
+        efforts: [],
+      },
+    ]);
+  });
+  it("consulta comandos ACP e nível do plano Google AI Ultra", async () => {
+    const cwd = await temp();
+    const commands = await probeCommands(installation(), cwd);
+    expect(commands).toEqual([
+      { name: "plan", description: "Planeja a entrega", kind: "command" },
+      { name: "boost", description: "Pesquisa profunda", kind: "command" },
+      { name: "compact", description: "Compacta o contexto", kind: "command" },
+    ]);
+    const quota = await probeQuota(installation(), cwd);
+    expect(quota).toMatchObject({
+      plan: "Google AI Ultra",
+      windows: [],
+    });
   });
   it.each([
     { flags: [], auth: "ready" },
@@ -353,6 +408,9 @@ describe("Antigravity: plugin da sessão", () => {
       expect(entry.hooks).toEqual([
         { type: "command", command: ".\\hook.cmd", timeout: 86400 },
       ]);
+      expect(hooks.codebit.Stop).toEqual([
+        { type: "command", command: ".\\hook.cmd", timeout: 30 },
+      ]);
       const cmd = await readFile(join(plugin, "hook.cmd"), "utf8");
       expect(cmd).toContain("set ELECTRON_RUN_AS_NODE=1\r\n");
       expect(cmd).toContain(
@@ -412,6 +470,44 @@ describe("AntigravitySession: decisões do hook", () => {
     ).toEqual({ decision: "allow" });
     expect(inspect).toHaveBeenCalledWith("npm test", false);
     expect(requests(ctx.events)).toEqual([]);
+    expect(
+      await ctx.session.hook(
+        call(
+          "run_command",
+          { CommandLine: "npm test" },
+          { cwd: "D:\\subpasta" },
+        ),
+      ),
+    ).toEqual({ decision: "allow" });
+    expect(inspect).toHaveBeenLastCalledWith("npm test", false, "D:\\subpasta");
+  });
+  it("nativeSubagents=false amplia o matcher e nega invoke_subagent e swarm no hook", async () => {
+    const root = join(await temp(), "plugin-nosub");
+    const noSubTask = {
+      ...task(await temp(), "bypass"),
+      nativeSubagents: false,
+    };
+    writePlugin(root, noSubTask, {}, "", hookServer);
+    const hooks = JSON.parse(
+      await readFile(
+        join(root, ".agents", "plugins", "codebit", "hooks.json"),
+        "utf8",
+      ),
+    );
+    expect(hooks.codebit.PreToolUse[0].matcher).toBe(
+      "run_command|write_file|edit_file|invoke_subagent|swarm",
+    );
+    const ctx = await createSession({
+      mode: "bypass",
+      task: { nativeSubagents: false },
+    });
+    for (const toolName of ["invoke_subagent", "swarm"]) {
+      const decision = await ctx.session.hook(call(toolName, { Role: "Aux" }));
+      expect(decision).toMatchObject({
+        decision: "deny",
+        reason: expect.stringContaining("Sub-agentes do CLI estão desativados"),
+      });
+    }
   });
   it.each(["accept", "decline"] as const)(
     "bypass mostra o alcance e aplica %s",
@@ -579,8 +675,8 @@ describe("AntigravitySession: decisões do hook", () => {
   });
 });
 
-describe("AntigravitySession: stream-json real", () => {
-  it("mapeia init, deltas, ferramentas, arquivos, resultados e o contexto da última resposta", async () => {
+describe("AntigravitySession: protocolo ACP", () => {
+  it("mapeia sessão, deltas, ferramentas, arquivos, resultados e o contexto de 1M tokens", async () => {
     const ctx = await createSession();
     await completed(ctx, "STREAM");
     expect(ctx.events.filter((e) => e.type === "native")).toEqual([
@@ -610,36 +706,50 @@ describe("AntigravitySession: stream-json real", () => {
       { type: "outcome", id: "7", ok: true },
     ]);
     expect(ctx.events.filter((e) => e.type === "usage")).toEqual([
-      { type: "usage", used: 7409 },
+      { type: "usage", used: 7409, size: 1048576 },
+    ]);
+    expect(ctx.events.filter((e) => e.type === "commands")).toEqual([
+      {
+        type: "commands",
+        commands: [
+          { name: "plan", description: "Planeja a entrega", kind: "command" },
+          { name: "boost", description: "Pesquisa profunda", kind: "command" },
+          { name: "compact", description: "Compacta o contexto", kind: "command" },
+        ],
+      },
     ]);
     expect(ctx.events.at(-1)).toEqual({ type: "done" });
   });
+  it("transmite pensamentos em streaming e troca o modo ao vivo via session/set_mode", async () => {
+    const ctx = await createSession({ mode: "plan", hook: true });
+    await completed(ctx, "THINK");
+    expect(ctx.events.filter((e) => e.type === "thought")).toEqual([
+      { type: "thought", text: "Lendo o pedido." },
+      { type: "thought", text: "\n\nVou responder." },
+    ]);
+    await ctx.session.setMode("bypass");
+    const trace = JSON.parse(await readFile(ctx.trace, "utf8"));
+    expect(trace.mode).toBe("accept-edits");
+    const hooks = JSON.parse(
+      await readFile(
+        join(ctx.host.dir, ".agents", "plugins", "codebit", "hooks.json"),
+        "utf8",
+      ),
+    );
+    expect(hooks.codebit.PreToolUse[0].matcher).toBe(
+      "run_command|write_file|edit_file",
+    );
+  });
   it.each([
-    { mode: "plan", hook: false, permissions: ["--mode", "plan"] },
-    { mode: "execute", hook: false, permissions: ["--mode", "accept-edits"] },
-    {
-      mode: "bypass",
-      hook: false,
-      permissions: ["--dangerously-skip-permissions"],
-    },
-    {
-      mode: "plan",
-      hook: true,
-      permissions: ["--mode", "plan", "--dangerously-skip-permissions"],
-    },
-    {
-      mode: "execute",
-      hook: true,
-      permissions: ["--dangerously-skip-permissions"],
-    },
-    {
-      mode: "bypass",
-      hook: true,
-      permissions: ["--dangerously-skip-permissions"],
-    },
+    { mode: "plan", hook: false, acpMode: "plan", skip: false },
+    { mode: "execute", hook: false, acpMode: "accept-edits", skip: false },
+    { mode: "bypass", hook: false, acpMode: "accept-edits", skip: true },
+    { mode: "plan", hook: true, acpMode: "plan", skip: true },
+    { mode: "execute", hook: true, acpMode: "accept-edits", skip: true },
+    { mode: "bypass", hook: true, acpMode: "accept-edits", skip: true },
   ] as const)(
-    "argumentos de $mode, hook=$hook e retomada preservam o protocolo e o modelo",
-    async ({ mode, hook, permissions }) => {
+    "configuração ACP de $mode, hook=$hook e retomada preservam o protocolo, o modelo e ignoram replay",
+    async ({ mode, hook, acpMode, skip }) => {
       const ctx = await createSession({
         mode,
         hook,
@@ -652,24 +762,20 @@ describe("AntigravitySession: stream-json real", () => {
       await completed(ctx, "OPTIONS");
       const trace = JSON.parse(await readFile(ctx.trace, "utf8"));
       expect(trace.argv).toEqual([
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
+        "acp",
         "--add-dir",
         ctx.host.dir,
-        ...permissions,
-        "--conversation",
-        conversation,
-        "--model",
-        "gemini-4-argon-medium",
-        "--effort",
-        "high",
+        ...(skip ? ["--dangerously-skip-permissions"] : []),
       ]);
-      expect(trace.input).toEqual({
-        event: "user",
-        message: { content: "OPTIONS" },
+      expect(trace).toMatchObject({
+        sessionId: conversation,
+        resumed: true,
+        mode: acpMode,
+        model: "gemini-4-argon",
+        effort: "high",
+        prompt: [{ type: "text", text: "OPTIONS" }],
       });
+      expect(reply(ctx.events)).not.toContain("REPLAY_IGNORADO");
       expect(ctx.events.filter((e) => e.type === "native")).toEqual([]);
       if (hook)
         expect(trace.hook).toEqual({
@@ -680,24 +786,31 @@ describe("AntigravitySession: stream-json real", () => {
         });
     },
   );
-  it("envia anexos como caminhos em texto, distinguindo imagens de outros arquivos", async () => {
+  it("envia anexos de imagem como blocos multimodais base64 junto aos caminhos em texto", async () => {
     const ctx = await createSession();
     const image = join(ctx.root, "referência.PNG");
     const file = join(ctx.root, "dados.txt");
-    await completed(ctx, "ECHO confira", [image, file]);
-    const input = JSON.parse(await readFile(ctx.trace, "utf8")).input;
-    expect(input.event).toBe("user");
-    expect(typeof input.message.content).toBe("string");
-    expect(input.message.content).toContain(
-      `Imagem anexada pelo usuário: ${image}`,
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8uoAAAAASUVORK5CYII=",
+      "base64",
     );
-    expect(input.message.content).toContain(
+    await writeFile(image, pngBytes);
+    await writeFile(file, "conteúdo");
+    await completed(ctx, "ECHO confira", [image, file]);
+    const prompt = JSON.parse(await readFile(ctx.trace, "utf8")).prompt;
+    expect(prompt).toHaveLength(2);
+    expect(prompt[0].type).toBe("text");
+    expect(prompt[0].text).toContain(`Imagem anexada pelo usuário: ${image}`);
+    expect(prompt[0].text).toContain(
       "para editá-la com codebit_images, use esse caminho.",
     );
-    expect(input.message.content).toContain(
-      `Arquivo anexado pelo usuário: ${file}`,
-    );
-    expect(reply(ctx.events)).toBe(input.message.content);
+    expect(prompt[0].text).toContain(`Arquivo anexado pelo usuário: ${file}`);
+    expect(prompt[1]).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: pngBytes.toString("base64"),
+    });
+    expect(reply(ctx.events)).toBe(prompt[0].text);
   });
   it("plan publica o arquivo Markdown da conversa com seu texto e caminho", async () => {
     const home = await isolatedHome();
@@ -797,6 +910,95 @@ describe("AntigravitySession: stream-json real", () => {
     expect(
       ctx.events.some((e) => e.type === "done" || e.type === "error"),
     ).toBe(false);
+  });
+  it("rastreia sub-agentes, timers, swarm e tarefas em segundo plano e encerra via Stop fullyIdle", async () => {
+    const ctx = await createSession({ hook: true });
+    await completed(ctx, "olá");
+    const receive = (update: any) =>
+      (ctx.session as any).receive({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: conversation, update },
+      });
+    // image-generator runs synchronously and must NOT keep the session parked.
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "img-sync",
+      name: "invoke_subagent",
+      status: "completed",
+      rawInput: { TypeName: "image-generator", Prompt: "Logo" },
+      rawOutput: "No file",
+    });
+    expect(ctx.events.filter((e) => e.type === "background")).toEqual([]);
+    // research subagent, non-daemon schedule, daemon schedule (ignored), and swarm worker:
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "sub-1",
+      name: "invoke_subagent",
+      status: "completed",
+      rawInput: { TypeName: "research", Role: "Pesquisador" },
+      rawOutput: '{"conversationId":"sub-conv-1"}',
+    });
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "sched-daemon",
+      name: "schedule",
+      status: "completed",
+      rawInput: { CronExpression: "*/5 * * * *", IsDaemon: true, Prompt: "Ping" },
+      rawOutput: "Scheduled daemon",
+    });
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      status: "completed",
+      rawInput: { DurationSeconds: 10, Prompt: "Wakeup" },
+      rawOutput: "Tool is running as a background task with task id: timer-1",
+    });
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "swarm-1",
+      name: "swarm",
+      status: "completed",
+      rawInput: { action: "add", name: "autor", brief: "Implemente" },
+      rawOutput: "Added worker autor",
+    });
+    expect(
+      ctx.events.filter((e) => e.type === "background").map((e) => e.count),
+    ).toEqual([1, 2, 3]);
+    // Killing subagent and swarm worker decrements count:
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "sub-kill",
+      name: "manage_subagents",
+      status: "completed",
+      rawInput: { Action: "kill", ConversationIds: ["sub-conv-1"] },
+    });
+    receive({
+      sessionUpdate: "tool_call",
+      toolCallId: "swarm-kill",
+      name: "swarm",
+      status: "completed",
+      rawInput: { action: "kill", name: "autor" },
+    });
+    expect(ctx.events.filter((e) => e.type === "background").at(-1)).toEqual({
+      type: "background",
+      count: 1,
+    });
+    // Final Stop hook with fullyIdle: true clears remaining background hold & items:
+    expect(
+      await ctx.session.hook({
+        hookEventName: "Stop",
+        conversationId: conversation,
+        fullyIdle: true,
+        finalModelOutput: "Timer disparou.",
+      }),
+    ).toEqual({ decision: "allow" });
+    expect(ctx.events.filter((e) => e.type === "background").at(-1)).toEqual({
+      type: "background",
+      count: 0,
+    });
+    expect(ctx.events.at(-1)).toEqual({ type: "done" });
   });
   it("close remove o plugin depois que o CLI sai e libera o host", async () => {
     const ctx = await createSession();
@@ -914,6 +1116,22 @@ describe("answerHook: transporte HTTP", () => {
     expect(args.Arguments.list[0]).toBe(long.slice(0, 20000) + "…");
     expect(args.Arguments.list.slice(1)).toEqual(Array(199).fill("item"));
     expect(seen[0].body.conversationId).toBe(conversation);
+    const longReply = "b".repeat(35000);
+    expect(
+      await invokeHook(
+        {
+          hookEventName: "Stop",
+          conversationId: conversation,
+          fullyIdle: true,
+          finalModelOutput: longReply,
+        },
+        {
+          CODEBIT_HOOK_URL: http.url,
+          CODEBIT_HOOK_TOKEN: "fixture-token",
+        },
+      ),
+    ).toEqual({ decision: "allow" });
+    expect(seen[1].body.finalModelOutput).toBe(longReply);
   });
   it.each([
     { status: 403, body: '{"error":"credencial revogada"}' },
@@ -1009,11 +1227,23 @@ describe("Antigravity: bridge e Runtime", () => {
       });
     }
     expect(hookTool).toHaveBeenCalledTimes(1);
+    const stopBody = {
+      hookEventName: "Stop",
+      conversationId: conversation,
+      fullyIdle: false,
+    };
+    const stopRes = await post(
+      env.CODEBIT_TOOL_URL,
+      env.CODEBIT_TOOL_TOKEN,
+      stopBody,
+    );
+    expect(stopRes.status).toBe(200);
+    expect(hookTool).toHaveBeenCalledWith("session-key", stopBody);
     bridge.revoke("session-key");
     expect(
       (await post(env.CODEBIT_TOOL_URL, env.CODEBIT_TOOL_TOKEN, body)).status,
     ).toBe(403);
-    expect(hookTool).toHaveBeenCalledTimes(1);
+    expect(hookTool).toHaveBeenCalledTimes(2);
   });
   async function runtime() {
     const root = await temp();
@@ -1079,7 +1309,7 @@ describe("Antigravity: bridge e Runtime", () => {
     expect(entries.filter((e) => e.kind === "error")).toEqual([]);
     expect(rt.task(currentTask.id)).toMatchObject({
       nativeId: conversation,
-      context: { used: 7409 },
+      context: { used: 7409, size: 1048576 },
     });
     expect(hookKeys).toHaveLength(1);
     expect(hookKeys[0]).not.toBe(currentTask.id);
@@ -1164,6 +1394,127 @@ describe("Antigravity: bridge e Runtime", () => {
       false,
     );
   });
+  it("publica na galeria imagens salvas pelo sub-agente image-generator e importa plugins do Claude", async () => {
+    const { rt, store } = await runtime();
+    const currentTask = await rt.createTask({
+      title: "Galeria",
+      agent: "antigravity",
+    });
+    await rt.send(currentTask.id, "IMAGEGEN");
+    await vi.waitFor(
+      () => expect(store.artifacts(currentTask.id)).toHaveLength(1),
+      { timeout: 5000 },
+    );
+    await vi.waitFor(
+      () => expect(rt.task(currentTask.id).status).toBe("idle"),
+      { timeout: 5000 },
+    );
+    expect(store.artifacts(currentTask.id)[0]).toMatchObject({
+      provider: "google",
+      model: "image-generator",
+      prompt: "Um banner espacial",
+    });
+    expect(
+      store.entries(currentTask.id).some((e) => e.kind === "image"),
+    ).toBe(true);
+    const imported = await rt.importClaudeToAntigravity(currentTask.cwd);
+    expect(imported.message).toContain("Importados 2 plugins e 3 skills");
+  });
+  it("mantém a sessão em standby durante execução em segundo plano, ignora Stop de sub-agentes filhos e entrega o turno reativo", async () => {
+    const { rt, store, hookKeys, revoke } = await runtime();
+    const currentTask = await rt.createTask({
+      title: "Standby Workflow",
+      agent: "antigravity",
+    });
+    await rt.send(currentTask.id, "BACKGROUND");
+    await vi.waitFor(
+      () => {
+        const t = rt.task(currentTask.id);
+        expect(t.status).toBe("idle");
+        expect(t.background).toBe(1);
+      },
+      { timeout: 5000 },
+    );
+    expect((rt as any).sessions.has(currentTask.id)).toBe(true);
+    expect(hookKeys).toHaveLength(1);
+    const plugin = join(store.root, "antigravity", hookKeys[0]);
+    expect(existsSync(plugin)).toBe(true);
+    expect(revoke).not.toHaveBeenCalled();
+
+    await vi.waitFor(
+      () => {
+        const replies = store
+          .entries(currentTask.id)
+          .filter((e) => e.kind === "assistant")
+          .map((e) => e.text);
+        expect(replies).toEqual(["iniciado", "concluído em segundo plano"]);
+        expect((rt as any).sessions.has(currentTask.id)).toBe(false);
+      },
+      { timeout: 5000 },
+    );
+    const entries = store.entries(currentTask.id);
+    expect(
+      entries.filter((e) => e.kind === "thought").map((e) => e.text),
+    ).toContain("Analisando retorno do workflow.");
+    expect(
+      entries.filter((e) => e.kind === "activity").map((e) => ({
+        text: e.text,
+        ok: e.ok,
+      })),
+    ).toEqual([
+      { text: "run_workflow · Pipeline assíncrono", ok: true },
+      { text: "write_file · src/wakeup.ts", ok: true },
+    ]);
+    expect(
+      entries.some((e) => e.text.includes("SUBAGENT_INTERNAL")),
+    ).toBe(false);
+    expect(rt.task(currentTask.id).status).toBe("idle");
+    expect(rt.task(currentTask.id).background).toBeUndefined();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(hookKeys[0]));
+    expect(existsSync(plugin)).toBe(false);
+  });
+  it("reutiliza a mesma sessão aberta em standby na próxima mensagem e encerra tudo ao interromper", async () => {
+    const { rt, store, hookKeys, revoke } = await runtime();
+    const currentTask = await rt.createTask({
+      title: "Standby Interativo",
+      agent: "antigravity",
+    });
+    await rt.send(currentTask.id, "BGWAIT");
+    await vi.waitFor(
+      () => {
+        const t = rt.task(currentTask.id);
+        expect(t.status).toBe("idle");
+        expect(t.background).toBe(1);
+      },
+      { timeout: 5000 },
+    );
+    expect((rt as any).sessions.has(currentTask.id)).toBe(true);
+    expect(hookKeys).toHaveLength(1);
+    const plugin = join(store.root, "antigravity", hookKeys[0]);
+    expect(existsSync(plugin)).toBe(true);
+
+    await rt.send(currentTask.id, "BGWAIT COUNT");
+    await vi.waitFor(
+      () => {
+        const replies = store
+          .entries(currentTask.id)
+          .filter((e) => e.kind === "assistant")
+          .map((e) => e.text);
+        expect(replies.at(-1)).toBe("mensagens:2");
+        expect(rt.task(currentTask.id).status).toBe("idle");
+      },
+      { timeout: 5000 },
+    );
+    expect(hookKeys).toHaveLength(1);
+    expect((rt as any).sessions.has(currentTask.id)).toBe(true);
+
+    await rt.interrupt(currentTask.id);
+    expect((rt as any).sessions.has(currentTask.id)).toBe(false);
+    expect(rt.task(currentTask.id).status).toBe("interrupted");
+    expect(rt.task(currentTask.id).background).toBeUndefined();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(hookKeys[0]));
+    expect(existsSync(plugin)).toBe(false);
+  });
 });
 
 describe("Antigravity: extensões", () => {
@@ -1230,5 +1581,41 @@ describe("Antigravity: extensões", () => {
       { name: "probe", agent: "antigravity", source: path },
       { name: "images", agent: "antigravity", source: path },
     ]);
+    const project = await temp();
+    const skillFile = join(
+      project,
+      ".agents",
+      "skills",
+      "validar-codebit",
+      "SKILL.md",
+    );
+    await mkdir(join(skillFile, ".."), { recursive: true });
+    await writeFile(
+      skillFile,
+      "---\nname: validar-codebit\ndescription: Valida o repositório\n---\n",
+    );
+    const projectMcp = join(project, ".agents", "mcp_config.json");
+    await writeFile(
+      projectMcp,
+      JSON.stringify({ mcpServers: { workspace_srv: { command: "node" } } }),
+    );
+    expect(
+      (await skills(project)).filter((s) => s.agent === "antigravity"),
+    ).toEqual([
+      {
+        name: "validar-codebit",
+        description: "Valida o repositório",
+        path: skillFile,
+        agent: "antigravity",
+        source: "Projeto",
+      },
+    ]);
+    expect(
+      (await nativeMcp(project)).filter((row) => row.agent === "antigravity"),
+    ).toContainEqual({
+      name: "workspace_srv",
+      agent: "antigravity",
+      source: projectMcp,
+    });
   });
 });

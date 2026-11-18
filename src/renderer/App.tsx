@@ -57,6 +57,7 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { selectedTaskModel } from "../shared/models";
 import type {
   AgentCommand,
   AgentId,
@@ -576,6 +577,7 @@ export default function App() {
     task?.images.provider,
     snapshot?.agents.find((a) => a.id === "codex")?.selected?.path,
     snapshot?.settings.hasOpenAIKey,
+    snapshot?.secrets.some((s) => s.name === "GEMINI_API_KEY"),
     snapshot?.secrets.some((s) => s.name === "VENICE_API_KEY"),
     snapshot?.settings.comfyUrl,
     JSON.stringify(snapshot?.settings.workflows),
@@ -591,7 +593,7 @@ export default function App() {
   const locked = !!active || !!task?.background;
   // The chat's own sub-agents, or the default from the settings.
   const selectedInfo = snapshot?.agents.find((a) => a.id === task?.agent);
-  const selectedModel = selectedInfo?.models.find((m) => m.id === task?.model);
+  const selectedModel = task ? selectedTaskModel(task, selectedInfo?.models) : undefined;
   const efforts = selectedModel?.efforts || [];
   // What the composer chips show.
   // The chips stay short; their titles and popovers carry the rest.
@@ -684,8 +686,7 @@ export default function App() {
       setCommands({ key, list: [], error: (e as Error).message });
     }
   }
-  // Codex invokes skills with $name; Claude and Devin run /name. Antigravity
-  // lists none: its slash commands only work in its own terminal.
+  // Codex invokes skills with $name; Claude, Devin and Antigravity run /name.
   function chooseCommand(c: AgentCommand) {
     setDraft(`${task && codexCli(task.agent) ? "$" : "/"}${c.name} `);
   }
@@ -1811,7 +1812,9 @@ export default function App() {
                               ))}
                             </select>
                           </label>
-                          {(task.agent === "codex" || task.agent === "claude") && (
+                          {(task.agent === "codex" ||
+                            task.agent === "claude" ||
+                            task.agent === "antigravity") && (
                             <div>
                               <label className="checkbox">
                                 <input
@@ -1826,7 +1829,15 @@ export default function App() {
                                 {tr("Priorizar API")}
                               </label>
                               <p className="help">{tr("Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.")}</p>
-                              {!snapshot?.secrets.some((s) => s.name === (task.agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY")) && (
+                              {!snapshot?.secrets.some(
+                                (s) =>
+                                  s.name ===
+                                  (task.agent === "codex"
+                                    ? "CODEX_API_KEY"
+                                    : task.agent === "claude"
+                                      ? "CLAUDE_API_KEY"
+                                      : "ANTIGRAVITY_API_KEY"),
+                              ) && (
                                 <p className="help">{tr("Cadastre a chave deste agente em Configurações → Agentes para usar a API.")}</p>
                               )}
                               {task.agentAccess?.agent === task.agent && <p className="help">
@@ -1907,7 +1918,7 @@ export default function App() {
                                     (m) => m.id === task.model,
                                   ) && (
                                     <option value={task.model}>
-                                      {task.model} · {tr("manual")}
+                                      {selectedModel?.name || task.model} · {selectedModel ? tr("salvo anteriormente") : tr("manual")}
                                     </option>
                                   )}
                                 <option value="__manual">
@@ -2061,12 +2072,18 @@ export default function App() {
                                       outputFormat: "png",
                                       frameCount: undefined,
                                       frameDurationMs: undefined,
+                                      ...(e.target.value === "google" ||
+                                      e.target.value === "comfyui"
+                                        ? { background: "auto" as const }
+                                        : {}),
                                       model:
                                         e.target.value === "codex"
                                           ? "gpt-image"
                                           : e.target.value === "openai"
                                             ? "gpt-image-2.6-flare"
-                                            : "",
+                                            : e.target.value === "google"
+                                              ? "gemini-3-pro-image-preview"
+                                              : "",
                                       inputImage: undefined,
                                       workflow: "sdxl-text",
                                     },
@@ -2079,6 +2096,9 @@ export default function App() {
                               </option>
                               <option value="openai">
                                 OpenAI · {tr("Chave da API")}
+                              </option>
+                              <option value="google">
+                                Google · {tr("Chave da API")}
                               </option>
                               <option value="comfyui">
                                 ComfyUI · {tr("Local")}

@@ -2,6 +2,26 @@
 
 Ambiente: Windows 10 x64, Node 22.18, Electron 44.4.5. Data: 25/09/2026.
 
+## 13/11/2026 — MiniMax H3 Image local
+
+- **Máquina:** RTX 3060 de 12 GB, Ryzen 5 5600X e 32 GB de RAM. Instalação em `D:\AI\ComfyUI`, executada pelo terminal e por APIs locais, sem Computer Use nesta etapa.
+- **Atualizações:** ComfyUI 0.44.0 → 0.45.0; ComfyUI-GGUF do fork leejet `373048b` → `ff8d486`; templates 0.11.103 → 0.11.105. Versões dos subpacotes, fontes e instruções estão em [LOCAL-MINIMAX.md](LOCAL-MINIMAX.md). `pip check` passou.
+- **Pesos:** DiT Q3_K_M, codificador Qwen3-VL-32B Q3_K_M e VAE FP16, 22,08 GB no total, com revisões fixadas e SHA-256 verificados. Metadados de seis passos PDD presentes no DiT.
+- **Compatibilidade:** a tentativa inicial identificou uma exigência indevida de mmproj separado. O codificador já inclui os pesos visuais nativos. Uma correção local de oito linhas no carregador permite essa estrutura; o teste de regressão com dependências simuladas passou para formato nativo, Qwen3/Qwen2 padrão e erro de pesos visuais ausentes.
+- **Geração real:** o MCP `codebit_images` confirmou MiniMax Q3 e preservação do prompt. 1024 × 1024 concluiu em 108,984 s; 2048 × 2048 em 110,263 s. Ambos usaram seed 42, seis passos, Euler/simple e CFG 1. O texto “MINIMAX H3” e três flores apareceram nas duas imagens.
+- **Limite observado:** pico de RAM total de 31,33 GiB, com mínimo de 0,60 GiB disponível em 2048; pico de VRAM de 11.798 MiB considerando as duas execuções. Amostragem a cada cinco segundos, incluindo outros aplicativos. Os tempos incluem carregamento e não constituem benchmark estatístico.
+- **Entrega:** imagens, grafos API, manifesto de pesos, patch e medições em `output/minimax-h3`. Workflow MiniMax registrado no Codebit, mantendo os três workflows Qwen anteriores. A tarefa ficou em 1024 × 1024; a resolução 2048 está no grafo API exportado. O servidor segue disponível, com modelos descarregados após o teste.
+
+## 13/11/2026 — identificação do Fable e preservação da seleção
+
+- **Evidência local:** Claude Code nativo 2.1.322 anuncia Fable 5.1 e `claude-fable-5-2` no catálogo; `--model fable` informou `claude-fable-5-2` em um `/context` isolado. Os históricos consultados confirmaram uso anterior do 5.2. Não foi reproduzida uma troca real para 5.1 nesses históricos.
+- **Correção:** aliases de família do Claude são convertidos ao ID completo anunciado ao selecionar/enviar; modelo e esforço são preservados por agente. A tarefa guarda os dados do modelo para manter a seleção visível quando ele não aparece no catálogo. Catálogos novos não reescrevem a versão salva.
+- **Proteção:** aliases sem versão identificada não iniciam uma geração. Uma seleção alterada durante a verificação exige novo envio. O adaptador do Claude encerra a execução se o processo informar um modelo diferente da seleção principal, inclusive durante o streaming, sem confundir modelos dos subagentes.
+- **Recusas:** `switchModelsOnFlag: false` conserva a recusa em modo headless; a configuração é apenas do processo aberto pelo Codebit. Referência: [configuração oficial de modelos](https://code.claude.com/docs/en/model-config#ask-before-switching).
+- **Validação:** 340 testes em 27 arquivos passaram; `npm run build` e `git diff --check` passaram. Testes cobrem catálogo retornando apenas 5.1 depois de selecionar 5.2, persistência, retomada, troca de agentes e rejeição de substituições no início/durante a resposta.
+- **Electron com Claude real:** `CODEBIT_TEST_NATIVE_CLAUDE=1 npx playwright test tests/e2e/fable-native.spec.ts` passou. A interface reconheceu o alias salvo, selecionou 5.2, preservou modelo/esforço após atualizar o catálogo e alternar de agente, e continuou responsiva após `/compact` numa conversa vazia. Não houve geração paga nesse teste; os cenários de substituição do modelo usam o CLI de teste.
+- **Aplicação:** build disponível em `dist`; o processo principal aberto precisa ser reiniciado pelo aviso **App atualizado · Reiniciar**. Sessões reais em andamento foram preservadas. Nenhum CLI foi atualizado nesta correção.
+
 ## 24/10/2026 — input lag em conversas com 10 mil entradas
 
 - **Reprodução:** a consulta somente leitura ao banco local encontrou conversas de até 10.388 entradas. O teste anterior cobria 900; ampliado para 10.000, mediu 25,8 ms por tecla antes da correção, acima do limite de 10 ms.

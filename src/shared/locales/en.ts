@@ -1,4 +1,25 @@
 export const en: Record<string, string> = {
+  "Motor local e modelos GGUF": "Local engine and GGUF models",
+  "O Codebit gerencia o llama.cpp. O Codex CLI executa as ferramentas, sem login na OpenAI. Use um modelo de instruções com suporte a ferramentas.": "Codebit manages llama.cpp. The Codex CLI runs tools without an OpenAI login. Use an instruction model with tool support.",
+  "Motor não instalado": "Engine not installed",
+  "Instalar motor GPU (Vulkan)": "Install GPU engine (Vulkan)",
+  "Instalar motor CPU": "Install CPU engine",
+  "Selecionar llama-server.exe": "Select llama-server.exe",
+  "Contexto (tokens)": "Context (tokens)",
+  "Camadas na GPU (0 = CPU)": "GPU layers (0 = CPU)",
+  "Contextos maiores consomem mais memória. Configure camadas GPU após instalar o motor Vulkan; 999 tenta carregar todas na GPU.": "Larger contexts use more memory. Configure GPU layers after installing the Vulkan engine; 999 attempts to load all layers on the GPU.",
+  "Salvar configuração local": "Save local configuration",
+  "Motor em execução": "Engine running",
+  "Motor parado; inicia ao enviar uma mensagem": "Engine stopped; starts when you send a message",
+  "Parar motor local": "Stop local engine",
+  "Encerre as sessões locais antes de trocar o modelo ou parar o motor. A memória é liberada quando a última sessão fecha.": "Close local sessions before switching models or stopping the engine. Memory is released when the last session closes.",
+  "Importar GGUF existente": "Import existing GGUF",
+  "Remover da lista (preservar arquivo)": "Remove from list (keep file)",
+  "URL HTTPS do GGUF": "GGUF HTTPS URL",
+  "SHA-256 esperado": "Expected SHA-256",
+  "Baixar modelo": "Download model",
+  "Cancelar download": "Cancel download",
+  "salvo anteriormente": "previously saved",
   "Priorizar API": "Prioritize API",
   "Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.":
     "Unchecked: use the subscription, switching to the API when its quota runs out. Checked: use the API from the start. API usage is billed separately.",
@@ -485,4 +506,6 @@ export const en: Record<string, string> = {
     "{count} commands are still running in the background. The session stays open until they finish.",
   "Cada tarefa pode trocar de modo depois, abaixo da conversa. Em Bypass, o agente executa comandos e altera arquivos sem pedir permissão.":
     "Each task can change mode later, below the chat. In Bypass, the agent runs commands and edits files without asking permission.",
+  "Importar plugins e skills do Claude para o Antigravity":
+    "Import Claude plugins and skills into Antigravity",
 };

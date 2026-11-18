@@ -1,6 +1,15 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { AppEvent } from "../shared/types";
 const allowed = new Set([
+  "local.state",
+  "local.configure",
+  "local.enginePath",
+  "local.install",
+  "local.import",
+  "local.download",
+  "local.remove",
+  "local.stop",
+  "local.cancel",
   "voice.state",
   "voice.probe",
   "voice.configure",

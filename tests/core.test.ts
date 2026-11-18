@@ -714,6 +714,21 @@ describe("trabalho em segundo plano", () => {
     expect(rt.task(t.id).status).toBe("idle");
     expect(rt.task(t.id).background).toBeUndefined();
   });
+  it("Antigravity: a sessão continua aberta em standby e relata quando termina", async () => {
+    const rt = await runtime(["antigravity"]);
+    rt.quietMs = 50;
+    const t = await rt.createTask({ title: "Standby", agent: "antigravity" });
+    await rt.send(t.id, "BACKGROUND");
+    await parked(rt, t.id, 1);
+    expect(open(rt, t.id)).toBe(true);
+    expect(lastReply(rt, t.id).text).toBe("iniciado");
+    await eventually(
+      () => lastReply(rt, t.id).text === "concluído em segundo plano",
+    );
+    await eventually(() => !open(rt, t.id));
+    expect(rt.task(t.id).status).toBe("idle");
+    expect(rt.task(t.id).background).toBeUndefined();
+  });
   it("Codex: a thread de um sub-agente não encerra nem preenche a conversa", async () => {
     const rt = await runtime(["codex"]);
     const t = await rt.createTask({ title: "Filho", agent: "codex" });

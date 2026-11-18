@@ -10,16 +10,41 @@ import type {
 import { agentNames, codexCli } from "../shared/types";
 export async function skills(cwd?: string): Promise<SkillInfo[]> {
   const result: SkillInfo[] = [];
-  for (const agent of ["codex", "claude"] as AgentId[]) {
-    const roots = [
-      join(homedir(), `.${agent}`, "skills"),
-      ...(cwd
+  const seen = new Set<string>();
+  const pluginSkillRoots = async (pluginsDir: string) => {
+    try {
+      const entries = await readdir(pluginsDir, { withFileTypes: true });
+      return entries
+        .filter((e) => e.isDirectory())
+        .map((e) => join(pluginsDir, e.name, "skills"));
+    } catch {
+      return [];
+    }
+  };
+  const agyPluginRoots = [
+    ...(await pluginSkillRoots(join(homedir(), ".gemini", "config", "plugins"))),
+    ...(await pluginSkillRoots(
+      join(homedir(), ".gemini", "antigravity-cli", "plugins"),
+    )),
+  ];
+  for (const agent of ["codex", "claude", "antigravity"] as AgentId[]) {
+    const roots =
+      agent === "antigravity"
         ? [
-            join(cwd, `.${agent}`, "skills"),
-            ...(agent === "codex" ? [join(cwd, ".agents", "skills")] : []),
+            join(homedir(), ".gemini", "config", "skills"),
+            join(homedir(), ".gemini", "antigravity-cli", "skills"),
+            ...agyPluginRoots,
+            ...(cwd ? [join(cwd, ".agents", "skills")] : []),
           ]
-        : []),
-    ];
+        : [
+            join(homedir(), `.${agent}`, "skills"),
+            ...(cwd
+              ? [
+                  join(cwd, `.${agent}`, "skills"),
+                  ...(agent === "codex" ? [join(cwd, ".agents", "skills")] : []),
+                ]
+              : []),
+          ];
     async function walk(root: string, depth = 0) {
       if (depth > 2) return;
       try {
@@ -29,6 +54,9 @@ export async function skills(cwd?: string): Promise<SkillInfo[]> {
               path = join(folder, "SKILL.md");
             try {
               const text = await readFile(path, "utf8");
+              const key = `${agent}:${path}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
               const desc =
                 /^description:\s*["']?(.*)$/m
                   .exec(text)?.[1]
@@ -65,7 +93,17 @@ export async function nativeMcp(cwd?: string) {
       "antigravity",
       false,
     ],
-    ...(cwd ? [[join(cwd, ".mcp.json"), "claude", false]] : []),
+    [
+      join(homedir(), ".gemini", "antigravity-cli", "mcp_config.json"),
+      "antigravity",
+      false,
+    ],
+    ...(cwd
+      ? [
+          [join(cwd, ".mcp.json"), "claude", false],
+          [join(cwd, ".agents", "mcp_config.json"), "antigravity", false],
+        ]
+      : []),
   ] as [string, string, boolean][]) {
     try {
       const raw = await readFile(path, "utf8");

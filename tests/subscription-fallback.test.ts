@@ -210,6 +210,11 @@ describe("subscription/API routing", () => {
   });
   it("recognizes only explicit quota exhaustion and isolates auth environment", () => {
     expect(quotaFailure("other", "usageLimitExceeded")).toBe(true);
+    expect(
+      quotaFailure(
+        "TerminalQuotaError: You have exhausted your capacity on this model.",
+      ),
+    ).toBe(true);
     for (const text of [
       "HTTP 429",
       "model at capacity",
@@ -221,7 +226,9 @@ describe("subscription/API routing", () => {
     const values = {
       CODEX_API_KEY: "test-codex",
       CLAUDE_API_KEY: "test-claude",
+      ANTIGRAVITY_API_KEY: "test-agy",
       ANTHROPIC_API_KEY: "other",
+      GEMINI_API_KEY: "image-key",
       PROJETO: "project",
     };
     expect(agentSessionEnv("codex", values, "subscription").CODEX_API_KEY).toBe(
@@ -230,11 +237,24 @@ describe("subscription/API routing", () => {
     expect(
       agentSessionEnv("claude", values, "subscription").ANTHROPIC_API_KEY,
     ).toBe("");
+    expect(
+      agentSessionEnv("antigravity", values, "subscription"),
+    ).toMatchObject({
+      GEMINI_API_KEY: "",
+      ANTIGRAVITY_API_KEY: "",
+      PROJETO: "project",
+    });
     expect(agentSessionEnv("claude", values, "api")).toMatchObject({
       ANTHROPIC_API_KEY: "test-claude",
       CLAUDE_CODE_OAUTH_TOKEN: "",
       PROJETO: "project",
     });
+    expect(agentSessionEnv("antigravity", values, "api")).toMatchObject({
+      GEMINI_API_KEY: "test-agy",
+      ANTIGRAVITY_API_KEY: "test-agy",
+      PROJETO: "project",
+    });
     expect(values.ANTHROPIC_API_KEY).toBe("other");
+    expect(values.GEMINI_API_KEY).toBe("image-key");
   });
 });

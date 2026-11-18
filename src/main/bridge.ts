@@ -7,7 +7,10 @@ export type BridgeKind = "images" | "social" | "discord" | "hook";
 const socialTools = ["social_accounts", "instagram_publish", "linkedin_publish", "patreon_publish"];
 function validate(kind: BridgeKind, args: any) {
   if (kind === "hook") {
-    if (typeof args?.toolCall?.name !== "string")
+    if (
+      typeof args?.toolCall?.name !== "string" &&
+      args?.hookEventName !== "Stop"
+    )
       throw new Error("Chamada de ferramenta inválida.");
     return;
   }

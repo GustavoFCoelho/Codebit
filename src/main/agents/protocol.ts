@@ -71,17 +71,32 @@ export class Channel {
         const p = this.pending.get(String(id))!;
         this.pending.delete(String(id));
         clearTimeout(p.timer);
-        if (response.error || response.subtype === "error")
+        if (response.error || response.subtype === "error") {
+          const message =
+            typeof response.error === "string"
+              ? response.error
+              : [
+                  response.error?.message || "O CLI recusou a solicitação.",
+                  this.dialect === "acp" &&
+                  typeof response.error?.data === "string"
+                    ? response.error.data.replace(
+                        /(?:sk-|AIza|Bearer\s+)\S+/g,
+                        "[segredo omitido]",
+                      )
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(": ");
           p.reject(
-            Object.assign(new Error(
-              typeof response.error === "string"
-                ? response.error
-                : [response.error?.message || "O CLI recusou a solicitação.",
-                    this.dialect === "acp" && typeof response.error?.data === "string"
-                      ? response.error.data.replace(/(?:sk-|Bearer\s+)\S+/g, "[segredo omitido]")
-                      : ""].filter(Boolean).join(": "),
-            ), { quotaExceeded: quotaFailure(response.error?.message || "", response.error?.data?.codexErrorInfo ?? response.error?.codexErrorInfo) }),
+            Object.assign(new Error(message), {
+              quotaExceeded: quotaFailure(
+                message,
+                response.error?.data?.codexErrorInfo ??
+                  response.error?.codexErrorInfo,
+              ),
+            }),
           );
+        }
         else p.resolve(rpc ? response.result : response.response);
         return;
       }
@@ -101,7 +116,7 @@ export class Channel {
     });
     this.child.on("close", (code) => {
       const error = new Error(
-        `CLI encerrado (${code ?? "interrompido"}). ${this.stderr.replace(/(?:sk-|Bearer\s+)\S+/g, "[segredo omitido]")}`,
+        `CLI encerrado (${code ?? "interrompido"}). ${this.stderr.replace(/(?:sk-|AIza|Bearer\s+)\S+/g, "[segredo omitido]")}`,
       );
       this.rejectAll(error);
       if (!this.closing) fail(error);

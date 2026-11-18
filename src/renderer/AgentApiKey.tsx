@@ -7,17 +7,30 @@ export function AgentApiKey({
   snapshot,
   run,
 }: {
-  agent: "codex" | "claude";
+  agent: "codex" | "claude" | "antigravity";
   snapshot: Snapshot;
   run: <T>(work: () => Promise<T>) => Promise<T | undefined>;
 }) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
-  const name = agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY";
+  const name =
+    agent === "codex"
+      ? "CODEX_API_KEY"
+      : agent === "claude"
+        ? "CLAUDE_API_KEY"
+        : "ANTIGRAVITY_API_KEY";
   const label =
     agent === "codex"
       ? "Chave de API do Codex (OpenAI)"
-      : "Chave de API do Claude (Anthropic)";
+      : agent === "claude"
+        ? "Chave de API do Claude (Anthropic)"
+        : "Chave de API do Antigravity (Gemini API)";
+  const agentLabel =
+    agent === "codex"
+      ? "Codex"
+      : agent === "claude"
+        ? "Claude"
+        : "Antigravity";
   const saved = snapshot.secrets.find((s) => s.name === name);
   const change = (remove: boolean) =>
     void run(async () => {
@@ -29,7 +42,7 @@ export function AgentApiKey({
             id: saved?.id,
             name,
             value: value.trim(),
-            description: `Autenticação por API do ${agent === "codex" ? "Codex" : "Claude"}`,
+            description: `Autenticação por API do ${agentLabel}`,
           });
         setValue("");
         await api("auth", { agent });

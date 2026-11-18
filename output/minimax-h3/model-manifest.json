@@ -1,0 +1,26 @@
+[
+  {
+    "repo": "Abiray/MiniMax-H3-Image-GGUF",
+    "revision": "fec7ec774db49d0c785bdc2174a488576b7396dd",
+    "filename": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf",
+    "path": "D:\\AI\\ComfyUI\\models\\diffusion_models\\MiniMax-H3-Image-Pruned-Q3_K_M.gguf",
+    "bytes": 8911771264,
+    "sha256": "1668e1527eec0eebe69a1ccb944c48450633664d30aa6e60b6096025d74e4f09"
+  },
+  {
+    "repo": "Abiray/Qwen3-VL-32B-Instruct-GGUF",
+    "revision": "9ab1551f6c7e2b9dcfd791c03179696001d1ebfa",
+    "filename": "Qwen3vl_32b_h3-Q3_K_M.gguf",
+    "path": "D:\\AI\\ComfyUI\\models\\text_encoders\\Qwen3vl_32b_h3-Q3_K_M.gguf",
+    "bytes": 12001428448,
+    "sha256": "fd0fb6dc05fa0a9c22082b64b69ec3bac27dfac617633250b61c771f40ce8499"
+  },
+  {
+    "repo": "Comfy-Org/MiniMax-H3-Image",
+    "revision": "0bb149f51e3156ed4b90dd45d5620346bfe1df8f",
+    "filename": "vae/minimax_h3_image_vae_fp16.safetensors",
+    "path": "D:\\AI\\ComfyUI\\models\\vae\\minimax_h3_image_vae_fp16.safetensors",
+    "bytes": 1168505312,
+    "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"
+  }
+]

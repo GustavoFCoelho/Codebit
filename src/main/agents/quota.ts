@@ -174,8 +174,45 @@ async function devinQuota(installation: Installation, cwd: string) {
     note: "O Devin CLI não informa o saldo da conta. Use /usage no chat para ver o consumo da sessão.",
   };
 }
-async function antigravityQuota() {
+async function antigravityQuota(installation: Installation, cwd: string) {
+  let plan: string | undefined;
+  const channel = new Channel(
+    installation,
+    ["acp"],
+    cwd,
+    "acp",
+    () => {},
+    () => {},
+  );
+  let sessionId = "";
+  try {
+    await channel.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientInfo: { name: "codebit", title: "Codebit", version: appVersion },
+      },
+      15000,
+    );
+    const session = await channel.request(
+      "session/new",
+      { cwd, mcpServers: [] },
+      15000,
+    );
+    sessionId = session?.sessionId || "";
+    const tierName = session?._meta?.antigravity?.tier?.name;
+    if (typeof tierName === "string" && tierName.trim()) plan = tierName.trim();
+  } catch {
+    // Older CLI versions without ACP still show the usage note below.
+  } finally {
+    if (sessionId)
+      await channel
+        .request("session/close", { sessionId }, 1500)
+        .catch(() => {});
+    channel.close();
+  }
   return {
+    ...(plan ? { plan } : {}),
     windows: [],
     note: "O Antigravity CLI não informa a cota fora do terminal. Use /usage no agy para ver o consumo.",
   };
@@ -185,6 +222,7 @@ export async function probeQuota(
   cwd: string,
 ): Promise<AgentQuota> {
   const quota = await {
+    local: async () => ({ windows: [], note: "Inferência local: sem cobrança de API por token." }),
     codex: codexQuota,
     claude: claudeQuota,
     devin: devinQuota,

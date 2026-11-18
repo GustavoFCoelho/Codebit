@@ -27,6 +27,11 @@ import {
   veniceKeyName,
   type VeniceModel,
 } from "./venice";
+import {
+  googleGenerateImage,
+  googleImageModels,
+  googleKeyName,
+} from "./google-images";
 // The Codex App Server picks the image model; clients cannot select it.
 export const codexImageModel = "gpt-image";
 export function validateImageOutput(options: ImageOptions) {
@@ -44,6 +49,8 @@ export function validateImageOutput(options: ImageOptions) {
     throw new Error("GIF não é suportado pelos workflows ComfyUI do Codebit.");
   if (options.provider === "venice")
     throw new Error("A Venice não gera GIF; use PNG.");
+  if (options.provider === "google")
+    throw new Error("O Google não gera GIF; use PNG.");
   if (
     options.provider === "openai" &&
     !/^gpt-image-2\.6-(flare|sunburst)$/.test(options.model)
@@ -420,6 +427,20 @@ export class ImageService {
         reason: key ? undefined : veniceKeyMissing,
       }));
     }
+    if (provider === "google") {
+      const key = this.secret(googleKeyName);
+      if (!key) return googleImageModels(undefined);
+      if (
+        !fresh &&
+        this.googleSaved &&
+        this.googleSaved.key === key &&
+        Date.now() - this.googleSaved.at < 10 * 60_000
+      )
+        return this.googleSaved.models;
+      const models = await googleImageModels(key);
+      this.googleSaved = { key, at: Date.now(), models };
+      return models;
+    }
     if (provider === "openai") {
       const key = this.key();
       if (!key)
@@ -528,7 +549,15 @@ export class ImageService {
             }
           : options.provider === "venice"
             ? await this.venice(prompt, options, inputPaths, abort.signal)
-            : {
+            : options.provider === "google"
+              ? await this.google(
+                  taskId,
+                  prompt,
+                  options,
+                  inputPaths,
+                  abort.signal,
+                )
+              : {
               bytes:
                 options.provider === "openai"
                   ? await this.openai(prompt, options, inputPaths, abort.signal)
@@ -978,6 +1007,28 @@ export class ImageService {
     if (!data.data?.[0]?.b64_json)
       throw new Error("O provedor não retornou uma imagem.");
     return Buffer.from(data.data[0].b64_json, "base64");
+  }
+  private googleSaved?: { key: string; at: number; models: ImageModel[] };
+  private async google(
+    taskId: string,
+    prompt: string,
+    options: ImageOptions,
+    inputPaths: string[],
+    signal: AbortSignal,
+  ) {
+    this.progress(
+      taskId,
+      inputPaths.length
+        ? "Google · editando imagem com Gemini…"
+        : "Google · gerando imagem…",
+    );
+    return googleGenerateImage(
+      this.secret(googleKeyName),
+      prompt,
+      options,
+      inputPaths,
+      signal,
+    );
   }
   // The Venice catalog for a while: the model list and each generation
   // read the constraints of the models from it.

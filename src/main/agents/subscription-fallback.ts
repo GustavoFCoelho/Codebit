@@ -13,7 +13,7 @@ type Failure = Extract<AgentEvent, { type: "error" }>;
 // exhaustion messages (or the provider's structured signal) switch billing.
 export function quotaFailure(text: string, detail?: unknown): boolean {
   if (detail === "usageLimitExceeded") return true;
-  return /usage[_ ]limit[_ ](?:exceeded|reached)|you(?:'ve| have) (?:hit|reached) your (?:usage )?limit|quota (?:exceeded|exhausted)|(?:weekly|session|subscription) (?:usage )?limit (?:reached|exceeded)|(?:cota|limite de uso).{0,30}(?:esgotad|atingid|excedid)/i.test(
+  return /usage[_ ]limit[_ ](?:exceeded|reached)|you(?:'ve| have) (?:hit|reached) your (?:usage )?limit|quota[_ ](?:exceeded|exhausted)|terminalquotaerror|exhausted your (?:capacity|quota)|(?:weekly|session|subscription) (?:usage )?limit (?:reached|exceeded)|(?:cota|limite de uso).{0,30}(?:esgotad|atingid|excedid)/i.test(
     text,
   );
 }

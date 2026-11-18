@@ -4,6 +4,8 @@
 
 # Codebit
 
+Modelos de texto locais: o agente **Local** gerencia llama.cpp, importação/download de GGUF e execução no computador. Veja [configuração e limites](docs/LOCAL-MODELS.md).
+
 **Seus agentes de código numa janela só.**
 
 Codex, Claude Code, Devin, Antigravity, DeepSeek e Venice lado a lado: conversas, tarefas em paralelo, imagens e travas de segurança,<br />
@@ -143,7 +145,7 @@ npm start
 
 - Tudo fica no seu computador, em `%APPDATA%\Codebit`: conversas, anexos, imagens e worktrees. Para backup, feche o app e copie a pasta.
 - Secrets, a chave da OpenAI e os tokens das redes sociais são cifrados pelo Windows.
-- Sem telemetria. Além dos próprios agentes, o Codebit só acessa a rede quando você usa a API de imagens da OpenAI, a API da Venice, o ComfyUI, o Instagram, o LinkedIn, o Patreon, o Discord ou o túnel do Cloudflare.
+- Sem telemetria. Além dos próprios agentes, o Codebit só acessa a rede quando você usa a API de imagens da OpenAI, a Gemini API do Google, a API da Venice, o ComfyUI, o Instagram, o LinkedIn, o Patreon, o Discord ou o túnel do Cloudflare.
 
 [Mais sobre dados e segurança](docs/GUIA.md#dados-segurança-e-privacidade).
 
@@ -151,7 +153,7 @@ npm start
 
 - Só Windows, por enquanto.
 - Só o Devin, como agente principal, ainda não usa as ferramentas internas do Codebit (imagens pelo agente e redes sociais). Codex, Claude e Antigravity usam.
-- O Antigravity não envia pensamentos, não lista skills nem comandos e não informa a cota fora do terminal (use `/usage` no `agy`). Imagens anexadas chegam como caminhos de arquivo; mensagens durante a resposta esperam na fila.
+- No Antigravity (`agy` 1.5+), pensamentos, anexos de imagem multimodais, janela de contexto de 1M tokens, comandos `/` e nível do plano (como Google AI Ultra) vêm pelo protocolo ACP; porcentagens detalhadas de janela de cota continuam visíveis apenas em `/usage` no terminal do `agy`.
 - A confirmação antes de apagar vale para qualquer comando do Claude Code e do Antigravity, inclusive em Bypass. No Codex e no Devin, só para os pedidos de aprovação do modo Executar.
 - Conversas do mesmo projeto trabalham na mesma pasta ao mesmo tempo. O Codebit avisa quando duas alteram o mesmo arquivo; para isolar, use worktrees.
 

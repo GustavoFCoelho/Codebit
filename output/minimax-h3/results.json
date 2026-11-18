@@ -1,0 +1,64 @@
+{
+  "sample_interval_seconds": 5,
+  "note": "Memory includes all applications; sampling can miss short peaks. Durations include model loading and VAE decoding.",
+  "runs": [
+    {
+      "prompt_id": "c911815a-6b75-499b-9669-546bfb08dc42",
+      "width": 1024,
+      "height": 1024,
+      "seconds": 108.984,
+      "started_utc_ms": 1794585225244,
+      "ended_utc_ms": 1794585334228,
+      "model": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf",
+      "ram_used_peak_gib_system": 30.35,
+      "ram_available_min_gib_system": 1.58,
+      "gpu_used_peak_mib_system": 11798,
+      "samples": 21,
+      "outputs": {
+        "8": {
+          "images": [
+            {
+              "filename": "MiniMax-H3-Q3_00001_.png",
+              "subfolder": "",
+              "type": "output",
+              "metadata": {
+                "kind": "image",
+                "width": 1024,
+                "height": 1024
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "prompt_id": "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3",
+      "width": 2048,
+      "height": 2048,
+      "seconds": 110.263,
+      "started_utc_ms": 1794585377153,
+      "ended_utc_ms": 1794585487416,
+      "model": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf",
+      "ram_used_peak_gib_system": 31.33,
+      "ram_available_min_gib_system": 0.6,
+      "gpu_used_peak_mib_system": 11655,
+      "samples": 22,
+      "outputs": {
+        "8": {
+          "images": [
+            {
+              "filename": "MiniMax-H3-Q3_00002_.png",
+              "subfolder": "",
+              "type": "output",
+              "metadata": {
+                "kind": "image",
+                "width": 2048,
+                "height": 2048
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

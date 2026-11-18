@@ -215,6 +215,7 @@ export class Store {
         antigravity: "",
         deepseek: "deepseek-flash",
         venice: "",
+        local: "",
       },
       mcp: [],
       workflows: [],

@@ -1,10 +1,12 @@
 import { request } from "node:http";
-// A file's whole content is not needed to decide; the command is.
+// A file's whole content is not needed to decide; the command and final reply are.
 function shorten(value: any, key = ""): any {
-  if (typeof value === "string")
-    return value.length > 20000 && key !== "CommandLine"
-      ? value.slice(0, 20000) + "…"
+  if (typeof value === "string") {
+    const limit = key === "finalModelOutput" ? 200000 : 20000;
+    return key !== "CommandLine" && value.length > limit
+      ? value.slice(0, limit) + "…"
       : value;
+  }
   if (Array.isArray(value)) return value.slice(0, 200).map((v) => shorten(v));
   if (value && typeof value === "object")
     return Object.fromEntries(

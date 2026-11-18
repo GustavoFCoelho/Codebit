@@ -56,7 +56,9 @@ export class CodexSession implements AgentSession {
     this.channel.send({ method: "initialized" });
     const params = {
       modelProvider:
-        this.i.agent === "venice"
+        this.i.agent === "local"
+          ? "codebit_local"
+          : this.i.agent === "venice"
           ? "codebit_venice"
           : this.i.env?.CODEX_API_KEY
             ? "codebit_api"
@@ -299,7 +301,7 @@ export class CodexSession implements AgentSession {
     if (
       msg.method === "account/rateLimits/updated" &&
       p.rateLimits &&
-      this.i.agent !== "venice"
+      this.i.agent === "codex"
     )
       this.emit({ type: "quota", windows: codexWindows(p.rateLimits) });
     if (msg.method === "thread/tokenUsage/updated" && p.tokenUsage?.last)
@@ -353,7 +355,7 @@ export class CodexSession implements AgentSession {
       model: this.task.model || null,
       ...(this.task.effort ? { effort: this.task.effort } : {}),
       // Without it Codex writes no summary of its reasoning to show.
-      summary: "detailed",
+      ...(this.i.agent === "local" ? {} : { summary: "detailed" }),
     });
     const r = await this.starting;
     this.turnId ||= r?.turn?.id || "";
@@ -435,7 +437,7 @@ export class CodexSession implements AgentSession {
   }
   async models(): Promise<Model[]> {
     // The CLI lists OpenAI's models; the Venice catalog comes from its API.
-    if (this.i.agent === "venice") return [];
+    if (this.i.agent === "venice" || this.i.agent === "local") return [];
     await this.ready;
     const all: Model[] = [];
     let cursor: string | null = null;

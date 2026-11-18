@@ -1,0 +1,316 @@
+{
+  "c911815a-6b75-499b-9669-546bfb08dc42": {
+    "prompt": [
+      0,
+      "c911815a-6b75-499b-9669-546bfb08dc42",
+      {
+        "1": {
+          "class_type": "UnetLoaderGGUF",
+          "inputs": {
+            "unet_name": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf"
+          }
+        },
+        "2": {
+          "class_type": "CLIPLoaderGGUF",
+          "inputs": {
+            "clip_name": "Qwen3vl_32b_h3-Q3_K_M.gguf",
+            "type": "minimax"
+          }
+        },
+        "3": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+          }
+        },
+        "4": {
+          "class_type": "MiniMaxH3ImageConditioning",
+          "inputs": {
+            "clip": [
+              "2",
+              0
+            ],
+            "prompt": "A photorealistic still life photographed at table height with a 50mm lens. A single teal ceramic coffee mug with a rounded handle stands in the center of a warm walnut table, its glazed surface showing tiny realistic imperfections and a faint curl of steam. To the left of the mug is one transparent cylindrical glass vase containing exactly three white daisies with yellow centers, their green stems visible through the water. To the right is one whole orange and a small brass spoon resting flat on the wood. In the foreground, a cream paper card leans against a small wooden block and clearly reads \"MINIMAX H3\" in large dark green uppercase letters, with no other writing. Soft morning light enters from the left, creating believable glass reflections, gentle contact shadows and detailed wood grain. A simple warm gray wall in the background, subtle depth of field, natural colors, balanced composition, the entire mug and all three flowers visible. No people, no watermark, no extra objects.",
+            "width": 1024,
+            "height": 1024
+          }
+        },
+        "5": {
+          "class_type": "ConditioningZeroOut",
+          "inputs": {
+            "conditioning": [
+              "4",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "positive": [
+              "4",
+              0
+            ],
+            "negative": [
+              "5",
+              0
+            ],
+            "latent_image": [
+              "4",
+              1
+            ],
+            "seed": 42,
+            "steps": 6,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0
+          }
+        },
+        "7": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": [
+              "6",
+              0
+            ],
+            "vae": [
+              "3",
+              0
+            ]
+          }
+        },
+        "8": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "7",
+              0
+            ],
+            "filename_prefix": "MiniMax-H3-Q3"
+          }
+        }
+      },
+      {
+        "client_id": "cc70a330-8b51-494e-9c79-b7cd32ab9c3f",
+        "create_time": 1794585225242
+      },
+      [
+        "8"
+      ]
+    ],
+    "outputs": {
+      "8": {
+        "images": [
+          {
+            "filename": "MiniMax-H3-Q3_00001_.png",
+            "subfolder": "",
+            "type": "output",
+            "metadata": {
+              "kind": "image",
+              "width": 1024,
+              "height": 1024
+            }
+          }
+        ]
+      }
+    },
+    "status": {
+      "status_str": "success",
+      "completed": true,
+      "messages": [
+        [
+          "execution_start",
+          {
+            "prompt_id": "c911815a-6b75-499b-9669-546bfb08dc42",
+            "timestamp": 1794585225244
+          }
+        ],
+        [
+          "execution_cached",
+          {
+            "nodes": [],
+            "prompt_id": "c911815a-6b75-499b-9669-546bfb08dc42",
+            "timestamp": 1794585225244
+          }
+        ],
+        [
+          "execution_success",
+          {
+            "prompt_id": "c911815a-6b75-499b-9669-546bfb08dc42",
+            "timestamp": 1794585334228
+          }
+        ]
+      ]
+    },
+    "meta": {
+      "8": {
+        "node_id": "8",
+        "display_node": "8",
+        "parent_node": null,
+        "real_node_id": "8"
+      }
+    }
+  },
+  "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3": {
+    "prompt": [
+      1,
+      "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3",
+      {
+        "1": {
+          "class_type": "UnetLoaderGGUF",
+          "inputs": {
+            "unet_name": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf"
+          }
+        },
+        "2": {
+          "class_type": "CLIPLoaderGGUF",
+          "inputs": {
+            "clip_name": "Qwen3vl_32b_h3-Q3_K_M.gguf",
+            "type": "minimax"
+          }
+        },
+        "3": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+          }
+        },
+        "4": {
+          "class_type": "MiniMaxH3ImageConditioning",
+          "inputs": {
+            "clip": [
+              "2",
+              0
+            ],
+            "prompt": "A photorealistic still life photographed at table height with a 50mm lens. A single teal ceramic coffee mug with a rounded handle stands in the center of a warm walnut table, its glazed surface showing tiny realistic imperfections and a faint curl of steam. To the left of the mug is one transparent cylindrical glass vase containing exactly three white daisies with yellow centers, their green stems visible through the water. To the right is one whole orange and a small brass spoon resting flat on the wood. In the foreground, a cream paper card leans against a small wooden block and clearly reads \"MINIMAX H3\" in large dark green uppercase letters, with no other writing. Soft morning light enters from the left, creating believable glass reflections, gentle contact shadows and detailed wood grain. A simple warm gray wall in the background, subtle depth of field, natural colors, balanced composition, the entire mug and all three flowers visible. No people, no watermark, no extra objects.",
+            "width": 2048,
+            "height": 2048
+          }
+        },
+        "5": {
+          "class_type": "ConditioningZeroOut",
+          "inputs": {
+            "conditioning": [
+              "4",
+              0
+            ]
+          }
+        },
+        "6": {
+          "class_type": "KSampler",
+          "inputs": {
+            "model": [
+              "1",
+              0
+            ],
+            "positive": [
+              "4",
+              0
+            ],
+            "negative": [
+              "5",
+              0
+            ],
+            "latent_image": [
+              "4",
+              1
+            ],
+            "seed": 42,
+            "steps": 6,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0
+          }
+        },
+        "7": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": [
+              "6",
+              0
+            ],
+            "vae": [
+              "3",
+              0
+            ]
+          }
+        },
+        "8": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "images": [
+              "7",
+              0
+            ],
+            "filename_prefix": "MiniMax-H3-Q3"
+          }
+        }
+      },
+      {
+        "client_id": "0e84f891-9746-4f96-9623-81d6bec8228c",
+        "create_time": 1794585377152
+      },
+      [
+        "8"
+      ]
+    ],
+    "outputs": {
+      "8": {
+        "images": [
+          {
+            "filename": "MiniMax-H3-Q3_00002_.png",
+            "subfolder": "",
+            "type": "output",
+            "metadata": {
+              "kind": "image",
+              "width": 2048,
+              "height": 2048
+            }
+          }
+        ]
+      }
+    },
+    "status": {
+      "status_str": "success",
+      "completed": true,
+      "messages": [
+        [
+          "execution_start",
+          {
+            "prompt_id": "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3",
+            "timestamp": 1794585377153
+          }
+        ],
+        [
+          "execution_cached",
+          {
+            "nodes": [],
+            "prompt_id": "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3",
+            "timestamp": 1794585377154
+          }
+        ],
+        [
+          "execution_success",
+          {
+            "prompt_id": "44f4ee38-e852-4fa1-beb6-cec8ce0bdbf3",
+            "timestamp": 1794585487416
+          }
+        ]
+      ]
+    },
+    "meta": {
+      "8": {
+        "node_id": "8",
+        "display_node": "8",
+        "parent_node": null,
+        "real_node_id": "8"
+      }
+    }
+  }
+}

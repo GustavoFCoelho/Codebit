@@ -16,6 +16,7 @@ const agentTitles: Record<AgentId, string> = {
   antigravity: "Antigravity CLI",
   deepseek: "DeepSeek Harness",
   venice: "Venice · Codex CLI",
+  local: "Local · llama.cpp",
 };
 // Antigravity CLI's executable is agy.
 const binaries: Record<AgentId, string> = {
@@ -26,6 +27,7 @@ const binaries: Record<AgentId, string> = {
   deepseek: "dsh",
   // The Venice agent is the Codex CLI pointed at Venice's API.
   venice: "codex",
+  local: "codex",
 };
 // Runs `--version`; undefined when the CLI does not answer.
 export async function readVersion(spec: { command: string; args: string[] }) {
@@ -93,7 +95,7 @@ function candidates(agent: AgentId, override?: string) {
     join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "npm"),
     join(homedir(), ".cargo", "bin"),
   );
-  if (agent === "codex" || agent === "venice") {
+  if (agent === "codex" || agent === "venice" || agent === "local") {
     const bundled = join(
       process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),
       "OpenAI",
@@ -149,7 +151,7 @@ export async function discover(settings: Settings): Promise<AgentInfo[]> {
     agentIds.map(async (agent) => {
       const seen = new Set<string>();
       const installations: Installation[] = [];
-      for (const path of candidates(agent, settings.cliPaths[agent])) {
+      for (const path of candidates(agent, settings.cliPaths[agent] || (agent === "local" ? settings.cliPaths.codex : undefined))) {
         try {
           const spec = executable(path),
             key = JSON.stringify(spec).toLowerCase();
@@ -185,6 +187,7 @@ export async function checkAuth(agent: AgentInfo, env?: Record<string, string>):
     };
   const i = agent.selected;
   try {
+    if (agent.id === "local") return { ...agent, auth: "ready", authMessage: "Inferência local; não exige login na OpenAI." };
     if (agent.id === "deepseek")
       return {
         ...agent,

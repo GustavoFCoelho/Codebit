@@ -107,3 +107,8 @@ Pesquisa nas documentações oficiais. As fontes estão ao fim de cada bloco.
    - automação do navegador (preenche e publica sozinho), com risco de bloqueio e de violar os termos;
    - esperar uma API oficial.
 4. **Mais redes:** quais além dessas duas (por exemplo X, YouTube, TikTok), e se entram no mesmo módulo. O Discord entrou em 2026-11-06 como MCP próprio, `codebit_discord`, voltado ao gerenciamento de servidores (ver [Discord no guia](GUIA.md#discord)).
+
+## Modo Projectless e Biblioteca de scripts
+
+- **Pedido (17/11/2026):** testar o Codebit "Projectless e Unharnessed": o agente decide como executar, sem seguir convenções pré-estabelecidas, e o Codebit guarda scripts genéricos reutilizáveis (por exemplo, os de Blender) em vez de cada tarefa criar os seus.
+- **Status:** desenho feito em 17/11/2026, nada implementado. Fases, MCP `codebit_library`, promoção candidato → genérico e o experimento no Gaming Bench estão em [PROJECTLESS.md](PROJECTLESS.md). Há 4 decisões em aberto no fim do documento.

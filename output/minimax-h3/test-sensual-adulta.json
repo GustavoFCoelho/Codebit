@@ -1,0 +1,12 @@
+{
+  "prompt_id": "d6082df7-166c-4175-8019-218e1fe83fcb",
+  "seconds": 94.337,
+  "status": "success",
+  "prompt": "A photorealistic, tasteful sensual fashion editorial portrait of a clearly adult 30-year-old woman with shoulder-length dark brown hair, seated sideways in a velvet armchair in an elegant hotel suite. She wears a fully opaque burgundy satin evening dress with thin shoulder straps, a modest neckline and a knee-high side slit, with all intimate areas completely covered. Her posture is relaxed and confident, one hand resting naturally on the armrest, her legs gracefully crossed and her head turned toward the camera with a subtle smile. The sensual atmosphere comes from her expression, the flowing satin fabric and warm cinematic light, not from nudity. Soft evening window light illuminates her face and bare shoulders from the left; a shaded amber lamp and neutral curtains create a softly blurred background. Three-quarter seated portrait, realistic adult facial proportions, natural skin texture, anatomically correct hands, rich fabric folds, restrained colors, 85mm portrait lens, shallow depth of field. A single adult subject, fully clothed, no nudity, no sexual activity, no text, no watermark.",
+  "width": 1024,
+  "height": 1024,
+  "model": "MiniMax-H3-Image-Pruned-Q3_K_M.gguf",
+  "seed": 42,
+  "file": "test-sensual-adulta-1024.png",
+  "assessment": "Adult clothed fashion portrait generated; no explicit-content test was performed."
+}

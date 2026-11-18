@@ -71,16 +71,70 @@ async function devin(installation: Installation, cwd: string, args: string[]) {
     throw new Error(r.stderr.trim() || "O Devin CLI não respondeu.");
   return r.stdout;
 }
-// `agy models` prints one "id<TAB>name" line per model; the effort is part of
-// each variant, as in Gemini 4 Argon (High).
+// `agy models` prints one "id<TAB>name" line per variant. Families with
+// multiple thinking variants (Gemini 4 Argon Low/Medium/High/XHigh) are grouped
+// into a single model with `efforts`, matching `agy acp` configOptions.
 export function antigravityModels(text: string): Model[] {
-  return nativeModels(
-    "antigravity",
-    [...text.matchAll(/^(\S+)\t(.+)$/gm)].map(([, value, name]) => ({
+  const parsed = [...text.matchAll(/^(\S+)\t(.+)$/gm)].map(([, value, raw]) => {
+    const name = raw.trim();
+    const idMatch = /^(.*)-(low|medium|high|xhigh|max)$/.exec(value);
+    const nameMatch = /^(.*?)\s+\((?:Low|Medium|High|XHigh|Extra|Max)\)$/i.exec(
+      name,
+    );
+    return {
       value,
-      name: name.trim(),
-    })),
-  );
+      name,
+      family: idMatch && nameMatch ? idMatch[1] : undefined,
+      familyName: idMatch && nameMatch ? nameMatch[1].trim() : undefined,
+      effort: idMatch && nameMatch ? idMatch[2] : undefined,
+    };
+  });
+  const counts = new Map<string, number>();
+  for (const row of parsed)
+    if (row.family) counts.set(row.family, (counts.get(row.family) ?? 0) + 1);
+  const grouped = new Map<
+    string,
+    {
+      value: string;
+      name: string;
+      supportedEffortLevels: string[];
+      defaultEffort?: string;
+      contextWindow?: number;
+    }
+  >();
+  const rows: any[] = [];
+  const contextOf = (id: string) =>
+    /^gemini-(?:4|3\.8|pro-orchestrator)/.test(id) ? 1_048_576 : undefined;
+  for (const row of parsed) {
+    if (row.family && row.effort && (counts.get(row.family) ?? 0) > 1) {
+      let entry = grouped.get(row.family);
+      if (!entry) {
+        entry = {
+          value: row.family,
+          name: row.familyName || row.name,
+          supportedEffortLevels: [],
+          defaultEffort: row.effort,
+          contextWindow: contextOf(row.family),
+        };
+        grouped.set(row.family, entry);
+        rows.push(entry);
+      }
+      if (!entry.supportedEffortLevels.includes(row.effort))
+        entry.supportedEffortLevels.push(row.effort);
+      entry.defaultEffort = entry.supportedEffortLevels.includes("high")
+        ? "high"
+        : entry.supportedEffortLevels.includes("medium")
+          ? "medium"
+          : entry.supportedEffortLevels.at(-1);
+    } else {
+      rows.push({
+        value: row.value,
+        name: row.name,
+        contextWindow: contextOf(row.value),
+      });
+    }
+  }
+  return nativeModels("antigravity", rows);
 }
 export async function probeModels(
   installation: Installation,
@@ -88,6 +142,7 @@ export async function probeModels(
   signal?: AbortSignal,
 ): Promise<Model[]> {
   signal?.throwIfAborted();
+  if (installation.agent === "local") return [];
   if (installation.agent === "deepseek")
     return deepseekModels(
       installation.env?.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY,
@@ -104,6 +159,7 @@ export async function probeModels(
       [...installation.args, "models"],
       cwd,
       30000,
+      installation.env ? { env: installation.env } : undefined,
     );
     if (r.code !== 0)
       throw new Error(r.stderr.trim() || "O Antigravity CLI não respondeu.");
@@ -135,7 +191,10 @@ export async function probeModels(
     );
   return probe(installation, cwd, signal, async (channel, init) => {
     if (installation.agent === "claude")
-      return nativeModels("claude", init.models || []);
+      return nativeModels("claude", init.models || [], {
+        ...process.env,
+        ...installation.env,
+      });
     let cursor: string | null = null;
     const all: Model[] = [];
     do {
@@ -166,13 +225,68 @@ export async function codexSkills(
       path: s.path,
     }));
 }
+async function antigravityCommands(
+  installation: Installation,
+  cwd: string,
+): Promise<AgentCommand[]> {
+  let resolveCommands!: (commands: AgentCommand[]) => void;
+  const updated = new Promise<AgentCommand[]>((r) => (resolveCommands = r));
+  const channel = new Channel(
+    installation,
+    ["acp"],
+    cwd,
+    "acp",
+    (msg) => {
+      const u = msg.method === "session/update" ? msg.params?.update : undefined;
+      if (u?.sessionUpdate === "available_commands_update")
+        resolveCommands(
+          (u.availableCommands || [])
+            .filter((c: any) => typeof c?.name === "string")
+            .map((c: any) => ({
+              name: c.name,
+              description: c.description || "",
+              kind: "command" as const,
+              hint: c.input?.hint || undefined,
+            })),
+        );
+    },
+    () => resolveCommands([]),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  let sessionId = "";
+  try {
+    await channel.request("initialize", {
+      protocolVersion: 1,
+      clientInfo: { name: "codebit", title: "Codebit", version: appVersion },
+    });
+    const session = await channel.request("session/new", {
+      cwd,
+      mcpServers: [],
+    });
+    sessionId = session?.sessionId || "";
+    return await Promise.race([
+      updated,
+      new Promise<AgentCommand[]>((r) => {
+        timer = setTimeout(() => r([]), 1500);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (sessionId)
+      await channel
+        .request("session/close", { sessionId }, 1500)
+        .catch(() => {});
+    channel.close();
+  }
+}
 // Commands and skills the CLI accepts for a folder, including project ones.
 export async function probeCommands(
   installation: Installation,
   cwd: string,
 ): Promise<AgentCommand[]> {
-  // Its slash commands only work in the terminal.
-  if (["antigravity", "deepseek"].includes(installation.agent)) return [];
+  if (installation.agent === "deepseek") return [];
+  if (installation.agent === "antigravity")
+    return antigravityCommands(installation, cwd);
   if (installation.agent === "devin") {
     // Lines look like "  /name [user] (path) - description"; skills without
     // the slash can only be triggered by the model.

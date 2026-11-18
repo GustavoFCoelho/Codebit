@@ -1,0 +1,16 @@
+{
+  "taskId": "81a1be06-7f27-4689-90d7-70ebceb501da",
+  "images": {
+    "provider": "codex",
+    "model": "gpt-image",
+    "quality": "auto",
+    "size": "1024x1024",
+    "workflow": "sdxl-text",
+    "seed": 0
+  },
+  "workflowIds": [
+    "qwen-image-21-turbo-q4",
+    "qwen-image-21-turbo-q4-edit",
+    "qwen-image-21-turbo-q4-controlnet"
+  ]
+}

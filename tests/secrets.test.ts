@@ -43,9 +43,17 @@ async function eventually(check: () => boolean) {
   }
 }
 describe("secrets", () => {
-  it.each(["codex", "claude"] as const)("%s troca para API ao esgotar assinatura sem duplicar mensagem", async (agent) => {
+  it.each(["codex", "claude", "antigravity"] as const)("%s troca para API ao esgotar assinatura sem duplicar mensagem", async (agent) => {
     const { store, vault } = await setup();
-    const key = vault.save({ name: agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY", value: "test-fallback-key" });
+    const key = vault.save({
+      name:
+        agent === "codex"
+          ? "CODEX_API_KEY"
+          : agent === "claude"
+            ? "CLAUDE_API_KEY"
+            : "ANTIGRAVITY_API_KEY",
+      value: "test-fallback-key",
+    });
     const rt = new Runtime(store, () => {}, () => undefined);
     cleanups.push(() => rt.close());
     rt.secrets = vault;
@@ -158,8 +166,9 @@ describe("secrets", () => {
       value: "tok-secreto-987",
       description: "API do projeto",
     });
-    // Claude Code would bill this key instead of the subscription.
+    // Claude Code and Antigravity would bill these keys instead of the subscription.
     vault.save({ name: "ANTHROPIC_API_KEY", value: "sk-ant-000000" });
+    vault.save({ name: "GEMINI_API_KEY", value: "AIza-image-only" });
     const rt = new Runtime(
       store,
       () => {},
@@ -167,7 +176,7 @@ describe("secrets", () => {
     );
     cleanups.push(() => rt.close());
     rt.secrets = vault;
-    rt.agents = (["codex", "claude"] as AgentId[]).map((id) => ({
+    rt.agents = (["codex", "claude", "antigravity"] as AgentId[]).map((id) => ({
       id,
       name: id,
       auth: "ready",
@@ -192,10 +201,16 @@ describe("secrets", () => {
     expect(await reply("claude", "ENVVAR:PROJETO_TOKEN")).toBe(
       "valor: [secret PROJETO_TOKEN]",
     );
+    expect(await reply("antigravity", "ENVVAR:PROJETO_TOKEN")).toBe(
+      "valor: [secret PROJETO_TOKEN]",
+    );
     expect(await reply("codex", "ENVVAR:ANTHROPIC_API_KEY")).toBe(
       "valor: [secret ANTHROPIC_API_KEY]",
     );
     expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY")).toBe(
+      "valor: ",
+    );
+    expect(await reply("antigravity", "ENVVAR:GEMINI_API_KEY")).toBe(
       "valor: ",
     );
     // The instructions name the secret, never its value.
@@ -203,12 +218,19 @@ describe("secrets", () => {
     expect(guide).toContain("PROJETO_TOKEN (API do projeto)");
     expect(guide).not.toContain("tok-secreto-987");
     expect(guide).not.toContain("ANTHROPIC_API_KEY");
+    const agyGuide = await reply("antigravity", "GUIDE");
+    expect(agyGuide).toContain("PROJETO_TOKEN (API do projeto)");
+    expect(agyGuide).not.toContain("GEMINI_API_KEY");
     vault.save({ name: "CLAUDE_API_KEY", value: "claude-explicit-test" });
     vault.save({ name: "CODEX_API_KEY", value: "codex-explicit-test" });
+    vault.save({ name: "ANTIGRAVITY_API_KEY", value: "agy-explicit-test" });
     expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY")).toBe(
       "valor: ",
     );
     expect(await reply("codex", "ENVVAR:CODEX_API_KEY")).toBe(
+      "valor: ",
+    );
+    expect(await reply("antigravity", "ENVVAR:GEMINI_API_KEY")).toBe(
       "valor: ",
     );
     expect(await reply("claude", "ENVVAR:ANTHROPIC_API_KEY", true)).toBe(
@@ -216,6 +238,9 @@ describe("secrets", () => {
     );
     expect(await reply("codex", "ENVVAR:CODEX_API_KEY", true)).toBe(
       "valor: [secret CODEX_API_KEY]",
+    );
+    expect(await reply("antigravity", "ENVVAR:GEMINI_API_KEY", true)).toBe(
+      "valor: [secret ANTIGRAVITY_API_KEY]",
     );
   });
   it("conexões MCP leem secrets com ${NOME}", () => {

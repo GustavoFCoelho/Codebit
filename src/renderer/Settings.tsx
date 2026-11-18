@@ -46,7 +46,9 @@ import { defaultLanguage, languages, type Language } from "../shared/i18n";
 import { SocialSettings } from "./Social";
 import { SecretsSettings } from "./Secrets";
 import { AgentApiKey } from "./AgentApiKey";
+import { GoogleKey } from "./GoogleKey";
 import { VeniceKey } from "./VeniceKey";
+import { LocalModelsSettings } from "./LocalModels";
 // Settings sections, in the order of the side navigation. The ids stay in
 // Portuguese; the names follow the interface language.
 const sections = () => [
@@ -365,9 +367,12 @@ export function SettingsView({
                   </div>
                   {a.authMessage && <p className="help">{a.authMessage}</p>}
                   {a.catalogError && <p className="help">{a.catalogError}</p>}
-                  {(a.id === "codex" || a.id === "claude") && (
+                  {(a.id === "codex" ||
+                    a.id === "claude" ||
+                    a.id === "antigravity") && (
                     <AgentApiKey agent={a.id} snapshot={snapshot} run={run} />
                   )}
+                  {a.id === "local" && <LocalModelsSettings />}
                   {a.id === "venice" && (
                     <>
                       <VeniceKey snapshot={snapshot} run={run} />
@@ -923,6 +928,42 @@ export function SettingsView({
               </div>
               <div className="settings-card">
                 <div className="card-title">
+                  <div className="provider-monogram">G</div>
+                  <div>
+                    <h3>Google</h3>
+                    <p>Geração e edição com Gemini Image (Nano Banana) e Imagen 4</p>
+                  </div>
+                  <span
+                    className={`badge ${snapshot.secrets.some((s) => s.name === "GEMINI_API_KEY") ? "success" : ""}`}
+                  >
+                    {snapshot.secrets.some((s) => s.name === "GEMINI_API_KEY")
+                      ? "Chave configurada"
+                      : "Configuração pendente"}
+                  </span>
+                </div>
+                <GoogleKey
+                  snapshot={snapshot}
+                  run={run}
+                  onSaved={() => checkImages("google")}
+                />
+                <p className="help">
+                  Os modelos Gemini Image geram e editam imagens com uma ou
+                  várias referências anexadas (nos modelos Gemini 3+, Qualidade
+                  define 1K, 2K ou 4K). Os modelos Imagen 4 são dedicados à
+                  geração texto para imagem.
+                </p>
+                <div className="button-row">
+                  <button
+                    className="quiet"
+                    disabled={checking}
+                    onClick={() => void run(() => checkImages("google"))}
+                  >
+                    Consultar modelos
+                  </button>
+                </div>
+              </div>
+              <div className="settings-card">
+                <div className="card-title">
                   <div className="provider-monogram venice">V</div>
                   <div>
                     <h3>Venice</h3>
@@ -1119,6 +1160,28 @@ export function SettingsView({
               Skills locais reconhecidas nos diretórios dos agentes. Cada CLI
               continua responsável pela descoberta e execução de suas extensões.
             </p>
+            {snapshot.agents.find((a) => a.id === "antigravity")?.selected && (
+              <div className="button-row" style={{ marginBottom: 12 }}>
+                <button
+                  className="quiet"
+                  onClick={() =>
+                    void run(async () => {
+                      const res = await api<{ message: string }>(
+                        "extensions.importClaudeToAgy",
+                        { taskId: task?.id },
+                      );
+                      setExtensionData(
+                        await api("extensions", { taskId: task?.id }),
+                      );
+                      setNotice(res.message);
+                    })
+                  }
+                >
+                  <RefreshCw size={14} />
+                  {tr("Importar plugins e skills do Claude para o Antigravity")}
+                </button>
+              </div>
+            )}
             {!extensionData.skills.length && (
               <div className="empty-card">
                 Nenhuma skill encontrada nos diretórios locais deste projeto e

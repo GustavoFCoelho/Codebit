@@ -86,8 +86,15 @@ const agent = z.enum([
   "antigravity",
   "deepseek",
   "venice",
+  "local",
 ]);
-const imageProvider = z.enum(["codex", "openai", "comfyui", "venice"]);
+const imageProvider = z.enum([
+  "codex",
+  "openai",
+  "google",
+  "comfyui",
+  "venice",
+]);
 const imageOptions = z.object({
   outputFormat: z.enum(["png", "gif"]).optional(),
   frameCount: z.number().int().min(2).max(16).optional(),
@@ -120,6 +127,7 @@ const settingsSchema = z.object({
     antigravity: z.string().optional(),
     deepseek: z.string().optional(),
     venice: z.string().optional(),
+    local: z.string().optional(),
   }),
   comfyUrl: z.url().refine((v) => /^https?:\/\//.test(v), "Use HTTP ou HTTPS."),
   comfyPath: z.string().max(1000).optional(),
@@ -131,6 +139,7 @@ const settingsSchema = z.object({
     antigravity: z.string().default(""),
     deepseek: z.string().default("deepseek-flash"),
     venice: z.string().default(""),
+    local: z.string().default(""),
   }),
   mcp: z.array(
     z.object({
@@ -143,6 +152,7 @@ const settingsSchema = z.object({
         "antigravity",
         "deepseek",
         "venice",
+        "local",
         "both",
       ]),
       enabled: z.boolean(),
@@ -393,7 +403,13 @@ async function handle(method: string, args: any = {}) {
             effort: z.string().max(50).optional(),
             mode: z.enum(["plan", "execute", "bypass"]).optional(),
             agent: agent.optional(),
-            apiPriority: z.object({ codex: z.boolean().optional(), claude: z.boolean().optional() }).optional(),
+            apiPriority: z
+              .object({
+                codex: z.boolean().optional(),
+                claude: z.boolean().optional(),
+                antigravity: z.boolean().optional(),
+              })
+              .optional(),
             archived: z.boolean().optional(),
             images: imageOptions.optional(),
             reviewer: reviewerOptionsSchema.optional(),
@@ -769,6 +785,41 @@ async function handle(method: string, args: any = {}) {
         .parse(args);
       return runtime.attachData(a.id, a.name, Buffer.from(a.data, "base64"));
     }
+    case "local.state": return runtime.local.state();
+    case "local.configure": {
+      const config = z.object({ context: z.number().int().min(4096).max(131072), gpuLayers: z.number().int().min(0).max(999) }).parse(args);
+      runtime.local.configure(config);
+      await runtime.auth("local");
+      return runtime.local.state();
+    }
+    case "local.enginePath": {
+      const chosen = await dialog.showOpenDialog(win, { properties: ["openFile"], title: "Selecionar llama-server.exe", filters: [{ name: "llama-server", extensions: ["exe"] }] });
+      if (!chosen.canceled) runtime.local.configure({ ...runtime.local.state(), enginePath: chosen.filePaths[0] });
+      await runtime.auth("local");
+      return runtime.local.state();
+    }
+    case "local.install":
+      await runtime.local.installEngine(z.enum(["cpu", "vulkan"]).parse(args.backend));
+      await runtime.auth("local");
+      return runtime.local.state();
+    case "local.import": {
+      const chosen = await dialog.showOpenDialog(win, { properties: ["openFile"], title: "Importar modelo GGUF", filters: [{ name: "GGUF", extensions: ["gguf"] }] });
+      if (!chosen.canceled) await runtime.local.importModel(chosen.filePaths[0]);
+      await runtime.auth("local");
+      return runtime.local.state();
+    }
+    case "local.download": {
+      const input = z.object({ url: z.url().max(4000), sha256: z.string().regex(/^[a-f\d]{64}$/i) }).parse(args);
+      await runtime.local.downloadModel(input.url, input.sha256);
+      await runtime.auth("local");
+      return runtime.local.state();
+    }
+    case "local.remove":
+      runtime.local.remove(id.parse(args.id));
+      await runtime.auth("local");
+      return runtime.local.state();
+    case "local.stop": runtime.local.stop(); return runtime.local.state();
+    case "local.cancel": runtime.local.cancelDownload(); return runtime.local.state();
     case "settings.save": {
       const settings = settingsSchema.parse(args) as Settings;
       for (const w of settings.workflows) validateWorkflow(w);
@@ -813,8 +864,14 @@ async function handle(method: string, args: any = {}) {
         previous?.name === "DEEPSEEK_API_KEY"
       )
         runtime.deepseekKeyChanged();
-      for (const [name, agent] of [["CODEX_API_KEY", "codex"], ["CLAUDE_API_KEY", "claude"], ["VENICE_API_KEY", "venice"]] as const)
-        if (secret.name === name || previous?.name === name) runtime.agentKeyChanged(agent);
+      for (const [name, agent] of [
+        ["CODEX_API_KEY", "codex"],
+        ["CLAUDE_API_KEY", "claude"],
+        ["ANTIGRAVITY_API_KEY", "antigravity"],
+        ["VENICE_API_KEY", "venice"],
+      ] as const)
+        if (secret.name === name || previous?.name === name)
+          runtime.agentKeyChanged(agent);
       runtime.refresh();
       return secret;
     }
@@ -824,6 +881,8 @@ async function handle(method: string, args: any = {}) {
       if (previous?.name === "DEEPSEEK_API_KEY") runtime.deepseekKeyChanged();
       if (previous?.name === "CODEX_API_KEY") runtime.agentKeyChanged("codex");
       if (previous?.name === "CLAUDE_API_KEY") runtime.agentKeyChanged("claude");
+      if (previous?.name === "ANTIGRAVITY_API_KEY")
+        runtime.agentKeyChanged("antigravity");
       if (previous?.name === "VENICE_API_KEY") runtime.agentKeyChanged("venice");
       runtime.refresh();
       return;
@@ -897,6 +956,12 @@ async function handle(method: string, args: any = {}) {
         : undefined;
       const [list, native] = await Promise.all([skills(cwd), nativeMcp(cwd)]);
       return { skills: list, nativeMcp: native };
+    }
+    case "extensions.importClaudeToAgy": {
+      const cwd = args.taskId
+        ? runtime.task(id.parse(args.taskId)).cwd
+        : undefined;
+      return runtime.importClaudeToAntigravity(cwd);
     }
     case "workspace.files":
       return files(

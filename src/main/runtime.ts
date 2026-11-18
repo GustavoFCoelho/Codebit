@@ -58,11 +58,14 @@ import { DevinSession } from "./agents/devin";
 import { DeepseekSession } from "./agents/deepseek";
 import { deepseekModels } from "./agents/deepseek-api";
 import { veniceTextModels } from "./venice";
+import { LocalModels } from "./local-models";
+import { LocalSession } from "./agents/local";
 import { AntigravitySession, type HookDecision } from "./agents/antigravity";
 import { probeCommands, probeModels } from "./agents/catalog";
 import { probeQuota } from "./agents/quota";
 import { SubscriptionFallback, type AccessMode } from "./agents/subscription-fallback";
 import { agentSessionEnv } from "./agents/api-auth";
+import { isClaudeModelAlias, pinnedClaudeModel, selectedTaskModel } from "../shared/models";
 import {
   createWorktree,
   isGit,
@@ -71,6 +74,8 @@ import {
   treeDiff,
 } from "./workspace";
 import { codexImageModel, ImageService } from "./images";
+import { ensurePngBuffer } from "./google-images";
+import { capture } from "./process";
 import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
 import { mcpFor } from "./extensions";
@@ -120,6 +125,7 @@ export class Runtime {
     { taskId: string; resolve: (ok: boolean) => void }
   >();
   private sessions = new Map<string, AgentSession>();
+  private contextCommands = new Set<string>();
   private reviews = new Map<string, { controller: AbortController; run: ReviewRun; requests: Map<string, string> }>();
   private handoffSummaries = new Map<string, HandoffSummary>();
   private planSaves = new Map<string, Promise<void>>();
@@ -164,6 +170,7 @@ export class Runtime {
   // agent's report before closing.
   quietMs = 3000;
   private notifyTimer?: NodeJS.Timeout;
+  readonly local: LocalModels;
   private disposed = false;
   private detection?: Promise<AgentInfo[]>;
   private versionCheck = 0;
@@ -187,6 +194,7 @@ export class Runtime {
     private emit: (event: AppEvent) => void,
     key: () => string | undefined,
   ) {
+    this.local = new LocalModels(store.root, () => this.refresh());
     this.images = new ImageService(
       store.root,
       () => store.settings(),
@@ -273,6 +281,13 @@ export class Runtime {
       revision === this.keyRevisions.get(current.id);
     const load = (async () => {
       try {
+        if (current.id === "local") {
+          if (!current.selected) throw new Error("Selecione o Codex CLI para executar as ferramentas do agente local.");
+          const state = this.local.state();
+          if (!state.enginePath) throw new Error("Instale o motor llama.cpp nas configurações do agente Local.");
+          Object.assign(current, { auth: "ready", authMessage: "Modelo executado nesta máquina; sem login ou cobrança de inferência por API.", models: this.local.catalog(), catalogStatus: "ready" });
+          return current;
+        }
         if (current.id === "deepseek") {
           const key =
             this.secrets?.value("DEEPSEEK_API_KEY") ||
@@ -310,7 +325,14 @@ export class Runtime {
         const values = this.secrets?.env(current.id) ?? {};
         let env = agentSessionEnv(current.id, values, "subscription");
         let checked = await checkAuth(current, env);
-        const key = current.id === "codex" ? values.CODEX_API_KEY : current.id === "claude" ? values.CLAUDE_API_KEY : undefined;
+        const key =
+          current.id === "codex"
+            ? values.CODEX_API_KEY
+            : current.id === "claude"
+              ? values.CLAUDE_API_KEY
+              : current.id === "antigravity"
+                ? values.ANTIGRAVITY_API_KEY
+                : undefined;
         if (checked.auth !== "ready" && key && current.selected) {
           env = agentSessionEnv(current.id, values, "api");
           checked = { ...checked, auth: "ready", authMessage: "Chave de API cadastrada. Ative Priorizar API na sessão ou entre na assinatura pelo CLI. A chave será validada na primeira mensagem." };
@@ -333,6 +355,11 @@ export class Runtime {
         current.catalogStatus = "ready";
       } catch (e) {
         if (isCurrent()) {
+          if (current.id === "local") {
+            current.auth = "error";
+            current.authMessage = "Configure o motor local e o Codex CLI nas configurações.";
+            current.models = this.local.catalog();
+          }
           if (current.id === "deepseek") {
             current.auth = "error";
             current.authMessage =
@@ -370,22 +397,37 @@ export class Runtime {
       // it missed while another agent was answering.
       const last = this.store
         .entries(id)
-        .filter((e) => e.kind === "user" || e.kind === "assistant")
+        .filter((e) =>
+          !e.contextCommand && (e.kind === "user" || e.kind === "assistant"),
+        )
         .at(-1);
-      t.seen = { ...old.seen, [old.agent]: last?.id };
+      if (!old.contextPending) t.seen = { ...old.seen, [old.agent]: last?.id };
       t.nativeIds = { ...old.nativeIds, [old.agent]: old.nativeId };
       t.nativeId = t.nativeIds[patch.agent];
+      t.agentModels = {
+        ...old.agentModels,
+        [old.agent]: { model: old.model, effort: old.effort, modelInfo: old.modelInfo },
+      };
+      const saved = t.agentModels[patch.agent];
       t.model =
-        patch.model ?? this.store.settings().defaultModels[patch.agent] ?? "";
-      t.effort = "";
+        patch.model ?? saved?.model ?? this.store.settings().defaultModels[patch.agent] ?? "";
+      t.effort = patch.effort ?? (patch.model === undefined ? saved?.effort : "") ?? "";
+      t.modelInfo = patch.model === undefined ? saved?.modelInfo : undefined;
       t.contextPending = true;
+    }
+    if (patch.model !== undefined || (patch.agent && patch.agent !== old.agent)) {
+      const models = this.agents.find((a) => a.id === t.agent)?.models ?? [];
+      const selected = selectedTaskModel(t, models);
+      t.modelInfo = selected;
+      if (selected && t.agent === "claude") {
+        t.model = pinnedClaudeModel(selected);
+        t.modelInfo = models.find((m) => m.id === t.model) ?? { ...selected, id: t.model };
+      }
     }
     // Usage belongs to the agent and model that reported it.
     if (t.agent !== old.agent || t.model !== old.model) t.context = undefined;
     if (patch.model !== undefined || patch.effort !== undefined) {
-      const model = this.agents
-        .find((a) => a.id === t.agent)
-        ?.models.find((m) => m.id === t.model);
+      const model = selectedTaskModel(t, this.agents.find((a) => a.id === t.agent)?.models);
       if (t.effort && !model?.efforts?.includes(t.effort)) {
         if (patch.effort)
           throw new Error(
@@ -713,7 +755,10 @@ export class Runtime {
     attachments: string[],
     handoff?: HandoffSummary,
   ) {
-    const t = this.task(taskId);
+    let t = this.task(taskId);
+    const contextCommand =
+      !handoff && t.agent === "claude" && !attachments.length &&
+      /^\/(?:compact|context)(?:\s|$)/.test(text.trim());
     if (this.handoffSummaries.has(taskId) && !handoff)
       throw new Error("Aguarde a geração do prompt de transferência terminar.");
     if (["running", "waiting", "queued"].includes(t.status))
@@ -724,15 +769,19 @@ export class Runtime {
       );
     if (!this.agents.find((a) => a.id === t.agent)?.selected)
       throw new Error("Configure o executável do agente em Configurações.");
-    if (t.effort) {
+    const needsVersion = t.agent === "claude" && isClaudeModelAlias(t.model);
+    if ((t.effort || needsVersion) && !contextCommand) {
       let agent = this.agents.find((a) => a.id === t.agent)!;
       if (agent.catalogStatus !== "ready") agent = await this.auth(t.agent);
       if (agent.catalogStatus !== "ready")
         throw new Error(
-          "Não foi possível verificar o esforço. Atualize a lista de modelos e tente novamente.",
+          "Não foi possível verificar o modelo e o esforço. Atualize a lista de modelos e tente novamente.",
         );
+      const selected = selectedTaskModel(t, agent.models);
+      if (needsVersion && (!selected || pinnedClaudeModel(selected) === t.model))
+        throw new Error(`O CLI não informou a versão do modelo ${t.model}. Atualize o catálogo ou selecione o identificador completo para evitar uma troca automática.`);
       if (
-        !agent.models.find((m) => m.id === t.model)?.efforts?.includes(t.effort)
+        t.effort && !selected?.efforts?.includes(t.effort)
       )
         throw new Error(
           "O esforço salvo não está disponível neste modelo. Selecione outro esforço antes de enviar.",
@@ -749,25 +798,36 @@ export class Runtime {
       ["running", "waiting", "queued"].includes(this.task(taskId).status)
     )
       throw new Error("Aguarde ou interrompa a execução atual.");
+    // Resolve legacy aliases once, before opening the process, then keep that
+    // exact version even if later catalogs resolve the alias differently.
+    const latest = this.task(taskId);
+    if (latest.agent !== t.agent || latest.model !== t.model || latest.effort !== t.effort)
+      throw new Error("A seleção de agente, modelo ou esforço mudou durante a verificação. Envie a mensagem novamente.");
+    t = latest;
+    if (t.model && !contextCommand)
+      this.updateTask(taskId, { model: t.model });
     this.entry(
       taskId,
       handoff ? "activity" : "user",
       handoff ? "Preparando o prompt de transferência com a IA desta sessão." : text,
-      { attachments },
+      { attachments, contextCommand: contextCommand || undefined },
     );
     // Tasks run right away, including several chats in the same folder.
     const task = this.updateTask(taskId, { status: "running" });
-    this.runStarts.set(taskId, Date.now());
-    this.setBaseline(
-      taskId,
-      !handoff && task.mode !== "plan" && this.reviewer(task).enabled
-        ? task.cwd
-        : undefined,
-    );
+    if (contextCommand) this.contextCommands.add(taskId);
+    if (!contextCommand) {
+      this.runStarts.set(taskId, Date.now());
+      this.setBaseline(
+        taskId,
+        !handoff && task.mode !== "plan" && this.reviewer(task).enabled
+          ? task.cwd
+          : undefined,
+      );
+    }
     void this.run(task, {
       text,
       attachments,
-      purpose: handoff ? "handoff" : "message",
+      purpose: handoff ? "handoff" : contextCommand ? "context-command" : "message",
     }).catch((e) => {
       // Stopped and deleted meanwhile: nothing left to report on.
       if (
@@ -787,7 +847,11 @@ export class Runtime {
   }
   private async run(
     task: Task,
-    job: { text: string; attachments: string[]; purpose?: "message" | "handoff" },
+    job: {
+      text: string;
+      attachments: string[];
+      purpose?: "message" | "handoff" | "context-command";
+    },
   ) {
     const agent = this.agents.find((a) => a.id === task.agent);
     const installation = agent?.selected;
@@ -809,12 +873,16 @@ export class Runtime {
     const live = this.parked.delete(task.id)
       ? this.sessions.get(task.id)
       : undefined;
-    const session = live ?? this.openSession(task, installation);
+    const session = live ??
+      this.openSession(
+        job.purpose === "context-command" ? { ...task, effort: "" } : task,
+        installation,
+      );
     let text =
-      task.images.inputImage && job.purpose !== "handoff"
+      task.images.inputImage && job.purpose === "message"
         ? `${job.text}\n\nImagem de referência selecionada pelo usuário. Para editar pelo MCP codebit_images, use este identificador em inputImage: ${task.images.inputImage}`
         : job.text;
-    if (task.contextPending) {
+    if (task.contextPending && job.purpose !== "context-command") {
       if (job.purpose !== "handoff" || task.nativeId)
         text = this.missedContext(
           task,
@@ -842,10 +910,12 @@ export class Runtime {
     const selectedModel = this.agents
       .find((a) => a.id === task.agent)
       ?.models.find((m) => m.id === task.model);
-    // Codex overrides persist in native threads. Reapply the catalog default
-    // when the user clears an explicit effort, including after resuming.
+    // Codex and Antigravity overrides persist in native threads/sessions. Reapply
+    // the catalog default when the user clears an explicit effort, including after resuming.
     const sessionTask =
-      codexCli(task.agent) && !task.effort && selectedModel?.defaultEffort
+      (codexCli(task.agent) || task.agent === "antigravity") &&
+      !task.effort &&
+      selectedModel?.defaultEffort
         ? { ...task, effort: selectedModel.defaultEffort }
         : task;
     const mcp = mcpFor(
@@ -919,6 +989,7 @@ export class Runtime {
     const task = this.task(taskId);
     if (
       this.handoffSummaries.has(taskId) ||
+      this.contextCommands.has(taskId) ||
       task.mode === "plan" ||
       !this.reviewer(task).enabled
     ) {
@@ -975,11 +1046,14 @@ export class Runtime {
     if (!this.trusted(parent))
       throw new Error("Confirme a confiança no projeto antes de revisar.");
     const entries = this.store.entries(taskId);
-    const sourceIndex = entries.findLastIndex((e) => e.kind === "user");
+    const sourceIndex = entries.findLastIndex(
+      (e) => e.kind === "user" && !e.contextCommand,
+    );
     const source = entries[sourceIndex];
     const reply = entries.findLast(
       (e, index) =>
-        index > sourceIndex && e.kind === "assistant" && !e.reviewId,
+        index > sourceIndex && e.kind === "assistant" &&
+        !e.reviewId && !e.contextCommand,
     );
     if (!source || !reply?.text.trim())
       throw new Error("Ainda não há uma entrega para revisar.");
@@ -1152,8 +1226,18 @@ export class Runtime {
     emit: (event: AgentEvent) => void,
     extra: { instructions?: string; authMode?: AccessMode } = {},
   ): AgentSession {
-    if ((task.agent === "codex" || task.agent === "claude") && !extra.authMode) {
-      const keyName = task.agent === "codex" ? "CODEX_API_KEY" : "CLAUDE_API_KEY";
+    if (
+      (task.agent === "codex" ||
+        task.agent === "claude" ||
+        task.agent === "antigravity") &&
+      !extra.authMode
+    ) {
+      const keyName =
+        task.agent === "codex"
+          ? "CODEX_API_KEY"
+          : task.agent === "claude"
+            ? "CLAUDE_API_KEY"
+            : "ANTIGRAVITY_API_KEY";
       const hasKey = () => !!this.secrets?.value(keyName);
       const priority = !!task.apiPriority?.[task.agent];
       const exhausted = (this.subscriptionExhaustedUntil.get(task.agent) ?? 0) > Date.now();
@@ -1201,6 +1285,8 @@ export class Runtime {
     const inspect = (command: string, asking: boolean, cwd?: string) =>
       this.inspect(task, command, asking, cwd);
     const i = { ...installation, env };
+    if (task.agent === "local")
+      return new LocalSession(this.local, i, task, mcp, emit, guidelines, inspect);
     if (task.agent === "deepseek")
       return new DeepseekSession(
         i,
@@ -1275,7 +1361,9 @@ export class Runtime {
   private missedContext(task: Task, limit = 24000, currentMessage = true) {
     const entries = this.store
       .entries(task.id)
-      .filter((e) => e.kind === "user" || e.kind === "assistant");
+      .filter((e) =>
+        !e.contextCommand && (e.kind === "user" || e.kind === "assistant"),
+      );
     if (currentMessage) entries.pop(); // The message being sent now.
     // An agent resuming its session saw everything up to when the task
     // switched away from it (or, for older tasks, up to its last reply).
@@ -1340,7 +1428,8 @@ export class Runtime {
       return;
     }
     if (event.type === "plan") {
-      if (this.handoffSummaries.has(taskId)) return;
+      if (this.handoffSummaries.has(taskId) || this.contextCommands.has(taskId))
+        return;
       void this.savePlan(taskId, event.text, event.path).catch(e => {
         if (this.disposed || !this.sessions.has(taskId)) return;
         this.entry(taskId, "error", `Não foi possível salvar o plano: ${e.message}`);
@@ -1396,6 +1485,7 @@ export class Runtime {
       if (!id) {
         id = this.entry(taskId, "assistant", "", {
           agent: this.task(taskId).agent,
+          contextCommand: this.contextCommands.has(taskId) || undefined,
         }).id;
         this.assistantIds.set(taskId, id);
       }
@@ -1438,6 +1528,7 @@ export class Runtime {
       if (
         t.mode === "plan" &&
         !this.handoffSummaries.has(taskId) &&
+        !this.contextCommands.has(taskId) &&
         !this.planSaves.has(taskId) &&
         (!t.plan?.sourceEntryId || t.plan.sourceEntryId !== this.store.entries(taskId).findLast(e => e.kind === "user")?.id) &&
         reply
@@ -1465,7 +1556,7 @@ export class Runtime {
   private savePlan(taskId: string, text: string, path?: string): Promise<void> {
     const source = this.store
       .entries(taskId)
-      .findLast((e) => e.kind === "user")?.id;
+      .findLast((e) => e.kind === "user" && !e.contextCommand)?.id;
     const agent = this.task(taskId).agent;
     const write = async () => {
       let file = path && existsSync(path) ? path : "";
@@ -1521,7 +1612,7 @@ export class Runtime {
       throw new Error("Aguarde o planejamento terminar antes de aprovar.");
     const latest = this.store
       .entries(taskId)
-      .findLast((e) => e.kind === "user");
+      .findLast((e) => e.kind === "user" && !e.contextCommand);
     if (t.plan.sourceEntryId && t.plan.sourceEntryId !== latest?.id)
       throw new Error(
         "O plano salvo ainda não corresponde à última orientação. Peça ao agente para entregar o plano revisado.",
@@ -1664,6 +1755,7 @@ export class Runtime {
     }
     const session = this.sessions.get(id);
     this.sessions.delete(id);
+    this.contextCommands.delete(id);
     this.parked.delete(id);
     this.comparing.delete(id);
     session?.close();
@@ -2325,16 +2417,20 @@ export class Runtime {
     taskId: string,
     image: { prompt: string; data?: string; path?: string },
   ) {
-    const bytes = image.data
+    const raw = image.data
       ? Buffer.from(image.data, "base64")
       : await readFile(image.path!);
+    const task = this.task(taskId);
+    const bytes =
+      task.agent === "antigravity" ? await ensurePngBuffer(raw) : raw;
     const artifact = await this.images.save(
       taskId,
       image.prompt,
       {
-        ...this.task(taskId).images,
-        provider: "codex",
-        model: codexImageModel,
+        ...task.images,
+        provider: task.agent === "antigravity" ? "google" : "codex",
+        model:
+          task.agent === "antigravity" ? "image-generator" : codexImageModel,
       },
       bytes,
     );
@@ -2343,6 +2439,40 @@ export class Runtime {
     this.assistantIds.delete(taskId);
     this.thoughtIds.delete(taskId);
     this.entry(taskId, "image", image.prompt, { artifactId: artifact.id });
+  }
+  async importClaudeToAntigravity(cwd?: string) {
+    const agy = this.agents.find((a) => a.id === "antigravity")?.selected;
+    if (!agy)
+      throw new Error(
+        "O CLI do Antigravity (agy) não foi encontrado. Selecione o executável em Configurações → Agentes.",
+      );
+    const env = agentSessionEnv(
+      "antigravity",
+      this.secrets?.env("antigravity") ?? {},
+      "subscription",
+    );
+    const result = await capture(
+      agy.command,
+      [...agy.args, "plugin", "import", "claude"],
+      cwd || this.store.root,
+      30_000,
+      { env },
+    );
+    if (result.code !== 0)
+      throw new Error(
+        this.redact(
+          result.stderr.trim() ||
+            result.stdout.trim() ||
+            `Falha ao importar configurações do Claude para o Antigravity (código ${result.code}).`,
+        ),
+      );
+    this.commandCache.clear();
+    return {
+      message: this.redact(
+        result.stdout.trim() ||
+          "Plugins, skills e MCPs do Claude importados para o Antigravity.",
+      ),
+    };
   }
   async quota(agentId: AgentId, refresh = false) {
     const agent = this.agents.find((a) => a.id === agentId);
@@ -2776,5 +2906,6 @@ export class Runtime {
     }
     this.sessions.clear();
     this.images.close();
+    this.local.close();
   }
 }
