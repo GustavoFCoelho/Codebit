@@ -2,9 +2,11 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  ClipboardItem as ElectronClipboardItem,
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   net,
   Notification,
   protocol,
@@ -34,6 +36,22 @@ import { buildProject, SourceMode } from "./source";
 import { SocialService } from "./social";
 import { DiscordService, discordInviteUrl } from "./discord";
 import { mentionedPath, resolveMention } from "./mentions";
+import {
+  isMarkdownFile,
+  markdownArg,
+  markdownAssociationStatus,
+  readMarkdownFile,
+  registerMarkdownAssociation,
+  unregisterMarkdownAssociation,
+} from "./markdown";
+import {
+  imageArg,
+  imageAssociationStatus,
+  isImageFile,
+  readImageDocument,
+  registerImageAssociation,
+  unregisterImageAssociation,
+} from "./image-viewer";
 import { imagePreview, prepareInstagramImage } from "./jpeg";
 import { SecretVault } from "./secrets";
 import { Patreon } from "./patreon";
@@ -73,6 +91,8 @@ let social: SocialService;
 let discord: DiscordService;
 let patreon: Patreon;
 let shuttingDown = false;
+let pendingMarkdown = markdownArg(process.argv, app.isPackaged);
+let pendingImage = imageArg(process.argv, app.isPackaged);
 const terminals = new Map<string, import("node-pty").IPty>();
 // Shown notifications, kept so a click still reaches its handler.
 const notices = new Set<Notification>();
@@ -222,6 +242,8 @@ function snapshot() {
   return {
     ...store.snapshot(),
     agents: runtime.agents,
+    skills: runtime.skills.list(),
+    skillTests: runtime.skillTests(),
     update: updater?.state,
     source: source && { ...source.state, root: source.root },
     settings: {
@@ -239,7 +261,9 @@ function snapshot() {
 const pathBase = (args: any) =>
   args.id
     ? runtime.task(id.parse(args.id)).cwd
-    : z.string().min(1).max(1000).parse(args.cwd);
+    : args.cwd
+      ? z.string().min(1).max(1000).parse(args.cwd)
+      : process.cwd();
 // Where a mentioned file is, searched when it is not where the text says.
 async function locate(base: string, raw: string) {
   const found = await resolveMention(base, raw);
@@ -250,11 +274,18 @@ async function locate(base: string, raw: string) {
   return found;
 }
 // Only images are served to the window, so chat text cannot expose files.
-async function mentionedImage(taskId: string, raw: string) {
-  if (!/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(raw.trim()))
+async function mentionedImage(taskId: string, raw: string, baseDir?: string) {
+  if (!isImageFile(raw))
     throw new Error("Só imagens podem ser abertas por aqui.");
-  const found = await resolveMention(runtime.task(taskId).cwd, raw);
-  return found?.path ?? mentionedPath(runtime.task(taskId).cwd, raw);
+  if (taskId === "_abs") {
+    const direct = mentionedPath(process.cwd(), raw);
+    if (!existsSync(direct)) throw new Error("Imagem não encontrada.");
+    return direct;
+  }
+  const base =
+    taskId === "_dir" && baseDir ? baseDir : runtime.task(taskId).cwd;
+  const found = await resolveMention(base, raw);
+  return found?.path ?? mentionedPath(base, raw);
 }
 // Opening these from a link an agent wrote would run a program: executables,
 // scripts, shortcuts, installers and Office files with macros.
@@ -389,6 +420,7 @@ async function handle(method: string, args: any = {}) {
               category: z.string().min(1).max(120),
               createdAt: z.string().datetime(),
             }).optional(),
+            skillIds: z.array(z.string().min(1).max(120)).max(200).optional(),
           })
           // Members get their status from Codebit.
           .parse(args) as Parameters<typeof runtime.createTask>[0],
@@ -414,11 +446,16 @@ async function handle(method: string, args: any = {}) {
             images: imageOptions.optional(),
             reviewer: reviewerOptionsSchema.optional(),
             nativeSubagents: z.boolean().optional(),
+            skillIds: z
+              .array(z.string().min(1).max(120))
+              .max(200)
+              .nullable()
+              .optional(),
           }),
         })
         .parse(args);
       inactive(input.id);
-      return runtime.updateTask(input.id, input.patch);
+      return runtime.updateTask(input.id, input.patch as Partial<Task>);
     }
     case "task.read": {
       // since/boot: what the interface already has. It then gets only the
@@ -963,6 +1000,167 @@ async function handle(method: string, args: any = {}) {
         : undefined;
       return runtime.importClaudeToAntigravity(cwd);
     }
+    case "skills.list":
+      return runtime.skills.list();
+    case "skills.sync": {
+      const list = runtime.skills.sync();
+      runtime.refresh();
+      return list;
+    }
+    case "skills.read":
+      return runtime.skills.read(id.parse(args.id));
+    case "skills.create": {
+      const a = z
+        .object({
+          name: z.string().trim().min(1).max(120),
+          description: z.string().max(1000).optional(),
+          group: z.string().max(80).optional(),
+          status: z.enum(["library", "testing", "archived"]).optional(),
+          body: z.string().max(200000).optional(),
+          content: z.string().max(200000).optional(),
+          origin: z.string().max(500).optional(),
+          note: z.string().max(1000).optional(),
+        })
+        .parse(args);
+      const created = await runtime.skills.create(a);
+      runtime.refresh();
+      return created;
+    }
+    case "skills.update": {
+      const a = z
+        .object({
+          id,
+          patch: z.object({
+            group: z.string().max(80).optional(),
+            status: z.enum(["library", "testing", "archived"]).optional(),
+            global: z.boolean().optional(),
+            projectIds: z.array(z.string().max(500)).max(200).optional(),
+            note: z.string().max(1000).optional(),
+            content: z.string().max(200000).optional(),
+          }),
+        })
+        .parse(args);
+      const updated = await runtime.skills.update(a.id, a.patch);
+      runtime.refresh();
+      return updated;
+    }
+    case "skills.delete": {
+      await runtime.skills.remove(id.parse(args.id));
+      runtime.refresh();
+      return;
+    }
+    case "skills.groupScope": {
+      const a = z
+        .object({
+          group: z.string().trim().min(1).max(80),
+          projectId: z.string().max(500).optional(),
+          global: z.boolean().optional(),
+          enabled: z.boolean(),
+        })
+        .parse(args);
+      const list = runtime.skills.setGroupScope(a.group, a);
+      runtime.refresh();
+      return list;
+    }
+    case "skills.importFolder": {
+      const selected = await dialog.showOpenDialog(win, {
+        properties: ["openDirectory"],
+        title: tr("Importar pasta de skill"),
+      });
+      if (selected.canceled) return [];
+      const a = z
+        .object({
+          group: z.string().max(80).optional(),
+          status: z.enum(["library", "testing", "archived"]).optional(),
+        })
+        .parse(args ?? {});
+      const imported = await runtime.skills.importFromPath(
+        selected.filePaths[0],
+        { ...a, origin: selected.filePaths[0] },
+      );
+      runtime.refresh();
+      return imported;
+    }
+    case "skills.importPath": {
+      const a = z
+        .object({
+          path: z.string().min(1).max(2000),
+          group: z.string().max(80).optional(),
+          status: z.enum(["library", "testing", "archived"]).optional(),
+        })
+        .parse(args);
+      const imported = await runtime.skills.importFromPath(a.path, {
+        group: a.group,
+        status: a.status ?? "library",
+        origin: a.path,
+      });
+      runtime.refresh();
+      return imported;
+    }
+    case "skills.openFolder":
+      return shell.openPath(runtime.skills.root);
+    case "skillTest.propose": {
+      const a = z
+        .object({
+          skillId: id,
+          proposerAgent: agent,
+          proposerModel: z.string().max(200).optional(),
+          proposerEffort: z.string().max(50).optional(),
+          projectId: z.string().max(500).optional(),
+        })
+        .parse(args);
+      return runtime.proposeSkillTest(a);
+    }
+    case "skillTest.start": {
+      const a = z
+        .object({
+          skillId: id,
+          prompt: z.string().trim().min(1).max(40000),
+          scenarioKind: z.enum(["main", "edge", "custom"]).optional(),
+          agent,
+          model: z.string().max(200).optional(),
+          effort: z.string().max(50).optional(),
+          mode: z.enum(["plan", "execute", "bypass"]).optional(),
+          projectId: z.string().max(500).optional(),
+        })
+        .parse(args);
+      return runtime.startSkillTest(a);
+    }
+    case "skillTest.read":
+      return runtime.readSkillTest(id.parse(args.id));
+    case "skillTest.extract": {
+      const a = z
+        .object({
+          testId: id,
+          focus: z.string().trim().min(1).max(4000),
+          proposerAgent: agent,
+          proposerModel: z.string().max(200).optional(),
+          proposerEffort: z.string().max(50).optional(),
+        })
+        .parse(args);
+      return runtime.extractSkillDraft(a);
+    }
+    case "skillTest.decide": {
+      const a = z
+        .object({
+          id,
+          outcome: z.enum(["approved", "extracted", "rejected"]),
+          note: z.string().max(1000).optional(),
+          archiveOriginal: z.boolean().optional(),
+          extracted: z
+            .object({
+              name: z.string().trim().min(1).max(120),
+              description: z.string().max(1000).optional(),
+              group: z.string().max(80).optional(),
+              content: z.string().min(1).max(200000),
+            })
+            .optional(),
+        })
+        .parse(args);
+      return runtime.decideSkillTest(a);
+    }
+    case "skillTest.delete":
+      return runtime.deleteSkillTest(id.parse(args.id));
     case "workspace.files":
       return files(
         runtime.task(id.parse(args.id)).cwd,
@@ -1101,6 +1299,101 @@ async function handle(method: string, args: any = {}) {
       );
       return shell.showItemInFolder(found.path);
     }
+    case "markdown.read": {
+      const raw = z.string().min(1).max(4000).parse(args.path);
+      const base = args.id || args.cwd ? pathBase(args) : undefined;
+      return readMarkdownFile(raw, base);
+    }
+    case "markdown.pending": {
+      const next = pendingMarkdown ?? null;
+      pendingMarkdown = undefined;
+      return next;
+    }
+    case "markdown.pick": {
+      const selected = await dialog.showOpenDialog(win, {
+        properties: ["openFile"],
+        title: tr("Abrir arquivo Markdown"),
+        filters: [{ name: "Markdown", extensions: ["md", "markdown", "mdx"] }],
+      });
+      return selected.canceled ? null : selected.filePaths[0];
+    }
+    case "markdown.association":
+      return markdownAssociationStatus();
+    case "markdown.associate": {
+      const iconPath = join(app.getAppPath(), "build", "icon.ico");
+      return registerMarkdownAssociation({
+        execPath: process.execPath,
+        appPath: app.getAppPath(),
+        isPackaged: app.isPackaged,
+        portableExe: process.env.PORTABLE_EXECUTABLE_FILE,
+        iconPath: existsSync(iconPath) ? iconPath : undefined,
+      });
+    }
+    case "markdown.unassociate":
+      return unregisterMarkdownAssociation();
+    case "image.read": {
+      const raw = z.string().min(1).max(4000).parse(args.path);
+      const base = args.id || args.cwd ? pathBase(args) : undefined;
+      return readImageDocument(raw, base);
+    }
+    case "image.pending": {
+      const next = pendingImage ?? null;
+      pendingImage = undefined;
+      return next;
+    }
+    case "image.pick": {
+      const selected = await dialog.showOpenDialog(win, {
+        properties: ["openFile"],
+        title: tr("Abrir imagem"),
+        filters: [
+          {
+            name: tr("Imagens"),
+            extensions: [
+              "png",
+              "jpg",
+              "jpeg",
+              "webp",
+              "gif",
+              "bmp",
+              "svg",
+              "ico",
+              "avif",
+            ],
+          },
+        ],
+      });
+      return selected.canceled ? null : selected.filePaths[0];
+    }
+    case "image.copy": {
+      const raw = z.string().min(1).max(4000).parse(args.path);
+      const doc = await readImageDocument(raw);
+      const img = nativeImage.createFromPath(doc.path);
+      if (img.isEmpty())
+        throw new Error(
+          "Este formato não pôde ser copiado como imagem; use Copiar caminho.",
+        );
+      const png = img.toPNG();
+      await clipboard.write([
+        new ElectronClipboardItem({
+          "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }),
+        }),
+      ]);
+      return true;
+    }
+    case "image.association":
+      return imageAssociationStatus();
+    case "image.associate": {
+      const iconPath = join(app.getAppPath(), "build", "icon.ico");
+      return registerImageAssociation({
+        execPath: process.execPath,
+        appPath: app.getAppPath(),
+        isPackaged: app.isPackaged,
+        portableExe: process.env.PORTABLE_EXECUTABLE_FILE,
+        iconPath: existsSync(iconPath) ? iconPath : undefined,
+      });
+    }
+    case "image.unassociate":
+      return unregisterImageAssociation();
     // Right click on a chat link: a native menu, since links have no address
     // the window could show or copy.
     case "link.menu": {
@@ -1123,6 +1416,21 @@ async function handle(method: string, args: any = {}) {
           ]
         : path
           ? [
+              ...(found?.kind === "file" && isMarkdownFile(path)
+                ? [
+                    {
+                      label: tr("Abrir no Codebit"),
+                      click: () => emit({ type: "open-markdown", path }),
+                    },
+                  ]
+                : found?.kind === "file" && isImageFile(path)
+                  ? [
+                      {
+                        label: tr("Abrir no Codebit"),
+                        click: () => emit({ type: "open-image", path }),
+                      },
+                    ]
+                  : []),
               {
                 label:
                   found?.kind === "dir"
@@ -1175,7 +1483,18 @@ const previous = Number(
 );
 void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
   if (!app.requestSingleInstanceLock()) return app.quit();
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, commandLine, workingDirectory) => {
+    const cwd = workingDirectory || process.cwd();
+    const md = markdownArg(commandLine, app.isPackaged, cwd);
+    if (md) {
+      pendingMarkdown = md;
+      emit({ type: "open-markdown", path: md });
+    }
+    const img = imageArg(commandLine, app.isPackaged, cwd);
+    if (img) {
+      pendingImage = img;
+      emit({ type: "open-image", path: img });
+    }
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
@@ -1312,6 +1631,7 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
               await mentionedImage(
                 decodeURIComponent(url.pathname.slice(1)),
                 url.searchParams.get("path") ?? "",
+                url.searchParams.get("base") ?? undefined,
               ),
             ).toString(),
           );

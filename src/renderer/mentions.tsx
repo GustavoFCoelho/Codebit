@@ -7,7 +7,7 @@ import { api } from "./api";
 // it relative to a subfolder, shortened with "…" or in Git Bash style.
 const segment = "[\\p{L}\\p{N}_.@()+…-]+";
 const extension = "\\.(?=[\\p{L}\\p{N}]{0,9}\\p{L})[\\p{L}\\p{N}]{1,10}";
-const images = "\\.(?:png|jpe?g|gif|webp|bmp|svg)";
+const images = "\\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)";
 // In running text: absolute paths, ./ ~/ and /x/y paths, relative paths with
 // a folder and an extension, and image names.
 const pathMention = new RegExp(
@@ -38,7 +38,15 @@ const web = /^(?:[a-z][\w+.-]*:\/\/|www\.)/i;
 export const isImagePath = (text: string) => {
   const t = text.trim();
   return (
-    /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i.test(t) &&
+    /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(t) &&
+    !/^(?:https?|data|blob|codebit):/i.test(t) &&
+    !/[\n<>"|*?]/.test(t)
+  );
+};
+export const isMarkdownPath = (text: string) => {
+  const t = text.trim().replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, "");
+  return (
+    /\.(?:md|markdown|mdx)$/i.test(t) &&
     !/^(?:https?|data|blob|codebit):/i.test(t) &&
     !/[\n<>"|*?]/.test(t)
   );
@@ -100,7 +108,8 @@ export function linkedPath(url?: string) {
   if (url.startsWith(openScheme)) return decode(url.slice(openScheme.length));
   if (url.startsWith(maybeScheme)) return decode(url.slice(maybeScheme.length));
   const path = decode(url).trim();
-  if (/^file:/i.test(path)) return path;
+  if (/^file:/i.test(path))
+    return path.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, "");
   if (/^[a-z][\w+.-]*:/i.test(path) && !/^[A-Za-z]:[\\/]/.test(path))
     return undefined;
   return path
@@ -219,7 +228,11 @@ export function MarkdownLink({
       className={path ? "file-link" : undefined}
       title={
         path
-          ? `${found?.path ?? path} · ${isImagePath(path) ? "abre no painel lateral" : "clique para abrir; botão direito para mais opções"}`
+          ? `${found?.path ?? path} · ${
+              isImagePath(path) || isMarkdownPath(path)
+                ? "abre no Codebit; botão direito para mais opções"
+                : "clique para abrir; botão direito para mais opções"
+            }`
           : href
       }
       onClick={(e) => {

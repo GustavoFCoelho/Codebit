@@ -16,7 +16,12 @@ import { agentIds, agentNames } from "../shared/types";
 import { api } from "./api";
 import { getDraft, saveDraft } from "./drafts";
 import { RequestCard } from "./parts";
-import { MarkdownLink, markdownUrl, remarkFilePaths } from "./mentions";
+import {
+  MarkdownLink,
+  markdownUrl,
+  remarkFilePaths,
+  type PathBase,
+} from "./mentions";
 // Quick chat: questions and small jobs apart from the conversations. Each
 // message is a quick run that resumes the previous one's session; the thread
 // lives only here, until "Nova" or Codebit closes (a window reload keeps it).
@@ -107,6 +112,7 @@ export function QuickChat({
   projectId,
   onClose,
   onOpenTask,
+  onOpenPath,
   run,
 }: {
   snapshot: Snapshot;
@@ -114,6 +120,7 @@ export function QuickChat({
   projectId: string;
   onClose: () => void;
   onOpenTask: (id: string) => void;
+  onOpenPath?: (path: string, base: PathBase) => Promise<void>;
   run: any;
 }) {
   const current = useQuickChat();
@@ -298,6 +305,11 @@ export function QuickChat({
                         href={href}
                         base={{ cwd: t.run!.cwd }}
                         run={run}
+                        onOpenPath={
+                          onOpenPath
+                            ? (p) => void run(() => onOpenPath(p, { cwd: t.run!.cwd }))
+                            : undefined
+                        }
                       >
                         {children}
                       </MarkdownLink>

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AppEvent } from "../shared/types";
 const allowed = new Set([
   "local.state",
@@ -86,6 +86,22 @@ const allowed = new Set([
   "images.export",
   "workflow.import",
   "extensions",
+  "skills.list",
+  "skills.sync",
+  "skills.read",
+  "skills.create",
+  "skills.update",
+  "skills.delete",
+  "skills.groupScope",
+  "skills.importFolder",
+  "skills.importPath",
+  "skills.openFolder",
+  "skillTest.propose",
+  "skillTest.start",
+  "skillTest.read",
+  "skillTest.extract",
+  "skillTest.decide",
+  "skillTest.delete",
   "workspace.files",
   "workspace.read",
   "workspace.changes",
@@ -106,6 +122,19 @@ const allowed = new Set([
   "file.open",
   "file.resolve",
   "file.reveal",
+  "markdown.read",
+  "markdown.pending",
+  "markdown.pick",
+  "markdown.association",
+  "markdown.associate",
+  "markdown.unassociate",
+  "image.read",
+  "image.pending",
+  "image.pick",
+  "image.copy",
+  "image.association",
+  "image.associate",
+  "image.unassociate",
   "link.menu",
   "window.minimize",
   "window.maximize",
@@ -121,5 +150,12 @@ contextBridge.exposeInMainWorld("codebit", {
     const listener = (_: unknown, event: AppEvent) => handler(event);
     ipcRenderer.on("codebit:event", listener);
     return () => ipcRenderer.removeListener("codebit:event", listener);
+  },
+  filePath(file: File) {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
   },
 });

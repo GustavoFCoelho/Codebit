@@ -135,6 +135,9 @@ export function codebitInstructions(
     (mcp.codebit_discord
       ? " Para gerenciar os servidores do Discord deste projeto, use o MCP codebit_discord: comece por discord_servers e discord_server para ver a estrutura e os IDs antes de alterar. O token do bot fica no Codebit; nunca peça o token nem use outro meio, como scripts ou bibliotecas de bot. Leituras são livres; alterações seguem o modo da tarefa; apagar, banir, expulsar, silenciar, conceder Administrador e pingar @everyone pedem a aprovação do usuário. Informe reason nas alterações: ele vai para o log de auditoria do servidor."
       : "") +
+    (mcp.codebit_skills
+      ? " Esta tarefa tem skills gerenciadas pelo Codebit via MCP codebit_skills (skills_list, skill_read, skill_file). Leia uma skill sob demanda apenas quando ela ajudar na tarefa atual; a pasta da skill é somente leitura."
+      : "") +
     guidelinesText(guidelines) +
     (delegation ? "" : singleAgentInstructions())
   );
@@ -179,10 +182,11 @@ export function mcpFor(
         "codebit_images",
         "codebit_social",
         "codebit_discord",
+        "codebit_skills",
       ].includes(name)
     )
       throw new Error(
-        "Os nomes images, social e discord são reservados.",
+        "Os nomes images, social, discord e skills são reservados.",
       );
     if (c.transport === "stdio")
       servers[name] = {

@@ -6,6 +6,7 @@ import {
   CircleAlert,
   Code2,
   FileJson,
+  FileText,
   FolderOpen,
   Image as ImageIcon,
   KeyRound,
@@ -23,7 +24,9 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ImageAssociation,
   ImageModel,
+  MarkdownAssociation,
   McpConfig,
   Settings,
   SkillInfo,
@@ -49,6 +52,7 @@ import { AgentApiKey } from "./AgentApiKey";
 import { GoogleKey } from "./GoogleKey";
 import { VeniceKey } from "./VeniceKey";
 import { LocalModelsSettings } from "./LocalModels";
+import { SkillsManager } from "./SkillsManager";
 // Settings sections, in the order of the side navigation. The ids stay in
 // Portuguese; the names follow the interface language.
 const sections = () => [
@@ -149,6 +153,9 @@ export function SettingsView({
   refresh,
   run,
   invokeSkill,
+  onOpenMarkdown,
+  onOpenImage,
+  onTestSkill,
 }: {
   snapshot?: Snapshot;
   extensionsOnly: boolean;
@@ -156,9 +163,14 @@ export function SettingsView({
   refresh: () => Promise<void>;
   run: any;
   invokeSkill: (name: string, path: string) => void;
+  onOpenMarkdown?: (path: string) => Promise<void>;
+  onOpenImage?: (path: string) => Promise<void>;
+  onTestSkill?: (skillId: string) => void;
 }) {
   const [tab, setTab] = useState(extensionsOnly ? "Skills" : "Agentes");
   const [settings, setSettings] = useState<Settings>();
+  const [mdAssoc, setMdAssoc] = useState<MarkdownAssociation>();
+  const [imgAssoc, setImgAssoc] = useState<ImageAssociation>();
   const [key, setKey] = useState("");
   const [deepseekKey, setDeepseekKey] = useState("");
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
@@ -183,6 +195,15 @@ export function SettingsView({
       void run(async () =>
         setExtensionData(await api("extensions", { taskId: task?.id })),
       );
+    if (tab === "Aplicativo")
+      void run(async () => {
+        const [md, img] = await Promise.all([
+          api<MarkdownAssociation>("markdown.association"),
+          api<ImageAssociation>("image.association"),
+        ]);
+        setMdAssoc(md);
+        setImgAssoc(img);
+      });
   }, [tab, task?.id]);
   if (!settings || !snapshot)
     return (
@@ -783,6 +804,148 @@ export function SettingsView({
                 </div>
               </div>
             )}
+            <div className="settings-card">
+              <div className="card-head">
+                <h3>{tr("Arquivos Markdown (.md)")}</h3>
+                <p className="help">
+                  {tr(
+                    "Links .md no chat e na aba Arquivos já abrem renderizados no Codebit. Você também pode abrir qualquer .md pelo computador ou associar a extensão no Windows.",
+                  )}
+                </p>
+              </div>
+              {mdAssoc?.supported && (
+                <div className="property">
+                  <span>{tr("Associação no Windows")}</span>
+                  <strong>
+                    {mdAssoc.associated
+                      ? tr("Registrada para o Codebit")
+                      : tr("Não configurada")}
+                  </strong>
+                </div>
+              )}
+              <div className="row-actions">
+                {onOpenMarkdown && (
+                  <button
+                    className="quiet"
+                    onClick={() =>
+                      void run(async () => {
+                        const chosen = await api<string | null>("markdown.pick");
+                        if (chosen) await onOpenMarkdown(chosen);
+                      })
+                    }
+                  >
+                    <FileText size={14} />
+                    {tr("Abrir arquivo .md…")}
+                  </button>
+                )}
+                {mdAssoc?.supported && (
+                  mdAssoc.associated ? (
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        void run(async () => {
+                          setMdAssoc(
+                            await api<MarkdownAssociation>("markdown.unassociate"),
+                          );
+                          setNotice(tr("Associação de .md removida."));
+                        })
+                      }
+                    >
+                      {tr("Remover associação")}
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        void run(async () => {
+                          setMdAssoc(
+                            await api<MarkdownAssociation>("markdown.associate"),
+                          );
+                          setNotice(
+                            tr(
+                              "Codebit registrado para arquivos .md. Se o Windows ainda abrir outro aplicativo, clique com o botão direito em um .md e escolha Abrir com → Codebit → Sempre.",
+                            ),
+                          );
+                        })
+                      }
+                    >
+                      {tr("Abrir .md no Codebit por padrão")}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+            <div className="settings-card">
+              <div className="card-head">
+                <h3>{tr("Imagens (.png, .jpg, .webp, .gif…)")}</h3>
+                <p className="help">
+                  {tr(
+                    "Links, anexos e arquivos de imagem já abrem no visualizador integrado do Codebit (com zoom, rotação, fundo transparente e navegação na pasta). Você também pode abrir qualquer imagem do computador ou associar as extensões no Windows.",
+                  )}
+                </p>
+              </div>
+              {imgAssoc?.supported && (
+                <div className="property">
+                  <span>{tr("Associação no Windows")}</span>
+                  <strong>
+                    {imgAssoc.associated
+                      ? tr("Registrada para o Codebit")
+                      : tr("Não configurada")}
+                  </strong>
+                </div>
+              )}
+              <div className="row-actions">
+                {onOpenImage && (
+                  <button
+                    className="quiet"
+                    onClick={() =>
+                      void run(async () => {
+                        const chosen = await api<string | null>("image.pick");
+                        if (chosen) await onOpenImage(chosen);
+                      })
+                    }
+                  >
+                    <ImageIcon size={14} />
+                    {tr("Abrir imagem…")}
+                  </button>
+                )}
+                {imgAssoc?.supported && (
+                  imgAssoc.associated ? (
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        void run(async () => {
+                          setImgAssoc(
+                            await api<ImageAssociation>("image.unassociate"),
+                          );
+                          setNotice(tr("Associação de imagens removida."));
+                        })
+                      }
+                    >
+                      {tr("Remover associação")}
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        void run(async () => {
+                          setImgAssoc(
+                            await api<ImageAssociation>("image.associate"),
+                          );
+                          setNotice(
+                            tr(
+                              "Codebit registrado para imagens. Se o Windows ainda abrir outro aplicativo, clique com o botão direito em uma imagem e escolha Abrir com → Codebit → Sempre.",
+                            ),
+                          );
+                        })
+                      }
+                    >
+                      {tr("Abrir imagens no Codebit por padrão")}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
           </section>
         )}
         {tab === "Projetos" && (
@@ -1147,75 +1310,15 @@ export function SettingsView({
           </div>
         )}
         {tab === "Skills" && (
-          <section>
-            <label className="search settings-search">
-              <Search size={16} />
-              <input
-                placeholder="Buscar skills"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
-            </label>
-            <p className="help">
-              Skills locais reconhecidas nos diretórios dos agentes. Cada CLI
-              continua responsável pela descoberta e execução de suas extensões.
-            </p>
-            {snapshot.agents.find((a) => a.id === "antigravity")?.selected && (
-              <div className="button-row" style={{ marginBottom: 12 }}>
-                <button
-                  className="quiet"
-                  onClick={() =>
-                    void run(async () => {
-                      const res = await api<{ message: string }>(
-                        "extensions.importClaudeToAgy",
-                        { taskId: task?.id },
-                      );
-                      setExtensionData(
-                        await api("extensions", { taskId: task?.id }),
-                      );
-                      setNotice(res.message);
-                    })
-                  }
-                >
-                  <RefreshCw size={14} />
-                  {tr("Importar plugins e skills do Claude para o Antigravity")}
-                </button>
-              </div>
-            )}
-            {!extensionData.skills.length && (
-              <div className="empty-card">
-                Nenhuma skill encontrada nos diretórios locais deste projeto e
-                usuário.
-              </div>
-            )}
-            {extensionData.skills
-              .filter((s) =>
-                (s.name + s.description)
-                  .toLowerCase()
-                  .includes(filter.toLowerCase()),
-              )
-              .map((s) => (
-                <div className="skill-row" key={s.agent + s.path}>
-                  <Layers size={20} />
-                  <div>
-                    <strong>
-                      {s.name}
-                      <span className="badge">{s.agent}</span>
-                    </strong>
-                    <p>{s.description || "Skill local"}</p>
-                    <code>{s.path}</code>
-                  </div>
-                  {task && task.agent === s.agent && (
-                    <button
-                      className="quiet compact"
-                      onClick={() => invokeSkill(s.name, s.path)}
-                    >
-                      Usar na tarefa
-                    </button>
-                  )}
-                </div>
-              ))}
-          </section>
+          <SkillsManager
+            skills={snapshot.skills ?? []}
+            cliSkills={extensionData.skills}
+            projects={snapshot.projects}
+            run={run}
+            onOpenMarkdown={onOpenMarkdown}
+            onTestSkill={onTestSkill}
+            setNotice={setNotice}
+          />
         )}
         {tab === "MCP" && (
           <section>
@@ -1257,6 +1360,17 @@ export function SettingsView({
                 <strong>codebit_images</strong>
                 <small>
                   Geração e edição de imagens · conexão interna por tarefa
+                </small>
+              </div>
+              <span className="badge success">Integrado</span>
+            </div>
+            <div className="extension-row">
+              <Layers size={20} />
+              <div>
+                <strong>codebit_skills</strong>
+                <small>
+                  Skills gerenciadas pelo Codebit sob demanda · oferecida apenas
+                  nas tarefas com skills habilitadas
                 </small>
               </div>
               <span className="badge success">Integrado</span>

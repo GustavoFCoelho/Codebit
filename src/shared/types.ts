@@ -230,6 +230,11 @@ export interface Task {
   // The CLI's own sub-agents (Claude's Agent tool, Codex multi-agent).
   // Missing = allowed; false keeps all the work in the main session.
   nativeSubagents?: boolean;
+  // Managed Codebit skills enabled specifically for this task. Missing = inherit
+  // project/global library skills; empty array = explicitly run without skills.
+  skillIds?: string[];
+  // Set for A/B tasks created by Skill Tester so they stay out of the main sidebar.
+  skillTestId?: string;
   parentId?: string;
   gamingBenchBatch?: {
     id: string;
@@ -487,6 +492,71 @@ export interface SkillInfo {
   agent: AgentId;
   source: string;
 }
+export type ManagedSkillStatus = "library" | "testing" | "archived";
+export interface ManagedSkill {
+  id: string;
+  name: string;
+  description: string;
+  group: string;
+  status: ManagedSkillStatus;
+  // Only applied automatically when status === "library".
+  global: boolean;
+  projectIds: string[];
+  path: string;
+  dir: string;
+  tokens: number;
+  lines: number;
+  hasScripts: boolean;
+  origin?: string;
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export type SkillTestOutcome = "pending" | "approved" | "extracted" | "rejected";
+export interface SkillTestProposal {
+  mainPrompt: string;
+  edgePrompt: string;
+  criteria: string[];
+}
+export interface SkillTestRun {
+  id: string;
+  skillId: string;
+  skillName: string;
+  skillGroup: string;
+  prompt: string;
+  scenarioKind: "main" | "edge" | "custom";
+  agent: AgentId;
+  model: string;
+  effort: string;
+  mode: TaskMode;
+  projectId: string;
+  controlTaskId: string;
+  skillTaskId: string;
+  createdAt: string;
+  decidedAt?: string;
+  outcome: SkillTestOutcome;
+  note?: string;
+  extractedSkillId?: string;
+}
+export interface SkillTestSideSummary {
+  taskId: string;
+  status: TaskStatus;
+  durationMs: number;
+  tokensUsed?: number;
+  toolCalls: number;
+  toolErrors: number;
+  skillReadCalled: boolean;
+  reply: string;
+  files: string[];
+  gitDiff?: string;
+  pendingRequest?: Entry;
+  error?: string;
+}
+export interface SkillTestDetail {
+  run: SkillTestRun;
+  control: SkillTestSideSummary;
+  withSkill: SkillTestSideSummary;
+}
 export interface Settings {
   voice?: import("./voice").VoiceOptions;
   // Interface language; Portuguese when unset.
@@ -559,6 +629,8 @@ export interface Snapshot {
   settings: Settings;
   agents: AgentInfo[];
   secrets: UserSecret[];
+  skills?: ManagedSkill[];
+  skillTests?: SkillTestRun[];
 }
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -610,6 +682,33 @@ export interface AgentSession {
   close(): void;
   models(): Promise<Model[]>;
 }
+export interface MarkdownDocument {
+  path: string;
+  name: string;
+  text: string;
+  relative?: string;
+  mtimeMs: number;
+}
+export interface MarkdownAssociation {
+  supported: boolean;
+  associated: boolean;
+  command?: string;
+}
+export interface ImageDocument {
+  path: string;
+  name: string;
+  ext: string;
+  relative?: string;
+  size: number;
+  mtimeMs: number;
+  siblings: string[];
+  index: number;
+}
+export interface ImageAssociation {
+  supported: boolean;
+  associated: boolean;
+  command?: string;
+}
 export type AppEvent =
   | { type: "voice"; state: import("./voice").VoiceState }
   | { type: "task-signal"; signal: import("./voice").TaskSignal }
@@ -618,6 +717,10 @@ export type AppEvent =
   | { type: "image-progress"; taskId: string; message: string }
   // A notification was clicked: show this task.
   | { type: "open-task"; taskId: string }
+  // A .md file was opened from the OS, command line or context menu.
+  | { type: "open-markdown"; path: string }
+  // An image file was opened from the OS, command line or context menu.
+  | { type: "open-image"; path: string }
   // A task got a new plan: show it in the side panel.
   | { type: "plan"; taskId: string }
   | { type: "quick"; run: QuickRun }
@@ -625,6 +728,7 @@ export type AppEvent =
 export interface DesktopAPI {
   call<T = any>(method: string, args?: any): Promise<T>;
   onEvent(handler: (event: AppEvent) => void): () => void;
+  filePath?(file: File): string;
 }
 export const defaultImages: ImageOptions = {
   provider: "codex",

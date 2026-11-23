@@ -1,0 +1,220 @@
+/* Built-in image viewer modal with zoom, pan, rotation and folder navigation. */
+.iv-modal-backdrop {
+  z-index: 45;
+  padding: 24px;
+}
+.iv-modal {
+  width: min(1240px, 95vw);
+  height: min(900px, 92vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 24px 70px #000c;
+  overflow: hidden;
+}
+.iv-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  flex-shrink: 0;
+}
+.iv-file-icon {
+  color: var(--green);
+  flex-shrink: 0;
+}
+.iv-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+.iv-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.iv-title-line strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.iv-meta {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.iv-path {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+.iv-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  margin-right: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  flex-shrink: 0;
+}
+.iv-zoom-readout {
+  min-width: 54px;
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  border-radius: var(--radius-sm);
+  text-align: center;
+}
+.iv-zoom-readout:hover {
+  color: var(--text);
+  background: var(--hover-strong);
+}
+.iv-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+}
+.iv-stage.bg-dark {
+  background: #0c0f12;
+}
+.iv-stage.bg-light {
+  background: #eceff2;
+}
+.iv-stage.bg-checker {
+  background-color: #161b20;
+  background-image:
+    linear-gradient(45deg, #212830 25%, transparent 25%),
+    linear-gradient(-45deg, #212830 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #212830 75%),
+    linear-gradient(-45deg, transparent 75%, #212830 75%);
+  background-size: 20px 20px;
+  background-position:
+    0 0,
+    0 10px,
+    10px -10px,
+    -10px 0;
+}
+.iv-stage.zoomed {
+  cursor: grab;
+}
+.iv-stage.dragging {
+  cursor: grabbing;
+}
+.iv-image {
+  display: block;
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+  box-shadow: 0 8px 30px #0006;
+}
+.iv-stage.dragging .iv-image {
+  transition: none;
+}
+.iv-image.fit {
+  max-width: calc(100% - 64px);
+  max-height: calc(100% - 40px);
+  object-fit: contain;
+}
+.iv-image.free {
+  max-width: none;
+  max-height: none;
+}
+.iv-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius);
+  background: #0d1115bb;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  backdrop-filter: blur(6px);
+  z-index: 2;
+}
+.iv-nav:hover {
+  background: #171f27ee;
+  border-color: var(--green);
+}
+.iv-nav-prev {
+  left: 14px;
+}
+.iv-nav-next {
+  right: 14px;
+}
+.iv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 24px;
+}
+.iv-empty p {
+  margin: 0;
+  color: var(--text-2);
+}
+.iv-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.iv-hints {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iv-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.iv-sibling-name {
+  max-width: 360px;
+  color: var(--muted);
+}
+.iv-sibling-name strong {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.iv-copy-path {
+  font-size: 11px;
+  color: var(--text-2);
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+.iv-copy-path:hover {
+  color: var(--text);
+  background: var(--hover-strong);
+}

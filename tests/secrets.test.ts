@@ -10,7 +10,11 @@ import { apiAuthArgs } from "../src/main/agents/api-auth";
 import type { AgentId, Entry } from "../src/shared/types";
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
-  for (const c of cleanups.splice(0).reverse()) await c();
+  try {
+    for (const c of cleanups.splice(0).reverse()) await c();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 // Stands in for Windows' encryption: reversible, but not the plain value.
 const crypto = {
@@ -20,6 +24,7 @@ const crypto = {
 };
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), "codebit-secrets-"));
+  vi.stubEnv("ANTIGRAVITY_GEMINI_DIR", join(root, "agy"));
   const store = new Store(join(root, "data"));
   const vault = new SecretVault(store, crypto);
   cleanups.push(() =>

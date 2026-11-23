@@ -10,7 +10,7 @@ O **Codebit** é um harness desktop multiagente para Windows (Electron + React +
   - `agents/`: Adaptadores de protocolo:
     - `codex.ts` (Codex App Server stdio)
     - `claude.ts` (Claude Code `stream-json` bidirecional)
-    - `antigravity.ts` (`agy acp` + plugin efêmero `--add-dir` com `mcp_config.json`, `rules/AGENTS.md` e hooks `PreToolUse`/`Stop` via `agy-hook.ts`)
+    - `antigravity.ts` (`agy acp` + perfil efêmero `--gemini-dir` com `mcp_config.json`, `rules/AGENTS.md` e hooks `PreToolUse`/`Stop` via `agy-hook.ts`)
     - `devin.ts` & `deepseek.ts` (ACP)
     - `subscription-fallback.ts` & `api-auth.ts` (troca controlada assinatura → API para `codex`, `claude` e `antigravity`)
   - `images.ts`, `google-images.ts`, `venice.ts`: Geração e edição de imagens (`codex`, `openai`, `google`, `comfyui`, `venice`).

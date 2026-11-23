@@ -2,6 +2,10 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  linkLegacyWorkspace,
+  prepareAntigravityProfile,
+} from "./antigravity-profile";
 import { Channel } from "./protocol";
 import { quotaFailure } from "./subscription-fallback";
 import { codebitInstructions } from "../extensions";
@@ -57,7 +61,7 @@ function inside(parent: string, path: string) {
   return r === "" || (!r.startsWith("..") && !isAbsolute(r));
 }
 
-// A plugin in a folder added to the workspace (--add-dir) carries Codebit's
+// A plugin in the CLI's per-process profile carries Codebit's
 // MCP servers (stdio and HTTP), standing rules and the PreToolUse hook that
 // gates tools across all modes including Bypass. The plugin is named codebit,
 // so its servers reach the agent as codebit_images and so on.
@@ -68,8 +72,7 @@ export function writePlugin(
   guidelines: string,
   hook?: HookServer,
 ) {
-  const plugin = join(root, ".agents", "plugins", "codebit");
-  rmSync(root, { recursive: true, force: true });
+  const plugin = join(root, "config", "plugins", "codebit");
   mkdirSync(join(plugin, "rules"), { recursive: true });
   writeFileSync(
     join(plugin, "plugin.json"),
@@ -84,13 +87,15 @@ export function writePlugin(
     join(plugin, "mcp_config.json"),
     JSON.stringify({ mcpServers: servers }, null, 2),
   );
-  // The added folder is listed first in the workspace, and the agent took
-  // it for the work folder.
   writeFileSync(
     join(plugin, "rules", "AGENTS.md"),
     `${codebitInstructions(mcp, guidelines, task.nativeSubagents !== false)}\n\nA pasta de trabalho desta conversa é ${task.cwd}. A pasta ${root} só guarda a configuração do Codebit para o Antigravity: não crie, leia nem altere arquivos nela.\n`,
   );
-  if (!hook?.command) return;
+  if (!hook?.command) {
+    for (const name of ["hook.cmd", "hooks.json"])
+      rmSync(join(plugin, name), { force: true });
+    return;
+  }
   // Hooks run through cmd /c in the plugin folder; quoted paths break there,
   // so the script is relative and the paths come from the environment.
   writeFileSync(
@@ -232,13 +237,16 @@ function acpModeId(mode: Task["mode"], session?: any) {
 }
 
 // Antigravity CLI (`agy acp`) over the Agent Client Protocol, combined with
-// Codebit's ephemeral `--add-dir` plugin for HTTP/stdio MCPs, rules and the
+// Codebit's ephemeral plugin for HTTP/stdio MCPs, rules and the
 // PreToolUse hook (which keeps DeleteGuard active even in Bypass).
 export class AntigravitySession implements AgentSession {
   private channel: Channel;
   private ready: Promise<void>;
   private sessionId = "";
   private sessionMeta: any;
+  private legacyWorkspace?: ReturnType<typeof linkLegacyWorkspace>;
+  private profileDir: string;
+  private appDataDir: string;
   private currentMode: Task["mode"];
   private loading = false;
   private seen = new Set<string>();
@@ -284,8 +292,30 @@ export class AntigravitySession implements AgentSession {
     const hook = host.hook;
     this.gated = !!hook?.command;
     this.currentMode = task.mode;
-    writePlugin(host.dir, task, mcp, guidelines, hook);
-    const args = ["acp", "--add-dir", host.dir];
+    const source = resolve(
+      i.env?.ANTIGRAVITY_GEMINI_DIR ||
+        process.env.ANTIGRAVITY_GEMINI_DIR ||
+        join(homedir(), ".gemini"),
+    );
+    this.profileDir = host.dir;
+    try {
+      const { profile, appData } = prepareAntigravityProfile(source, host.dir);
+      this.profileDir = profile;
+      this.appDataDir = appData;
+      writePlugin(host.dir, task, mcp, guidelines, hook);
+    } catch {
+      this.releaseProfile();
+      throw new Error(
+        "Não foi possível preparar o perfil do Antigravity para esta sessão.",
+      );
+    }
+    const args = [
+      "acp",
+      "--gemini-dir",
+      this.profileDir,
+      "--app-data-dir",
+      relative(this.profileDir, this.appDataDir),
+    ];
     // With the hook active, the CLI's own prompts are disabled so Codebit's
     // PreToolUse hook is the single permission gate across Plan, Execute and
     // Bypass. Without the hook, ACP's own permissions stand outside Bypass.
@@ -339,7 +369,7 @@ export class AntigravitySession implements AgentSession {
   }
 
   private async init() {
-    await this.channel.request("initialize", {
+    const init = await this.channel.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
@@ -347,15 +377,20 @@ export class AntigravitySession implements AgentSession {
       },
       clientInfo: { name: "codebit", title: "Codebit", version: appVersion },
     });
-    // MCP servers (including HTTP ones) are already loaded from the plugin in
-    // `--add-dir`, so `mcpServers` stays empty to avoid duplicates.
+    // MCP servers (including HTTP ones) are already loaded from the plugin.
     const params = { cwd: this.task.cwd, mcpServers: [] };
     let session: any;
     if (this.task.nativeId) {
-      // session/load replays history chunks before responding.
-      this.loading = true;
+      const caps = init?.agentCapabilities;
+      const sessionCaps = caps?.sessionCapabilities ?? caps?.session_capabilities;
+      if (sessionCaps?.list)
+        await this.restoreLegacyWorkspace(this.task.nativeId);
+      // Codebit already has the chat history. In agy 1.5.12, session/load
+      // also starts a second stream whose completion can end the next prompt.
+      const method = sessionCaps?.resume ? "session/resume" : "session/load";
+      this.loading = method === "session/load";
       try {
-        session = await this.channel.request("session/load", {
+        session = await this.channel.request(method, {
           ...params,
           sessionId: this.task.nativeId,
         });
@@ -412,6 +447,31 @@ export class AntigravitySession implements AgentSession {
       sessionId: this.sessionId,
       modeId: acpModeId(this.currentMode, this.sessionMeta),
     });
+  }
+
+  private async restoreLegacyWorkspace(sessionId: string) {
+    let cursor: string | undefined;
+    do {
+      // An unavailable session list should not stop ACP from loading history.
+      const page = await this.channel
+        .request("session/list", { cursor }, 5000)
+        .catch(() => undefined);
+      if (this.closed) return;
+      const session = page?.sessions?.find(
+        (item: any) => item.sessionId === sessionId,
+      );
+      if (session) {
+        this.legacyWorkspace = linkLegacyWorkspace(
+          session.cwd,
+          this.host.dir,
+          this.task.cwd,
+        );
+        return;
+      }
+      const next = page?.nextCursor ?? page?.next_cursor;
+      if (next === cursor) return;
+      cursor = next;
+    } while (cursor);
   }
 
   private receive(msg: any) {
@@ -884,7 +944,7 @@ export class AntigravitySession implements AgentSession {
   }
 
   private brain(conversation = this.sessionId || this.task.nativeId || "") {
-    return join(homedir(), ".gemini", "antigravity-cli", "brain", conversation);
+    return join(this.appDataDir, "brain", conversation);
   }
 
   // Asked by the hook before a gated tool step runs or when a turn stops.
@@ -973,7 +1033,7 @@ export class AntigravitySession implements AgentSession {
       typeof args.Path === "string" && args.Path
         ? resolve(this.task.cwd, args.Path)
         : "";
-    if (path && inside(this.host.dir, path))
+    if (path && (inside(this.host.dir, path) || inside(this.profileDir, path)))
       return {
         decision: "deny",
         reason: `Essa pasta é do Codebit. Trabalhe em ${this.task.cwd}.`,
@@ -989,8 +1049,14 @@ export class AntigravitySession implements AgentSession {
       };
     const command =
       typeof args.CommandLine === "string" ? args.CommandLine : "";
-    const commandCwd =
+    const reportedCwd =
       typeof input?.cwd === "string" && input.cwd ? input.cwd : undefined;
+    const commandCwd =
+      this.legacyWorkspace &&
+      reportedCwd &&
+      relative(this.legacyWorkspace.path, reportedCwd) === ""
+        ? this.task.cwd
+        : reportedCwd;
     const inspectArgs = (asking: boolean): [string, boolean, ...string[]] =>
       commandCwd ? [command, asking, commandCwd] : [command, asking];
     // Planning writes only the plan, in the conversation's own folder.
@@ -1257,14 +1323,19 @@ export class AntigravitySession implements AgentSession {
     this.closed = true;
     this.channel.close();
     // The plugin goes once the CLI is gone; leftovers go when Codebit starts.
-    const cleanup = () => {
-      try {
-        rmSync(this.host.dir, { recursive: true, force: true });
-      } catch {}
-      this.host.release?.();
-    };
+    const cleanup = () => this.releaseProfile();
     const child = this.channel.child;
     if (child.exitCode !== null || child.signalCode) cleanup();
     else child.once("close", cleanup);
+  }
+
+  private releaseProfile() {
+    this.legacyWorkspace?.release();
+    for (const dir of new Set([this.profileDir, this.host.dir])) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+    this.host.release?.();
   }
 }

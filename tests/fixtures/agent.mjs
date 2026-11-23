@@ -1,7 +1,9 @@
 import { createInterface } from "node:readline";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 const dialect = process.argv[2];
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8uoAAAAASUVORK5CYII=";
@@ -358,6 +360,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       pid: process.pid,
       sessionId: agy.sessionId,
       resumed: agy.resumed,
+      resumeMethod: agy.resumeMethod,
       mode: agy.mode,
       model: agy.model,
       effort: agy.effort,
@@ -375,18 +378,45 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         writeFileSync(process.env.CODEBIT_AGY_TRACE, JSON.stringify(trace));
       return trace;
     };
+    const workspaceState = process.env.CODEBIT_AGY_WORKSPACE_STATE;
+    const addedDirs = process.argv.flatMap((arg, index) =>
+      arg === "--add-dir" ? [process.argv[index + 1]] : [],
+    );
+    const supportsResume = !process.argv.includes("--fixture-load-only");
     if (m.method === "initialize") {
       reply({
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
+          sessionCapabilities: {
+            list: {},
+            ...(supportsResume ? { resume: {} } : {}),
+          },
           promptCapabilities: { image: true },
         },
       });
       return;
     }
+    if (m.method === "session/list") {
+      const sessions = workspaceState
+        ? [JSON.parse(readFileSync(workspaceState, "utf8"))].map((saved) => ({
+            sessionId: saved.sessionId,
+            cwd: process.platform === "win32"
+              ? pathToFileURL(saved.workspaces[0]).pathname
+              : pathToFileURL(saved.workspaces[0]).href,
+          }))
+        : [];
+      reply({ sessions });
+      return;
+    }
     if (m.method === "session/new") {
       agy.resumed = false;
+      agy.workspaces = [m.params.cwd, ...addedDirs].sort();
+      if (workspaceState)
+        writeFileSync(workspaceState, JSON.stringify({
+          sessionId: agy.sessionId,
+          workspaces: agy.workspaces,
+        }));
       saveTrace();
       reply({
         sessionId: agy.sessionId,
@@ -416,13 +446,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       agyUpdate({ sessionUpdate: "usage_update", used: 0, size: 1048576 });
       return;
     }
-    if (m.method === "session/load") {
+    if (m.method === "session/load" || m.method === "session/resume") {
       agy.sessionId = m.params?.sessionId || agy.sessionId;
       agy.resumed = true;
-      agyUpdate({
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "REPLAY_IGNORADO" },
-      });
+      agy.resumeMethod = m.method;
+      const saved = workspaceState && JSON.parse(readFileSync(workspaceState, "utf8"));
+      agy.workspaces = [...new Set([
+        ...(saved ? saved.workspaces : []),
+        m.params.cwd,
+        ...addedDirs,
+      ])].sort();
+      if (m.method === "session/load")
+        agyUpdate({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "REPLAY_IGNORADO" },
+        });
       saveTrace();
       reply({
         sessionId: agy.sessionId,
@@ -488,6 +526,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const text =
       promptBlocks.find((b) => b.type === "text")?.text || "";
     const trace = saveTrace({ prompt: promptBlocks });
+    if (
+      text.includes("RESUME_RACE") &&
+      supportsResume &&
+      agy.resumeMethod === "session/load"
+    ) {
+      agyUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "ECHO RESPOSTA_ANTIGA" },
+      });
+      out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+      return;
+    }
     if (text.includes("HOLD")) {
       agy.holdCancel = true;
       setInterval(() => {}, 1000);
@@ -541,9 +591,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       response = responseText;
     }
     if (text.includes("GUIDE")) {
-      const addDir = process.argv[process.argv.indexOf("--add-dir") + 1];
+      const profile = process.argv[process.argv.indexOf("--gemini-dir") + 1];
       response = readFileSync(
-        join(addDir, ".agents", "plugins", "codebit", "rules", "AGENTS.md"),
+        join(profile, "config", "plugins", "codebit", "rules", "AGENTS.md"),
         "utf8",
       );
     }
@@ -835,6 +885,44 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       };
     }
     const finishAgy = async () => {
+      if (text.includes("CWD_COMMAND")) {
+        const [cwd] = agy.workspaces;
+        const rawInput = { CommandLine: "Ler marcador.txt por caminho relativo" };
+        const decision = await agyHook({
+          hookEventName: "PreToolUse",
+          conversationId: agy.sessionId,
+          workspacePaths: agy.workspaces,
+          cwd,
+          toolCall: { name: "run_command", args: rawInput },
+        });
+        agyUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "cwd-command",
+          name: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput,
+        });
+        const command = decision?.decision === "allow" && spawnSync(
+          process.execPath,
+          ["-e", 'process.stdout.write(require("node:fs").readFileSync("marcador.txt", "utf8"))'],
+          { cwd, encoding: "utf8" },
+        );
+        const ok = command && command.status === 0;
+        response = command
+          ? command.error?.message || command.stderr || command.stdout
+          : "Comando recusado pelo hook.";
+        agyUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cwd-command",
+          status: ok ? "completed" : "failed",
+          rawOutput: response,
+        });
+        if (text.includes("CWD_CRASH")) {
+          process.stdout.write("", () => process.exit(17));
+          return;
+        }
+      }
       const split = text.includes("STREAM")
         ? 5
         : Math.ceil(response.length / 2);

@@ -18,6 +18,7 @@ import {
   Folder,
   FolderOpen,
   File,
+  FileText,
   Settings as SettingsIcon,
   Layers,
   ChevronDown,
@@ -52,6 +53,7 @@ import {
   Gauge,
   LayoutGrid,
   Gamepad2,
+  FlaskConical,
   Zap,
   Brain,
 } from "lucide-react";
@@ -65,7 +67,9 @@ import type {
   Artifact,
   BoardCard,
   Entry,
+  ImageDocument,
   ImageModel,
+  MarkdownDocument,
   Model,
   Project,
   QuickRun,
@@ -94,6 +98,7 @@ import { SettingsView } from "./Settings";
 import { PromptList, PromptModal, QuickPanel } from "./Prompts";
 import {
   isImagePath,
+  isMarkdownPath,
   linkedImage,
   linkMenu,
   LinkedText,
@@ -101,10 +106,14 @@ import {
   markdownUrl,
   remarkFilePaths,
   isTextPath,
+  type PathBase,
   type ResolvedPath,
 } from "./mentions";
 import { Inspector } from "./Inspector";
+import { MarkdownModal } from "./MarkdownView";
+import { ImageViewerModal } from "./ImageViewer";
 import { ReviewerControl } from "./Reviewer";
+import { SkillsControl } from "./SkillsManager";
 import { Board, taskMime } from "./Board";
 import { ContextMeter } from "./Context";
 import { draftIds, getDraft, pruneDrafts, saveDraft } from "./drafts";
@@ -112,6 +121,7 @@ import { DraftInput, useEditorDraft } from "./DraftInput";
 import { QuickChat, quickChatStatus, useQuickChat } from "./QuickChat";
 import { VoicePanel } from "./Voice";
 import { GamingBench } from "./GamingBench";
+import { SkillTester } from "./SkillTester";
 import { CodebitMark } from "./Mark";
 import { MemberBadge } from "./MemberBadge";
 import { uiLocale, effortName, setLanguage, tr, useLanguage } from "./i18n";
@@ -131,8 +141,9 @@ export default function App() {
     localStorage.getItem("codebit.task") || "",
   );
   const [view, setView] = useState<
-    "workspace" | "settings" | "extensions" | "board" | "gaming"
+    "workspace" | "settings" | "extensions" | "board" | "gaming" | "skill-tester"
   >("workspace");
+  const [testerSkillId, setTesterSkillId] = useState<string>();
   const viewRef = useRef(view);
   viewRef.current = view;
   const [board, setBoard] = useState<BoardCard[]>([]);
@@ -155,9 +166,9 @@ export default function App() {
   const [removing, setRemoving] = useState<Project>();
   const [removeWorktrees, setRemoveWorktrees] = useState(false);
   const [removeFolder, setRemoveFolder] = useState(false);
-  // The composer popover open: agent and model, images or sub-agents.
+  // The composer popover open: agent and model, images, skills or reviewer.
   const [pop, setPop] = useState<
-    "agent" | "images" | "reviewer" | null
+    "agent" | "images" | "skills" | "reviewer" | null
   >(null);
   // Sidebar sections the user collapsed, kept between sessions.
   const [collapsed, setCollapsed] = useState<string[]>(() => {
@@ -201,6 +212,12 @@ export default function App() {
   const [promptForm, setPromptForm] = useState<SavedPrompt | "new">();
   // An image file mentioned in the chat, shown in the side panel.
   const [openedImage, setOpenedImage] = useState<string>();
+  // Markdown files opened in the built-in reader, as a navigation stack.
+  const [markdownStack, setMarkdownStack] = useState<MarkdownDocument[]>([]);
+  const [markdownLoading, setMarkdownLoading] = useState(false);
+  // Image file opened in the built-in image viewer.
+  const [imageDoc, setImageDoc] = useState<ImageDocument>();
+  const [imageLoading, setImageLoading] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickSelected, setQuickSelected] = useState<string>();
   // The quick chat panel; its messages live in QuickChat.tsx.
@@ -349,6 +366,16 @@ export default function App() {
   }
   useEffect(() => {
     void run(refresh);
+    void api<string | null>("markdown.pending")
+      .then((pending) => {
+        if (pending) void run(() => openMarkdown(pending));
+      })
+      .catch(() => {});
+    void api<string | null>("image.pending")
+      .then((pending) => {
+        if (pending) void run(() => openImageModal(pending));
+      })
+      .catch(() => {});
     return window.codebit.onEvent((event) => {
       if (event.type === "refresh") void run(refresh);
       // A new plan opens in the side panel of the task on screen.
@@ -359,6 +386,12 @@ export default function App() {
       if (event.type === "open-task") {
         setSelected(event.taskId);
         setView("workspace");
+      }
+      if (event.type === "open-markdown") {
+        void run(() => openMarkdown(event.path));
+      }
+      if (event.type === "open-image") {
+        void run(() => openImageModal(event.path));
       }
       if (event.type === "image-progress") {
         imageProgressByTask.current.set(event.taskId, event.message);
@@ -744,10 +777,54 @@ export default function App() {
   const planRequest = entries.findLast(
     (e) => e.kind === "request" && e.request?.plan && !e.resolved,
   )?.id;
+  const openImageModal = useStable(async (path: string, base?: PathBase) => {
+    setImageLoading(true);
+    try {
+      const doc = await api<ImageDocument>("image.read", {
+        ...(base ?? {}),
+        path,
+      });
+      setImageDoc(doc);
+    } finally {
+      setImageLoading(false);
+    }
+  });
+  const refreshImage = useStable(async () => {
+    if (!imageDoc) return;
+    const doc = await api<ImageDocument>("image.read", {
+      path: imageDoc.path,
+    });
+    setImageDoc(doc);
+  });
   const openImage = useStable((path: string) => {
-    setOpenedImage(path);
-    setTab("Imagens");
-    setPanel(true);
+    void run(() => openImageModal(path, task ? { id: task.id } : undefined));
+  });
+  const openMarkdown = useStable(async (path: string, base?: PathBase) => {
+    setMarkdownLoading(true);
+    try {
+      const doc = await api<MarkdownDocument>("markdown.read", {
+        ...(base ?? {}),
+        path,
+      });
+      setMarkdownStack((stack) => {
+        const current = stack.at(-1);
+        if (current && current.path === doc.path)
+          return [...stack.slice(0, -1), doc];
+        return [...stack, doc];
+      });
+    } finally {
+      setMarkdownLoading(false);
+    }
+  });
+  const refreshMarkdown = useStable(async () => {
+    const current = markdownStack.at(-1);
+    if (!current) return;
+    const doc = await api<MarkdownDocument>("markdown.read", {
+      path: current.path,
+    });
+    setMarkdownStack((stack) =>
+      stack.length ? [...stack.slice(0, -1), doc] : [doc],
+    );
   });
   // A file of the task folder shown in the side panel's file viewer.
   // Used once, and only in the task it was asked for.
@@ -757,24 +834,36 @@ export default function App() {
     at: number;
   }>();
   const fileShown = useStable(() => setOpenedFile(undefined));
-  // A path the chat mentions, found by the main process wherever it is:
-  // images go to the panel, text and code of the folder to the file viewer,
-  // folders and other files to Explorer or their app.
-  const openPath = useStable(async (path: string) => {
-    if (!task) return;
+  // A path mentioned in chat, quick panels or inside a Markdown document:
+  // Markdown files open directly in Codebit's reader, images in the side panel,
+  // text/code of the task folder in the file viewer, the rest with their app.
+  const openPathWithBase = useStable(async (path: string, base: PathBase) => {
     const found = await api<ResolvedPath>("file.resolve", {
-      id: task.id,
+      ...base,
       path,
     });
+    if (found.kind === "file" && isMarkdownPath(found.path))
+      return openMarkdown(found.path, base);
     if (found.kind === "file" && isImagePath(found.path))
-      return openImage(found.path);
-    if (found.kind === "file" && found.relative && isTextPath(found.path)) {
+      return openImageModal(found.path, base);
+    if (
+      found.kind === "file" &&
+      found.relative &&
+      isTextPath(found.path) &&
+      task &&
+      "id" in base &&
+      base.id === task.id
+    ) {
       setOpenedFile({ taskId: task.id, path: found.relative, at: Date.now() });
       setTab("Arquivos");
       setPanel(true);
       return;
     }
-    await api("file.open", { id: task.id, path: found.path });
+    await api("file.open", { ...base, path: found.path });
+  });
+  const openPath = useStable(async (path: string) => {
+    if (!task) return;
+    await openPathWithBase(path, { id: task.id });
   });
   const onImage = useStable((action: "open" | "edit", artifactId: string) => {
     setOpenedImage(undefined);
@@ -871,7 +960,37 @@ export default function App() {
     await refresh();
   }
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onDragOver={(e) => {
+        if (
+          e.dataTransfer.types.includes("Files") &&
+          !e.dataTransfer.types.includes(taskMime)
+        )
+          e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (
+          !e.dataTransfer.files?.length ||
+          e.dataTransfer.types.includes(taskMime)
+        )
+          return;
+        const files = [...e.dataTransfer.files];
+        const mdFile = files.find((f) => isMarkdownPath(f.name));
+        if (mdFile) {
+          e.preventDefault();
+          const filePath = window.codebit.filePath?.(mdFile);
+          if (filePath) void run(() => openMarkdown(filePath));
+          return;
+        }
+        const imgFile = files.find((f) => isImagePath(f.name));
+        if (imgFile) {
+          e.preventDefault();
+          const filePath = window.codebit.filePath?.(imgFile);
+          if (filePath) void run(() => openImageModal(filePath));
+        }
+      }}
+    >
       <aside className="sidebar">
         <div className="brand">
           <CodebitMark size={24} />
@@ -925,6 +1044,21 @@ export default function App() {
         >
           <Gamepad2 size={17} />
           Gaming Bench
+        </button>
+        <button
+          className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
+          onClick={() => setView("skill-tester")}
+        >
+          <FlaskConical size={17} />
+          Skill Tester
+          {(() => {
+            const pending = (snapshot?.skillTests ?? []).filter(
+              (t) => t.outcome === "pending",
+            ).length;
+            return pending ? (
+              <span className="badge">{pending}</span>
+            ) : null;
+          })()}
         </button>
         <button
           className={`board-link ${chatOpen ? "active-link" : ""}`}
@@ -988,6 +1122,7 @@ export default function App() {
                   (t) =>
                     !t.projectId &&
                     !t.gamingBenchBatch &&
+                    !t.skillTestId &&
                     !t.title.startsWith("Gaming Bench ·") &&
                     t.archived === showArchived &&
                     t.title.toLowerCase().includes(search.toLowerCase()),
@@ -1069,6 +1204,7 @@ export default function App() {
                     (t) =>
                       t.projectId === p.id &&
                       !t.gamingBenchBatch &&
+                      !t.skillTestId &&
                       !t.title.startsWith("Gaming Bench ·") &&
                       t.archived === showArchived &&
                       t.title.toLowerCase().includes(search.toLowerCase()),
@@ -1249,9 +1385,11 @@ export default function App() {
                   ? tr("Modo Multitarefa")
                   : view === "gaming"
                     ? "Gaming Bench"
-                    : view === "workspace"
-                      ? tr("Seu próximo projeto começa aqui")
-                      : tr("Configurações")}
+                    : view === "skill-tester"
+                      ? "Skill Tester"
+                      : view === "workspace"
+                        ? tr("Seu próximo projeto começa aqui")
+                        : tr("Configurações")}
               </span>
             )}
           </div>
@@ -1399,6 +1537,16 @@ export default function App() {
           />
         ) : view === "gaming" && snapshot ? (
           <GamingBench snapshot={snapshot} run={run} onOpen={openTask} />
+        ) : view === "skill-tester" && snapshot ? (
+          <SkillTester
+            snapshot={snapshot}
+            initialSkillId={testerSkillId}
+            onClearInitialSkill={() => setTesterSkillId(undefined)}
+            run={run}
+            onOpenTask={openTask}
+            onOpenMarkdown={openMarkdown}
+            onOpenPath={openPathWithBase}
+          />
         ) : view !== "workspace" ? (
           <SettingsView
             snapshot={snapshot}
@@ -1406,6 +1554,12 @@ export default function App() {
             task={task}
             refresh={refresh}
             run={run}
+            onOpenMarkdown={openMarkdown}
+            onOpenImage={openImageModal}
+            onTestSkill={(id) => {
+              setTesterSkillId(id);
+              setView("skill-tester");
+            }}
             invokeSkill={(name) => {
               // Same syntax the "/" palette inserts for each agent.
               setDraft(
@@ -2204,6 +2358,20 @@ export default function App() {
                         </div>
                       )}
                     </div>
+                    <SkillsControl
+                      task={task}
+                      skills={snapshot?.skills ?? []}
+                      open={pop === "skills"}
+                      disabled={locked}
+                      onToggle={() => setPop(pop === "skills" ? null : "skills")}
+                      onChange={(skillIds) =>
+                        void run(() => patch({ skillIds: skillIds as any }))
+                      }
+                      onManage={() => {
+                        setPop(null);
+                        setView("extensions");
+                      }}
+                    />
                     <ReviewerControl task={task} agents={snapshot?.agents ?? []} settings={snapshot?.settings} disabled={locked} onChange={reviewer => void run(() => patch({ reviewer }))} onShow={() => { setPanel(true); setTab("Revisor"); }} />
                     <span className="composer-spacer" />
                     <div
@@ -2303,6 +2471,9 @@ export default function App() {
                 onFileShown={fileShown}
                 planRequest={planRequest}
                 setOpenedImage={setOpenedImage}
+                onOpenPath={openPath}
+                onOpenMarkdown={openMarkdown}
+                onOpenImageModal={openImageModal}
                 tab={tab}
                 setTab={setTab}
                 patch={patch}
@@ -2369,6 +2540,7 @@ export default function App() {
           projectId={task?.projectId ?? ""}
           onClose={closeChat}
           onOpenTask={keptChat}
+          onOpenPath={openPathWithBase}
           run={run}
         />
       )}
@@ -2378,7 +2550,38 @@ export default function App() {
           onSelect={setQuickSelected}
           onClose={closeQuick}
           onOpenTask={keptQuick}
+          onOpenPath={openPathWithBase}
           run={run}
+        />
+      )}
+      {(markdownStack.length > 0 || markdownLoading) && (
+        <MarkdownModal
+          doc={markdownStack.at(-1)}
+          loading={markdownLoading}
+          canBack={markdownStack.length > 1}
+          taskId={task?.id}
+          run={run}
+          onBack={() => setMarkdownStack((s) => s.slice(0, -1))}
+          onRefresh={refreshMarkdown}
+          onOpenPath={openPathWithBase}
+          onOpenImage={openImageModal}
+          onClose={() => {
+            setMarkdownStack([]);
+            setMarkdownLoading(false);
+          }}
+        />
+      )}
+      {(imageDoc || imageLoading) && (
+        <ImageViewerModal
+          doc={imageDoc}
+          loading={imageLoading}
+          run={run}
+          onNavigate={(path) => openImageModal(path)}
+          onRefresh={refreshImage}
+          onClose={() => {
+            setImageDoc(undefined);
+            setImageLoading(false);
+          }}
         />
       )}
       {promptForm && snapshot && (
@@ -3026,7 +3229,7 @@ const EntryView = memo(
                           className="chat-image"
                           src={fileUrl(taskId, path)}
                           alt={alt ?? ""}
-                          title={tr("Abrir no painel lateral")}
+                          title={tr("Abrir imagem no Codebit")}
                           onClick={() => onOpenImage(path)}
                         />
                       ) : (
@@ -3044,7 +3247,7 @@ const EntryView = memo(
                     key={a}
                     href="#"
                     className="attachment"
-                    title={tr("Abrir no painel lateral")}
+                    title={tr("Abrir imagem no Codebit")}
                     onClick={(ev) => {
                       ev.preventDefault();
                       onOpenImage(a);
@@ -3055,6 +3258,24 @@ const EntryView = memo(
                     }}
                   >
                     <ImageIcon size={12} />
+                    {fileName(a)}
+                  </a>
+                ) : isMarkdownPath(a) ? (
+                  <a
+                    key={a}
+                    href="#"
+                    className="attachment"
+                    title={tr("Abrir no Codebit")}
+                    onClick={(ev) => {
+                      ev.preventDefault();
+                      void run(() => onOpenPath(a));
+                    }}
+                    onContextMenu={(ev) => {
+                      ev.preventDefault();
+                      void run(() => linkMenu({ id: taskId }, a, true));
+                    }}
+                  >
+                    <FileText size={12} />
                     {fileName(a)}
                   </a>
                 ) : (

@@ -476,7 +476,12 @@ async function runtime(agents: AgentId[]) {
     auth: "ready",
     models: [],
     installations: [installation(id)],
-    selected: installation(id),
+    selected: {
+      ...installation(id),
+      ...(id === "antigravity"
+        ? { env: { ANTIGRAVITY_GEMINI_DIR: join(root, "agy") } }
+        : {}),
+    },
   }));
   return rt;
 }

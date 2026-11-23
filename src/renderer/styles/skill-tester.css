@@ -1,0 +1,323 @@
+/* Skill Tester: blind challenge proposal, side-by-side A/B comparison and partial extraction. */
+.skill-tester {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.skill-tester .settings-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.tester-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tester-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.tester-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tester-col h3 {
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.tester-col label {
+  margin-bottom: 6px;
+}
+.tester-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tester-skill-meta {
+  margin: -2px 0 6px;
+  font-size: 11px;
+}
+.tester-warn {
+  color: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tester-proposer {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tester-proposer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tester-proposer-head strong {
+  display: block;
+  font-size: 13px;
+}
+.tester-proposer-head small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tester-proposer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.tester-proposer-controls select {
+  padding: 6px 9px;
+  font-size: 12px;
+  max-width: 180px;
+}
+.tester-proposal-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--sunken);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+}
+.tester-proposal-bar .mode-toggle {
+  margin: 0;
+  width: fit-content;
+}
+.tester-proposal-bar .mode-toggle button {
+  font-size: 11px;
+  padding: 5px 10px;
+}
+.tester-criteria {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.tester-criteria ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.tester-prompt {
+  width: 100%;
+  min-height: 92px;
+  font-size: 13px;
+}
+.tester-launch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tester-launch .help {
+  margin: 0;
+  font-size: 11px;
+}
+.tester-history-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tester-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  padding: 2px 4px 2px 2px;
+}
+.tester-run-pill.selected {
+  border-color: var(--green);
+  background: var(--selected);
+}
+.tester-run-pill > button:first-child {
+  padding: 5px 8px;
+  font-size: 12px;
+  gap: 7px;
+}
+.tester-run-pill strong {
+  font-weight: 600;
+}
+.badge.outcome-approved {
+  color: var(--green-text);
+  background: var(--green-bg);
+  border-color: var(--green-border);
+}
+.badge.outcome-extracted {
+  color: var(--deepseek);
+  background: var(--deepseek-bg);
+}
+.badge.outcome-rejected {
+  color: var(--red);
+  background: var(--red-bg);
+  border-color: var(--red-border);
+}
+.tester-compare-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tester-compare-prompt {
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tester-compare-prompt > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tester-compare-prompt > p {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.tester-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  min-width: 0;
+}
+.tester-side {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+  min-height: 420px;
+  max-height: 680px;
+  overflow: hidden;
+}
+.tester-side.with-skill {
+  border-color: var(--green-border);
+}
+.tester-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+.tester-side-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+}
+.tester-status-text {
+  font-size: 11px;
+  color: var(--muted);
+}
+.tester-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sunken);
+  font-size: 11px;
+  color: var(--muted);
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+.tester-metrics .metric-err {
+  color: var(--red);
+}
+.tester-side-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  padding: 0 8px;
+  gap: 4px;
+}
+.tester-side-tabs button {
+  padding: 7px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.tester-side-tabs button.selected {
+  color: var(--text);
+  border-bottom-color: var(--green);
+}
+.tester-side-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+}
+.tester-file-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.tester-diff {
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--sunken);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  font-size: 11px;
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.tester-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tester-verdict-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tester-verdict-actions {
+  flex-wrap: wrap;
+}
+.tester-extract-box {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tester-extract-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (max-width: 1100px) {
+  .tester-grid,
+  .tester-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}

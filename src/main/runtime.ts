@@ -67,7 +67,9 @@ import { SubscriptionFallback, type AccessMode } from "./agents/subscription-fal
 import { agentSessionEnv } from "./agents/api-auth";
 import { isClaudeModelAlias, pinnedClaudeModel, selectedTaskModel } from "../shared/models";
 import {
+  changes,
   createWorktree,
+  files as listWorkspaceFiles,
   isGit,
   removeWorktree,
   snapshotTree,
@@ -79,6 +81,14 @@ import { capture } from "./process";
 import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
 import { mcpFor } from "./extensions";
+import { SkillVault } from "./skills";
+import {
+  buildExtractPrompt,
+  buildProposalPrompt,
+  parseExtractedDraft,
+  parseProposalReply,
+  summarizeTaskMetrics,
+} from "./skill-tester";
 import { reviewSession } from "./reviewer";
 import { reviewerFor, type ReviewRun } from "../shared/reviewer";
 import type { BridgeKind } from "./bridge";
@@ -171,6 +181,7 @@ export class Runtime {
   quietMs = 3000;
   private notifyTimer?: NodeJS.Timeout;
   readonly local: LocalModels;
+  readonly skills: SkillVault;
   private disposed = false;
   private detection?: Promise<AgentInfo[]>;
   private versionCheck = 0;
@@ -195,6 +206,7 @@ export class Runtime {
     key: () => string | undefined,
   ) {
     this.local = new LocalModels(store.root, () => this.refresh());
+    this.skills = new SkillVault(store);
     this.images = new ImageService(
       store.root,
       () => store.settings(),
@@ -436,6 +448,19 @@ export class Runtime {
         t.effort = "";
       }
     }
+    if (
+      patch.skillIds !== undefined &&
+      JSON.stringify(patch.skillIds) !== JSON.stringify(old.skillIds)
+    ) {
+      if ((patch.skillIds as any) === null) delete t.skillIds;
+      // Refresh standby session so updated skill permissions apply next turn.
+      const standby = this.sessions.get(id);
+      if (standby && !this.busyTask(id)) {
+        this.sessions.delete(id);
+        this.revokeBridge(id);
+        standby.close();
+      }
+    }
     this.store.put("task", t);
     this.refresh(id);
     return t;
@@ -465,6 +490,8 @@ export class Runtime {
     agent: AgentId;
     worktree?: boolean;
     gamingBenchBatch?: Task["gamingBenchBatch"];
+    skillIds?: string[];
+    skillTestId?: string;
     parentId?: string;
     // An existing folder, for a saved prompt's run kept as a conversation.
     cwd?: string;
@@ -500,6 +527,8 @@ export class Runtime {
       images: { ...defaultImages },
       parentId: input.parentId,
       gamingBenchBatch: input.gamingBenchBatch,
+      ...(input.skillIds !== undefined ? { skillIds: input.skillIds } : {}),
+      ...(input.skillTestId ? { skillTestId: input.skillTestId } : {}),
     };
     this.store.put("task", task);
     this.refresh();
@@ -918,11 +947,15 @@ export class Runtime {
       selectedModel?.defaultEffort
         ? { ...task, effort: selectedModel.defaultEffort }
         : task;
+    const activeSkills = this.skills.activeForTask(sessionTask);
     const mcp = mcpFor(
       task.agent,
       this.store.settings().mcp,
       {
         codebit_images: this.bridgeConfig(task.id, "images"),
+        ...(activeSkills.length
+          ? { codebit_skills: this.bridgeConfig(task.id, "skills") }
+          : {}),
         ...(task.projectId && this.social?.accounts(task.projectId).length
           ? { codebit_social: this.bridgeConfig(task.id, "social") }
           : {}),
@@ -1278,6 +1311,7 @@ export class Runtime {
     const guidelines = [
       this.store.settings().guidelines,
       this.secrets?.notes(task.agent, env),
+      mcp.codebit_skills ? this.skills.promptCatalog(task) : undefined,
       extra.instructions,
     ]
       .filter((s) => s?.trim())
@@ -1830,6 +1864,7 @@ export class Runtime {
         await this.social.remove(account.id);
     for (const bot of this.discord?.connections(projectId) ?? [])
       this.discord!.remove(bot.id);
+    this.skills.removeProject(projectId);
     for (const post of this.store.all<{ id: string; projectId: string }>(
       "post",
     ))
@@ -2259,6 +2294,379 @@ export class Runtime {
     return new Promise<boolean>((resolve) =>
       this.approvals.set(id, { taskId, resolve }),
     );
+  }
+  // Skill Tester: one-shot third-party AI calls (blind proposal + partial
+  // extraction) and isolated A/B runs (control skillIds=[] vs candidate skill).
+  skillTests(): import("../shared/types").SkillTestRun[] {
+    return this.store
+      .all<import("../shared/types").SkillTestRun>("skill-test")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  private async runAuxPrompt(input: {
+    agent: AgentId;
+    model?: string;
+    effort?: string;
+    prompt: string;
+    instructions: string;
+    cwd?: string;
+  }): Promise<string> {
+    const info = this.agents.find((a) => a.id === input.agent);
+    if (!info?.selected)
+      throw new Error(
+        `Instalação não encontrada para ${agentNames[input.agent]}.`,
+      );
+    const scratchDir =
+      input.cwd ?? join(this.store.root, "scratch", `aux-${randomUUID()}`);
+    if (!input.cwd) await mkdir(scratchDir, { recursive: true });
+    const now = new Date().toISOString();
+    const model =
+      input.model ?? this.store.settings().defaultModels[input.agent] ?? "";
+    const selected = selectedTaskModel({ model }, info.models);
+    const pinned =
+      selected && input.agent === "claude"
+        ? pinnedClaudeModel(selected)
+        : model;
+    const auxTask: Task = {
+      id: `aux-${randomUUID()}`,
+      projectId: "",
+      title: "Auxiliar Skill Tester",
+      agent: input.agent,
+      model: pinned,
+      modelInfo: selected,
+      effort: input.effort ?? "",
+      cwd: scratchDir,
+      worktree: false,
+      mode: "plan",
+      status: "running",
+      archived: true,
+      createdAt: now,
+      updatedAt: now,
+      images: { ...defaultImages },
+      nativeSubagents: false,
+      skillIds: [],
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180_000);
+    let reply = "";
+    try {
+      await reviewSession({
+        prompt: input.prompt,
+        attachments: [],
+        signal: controller.signal,
+        quietMs: this.quietMs,
+        create: (emit) =>
+          this.createSession(info.selected!, auxTask, {}, emit, {
+            instructions: input.instructions,
+          }),
+        receive: (event) => {
+          if (event.type === "text") {
+            reply = this.redact(reply + event.text);
+            if (reply.length > 100_000) controller.abort();
+          }
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+      if (!input.cwd)
+        void rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (!reply.trim())
+      throw new Error("A IA auxiliar não retornou texto.");
+    return reply.trim();
+  }
+  async proposeSkillTest(input: {
+    skillId: string;
+    proposerAgent: AgentId;
+    proposerModel?: string;
+    proposerEffort?: string;
+    projectId?: string;
+  }): Promise<import("../shared/types").SkillTestProposal> {
+    const skill = this.skills.get(input.skillId);
+    const project = input.projectId
+      ? this.store.get<Project>("project", input.projectId)
+      : undefined;
+    const raw = await this.runAuxPrompt({
+      agent: input.proposerAgent,
+      model: input.proposerModel,
+      effort: input.proposerEffort,
+      prompt: buildProposalPrompt(skill, project?.name),
+      instructions:
+        "Você é uma IA terceira propondo um desafio justo e sem viés para testar uma skill em um experimento A/B. Não use ferramentas e responda apenas com o JSON pedido.",
+    });
+    return parseProposalReply(raw);
+  }
+  async startSkillTest(input: {
+    skillId: string;
+    prompt: string;
+    scenarioKind?: "main" | "edge" | "custom";
+    agent: AgentId;
+    model?: string;
+    effort?: string;
+    mode?: Task["mode"];
+    projectId?: string;
+  }): Promise<import("../shared/types").SkillTestRun> {
+    const prompt = input.prompt.trim();
+    if (!prompt) throw new Error("Escreva ou gere um desafio antes de iniciar.");
+    const skill = this.skills.get(input.skillId);
+    const project = input.projectId
+      ? this.store.get<Project>("project", input.projectId)
+      : undefined;
+    if (project && !project.trusted)
+      throw new Error("Confie no projeto antes de rodar testes nele.");
+    if (project && !project.git)
+      throw new Error(
+        "Testes em projeto exigem um repositório Git (para isolar as duas sessões em worktrees do mesmo commit).",
+      );
+
+    const testId = randomUUID();
+    const control = await this.createTask({
+      projectId: project?.id ?? "",
+      worktree: !!project,
+      title: `Skill Tester · Sem skill · ${skill.name}`,
+      agent: input.agent,
+      skillIds: [],
+      skillTestId: testId,
+    });
+    const withSkill = await this.createTask({
+      projectId: project?.id ?? "",
+      worktree: !!project,
+      title: `Skill Tester · Com skill · ${skill.name}`,
+      agent: input.agent,
+      skillIds: [skill.id],
+      skillTestId: testId,
+    });
+    const patch: Partial<Task> = {
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(input.mode ? { mode: input.mode } : {}),
+    };
+    if (Object.keys(patch).length) {
+      this.updateTask(control.id, patch);
+      this.updateTask(withSkill.id, patch);
+    }
+    const finalControl = this.task(control.id);
+    const runRecord: import("../shared/types").SkillTestRun = {
+      id: testId,
+      skillId: skill.id,
+      skillName: skill.name,
+      skillGroup: skill.group,
+      prompt,
+      scenarioKind: input.scenarioKind ?? "custom",
+      agent: input.agent,
+      model: finalControl.model,
+      effort: finalControl.effort ?? "",
+      mode: finalControl.mode,
+      projectId: project?.id ?? "",
+      controlTaskId: control.id,
+      skillTaskId: withSkill.id,
+      createdAt: new Date().toISOString(),
+      outcome: "pending",
+    };
+    this.store.put("skill-test", runRecord);
+    this.refresh();
+    // Run both isolated sessions in parallel with the exact same prompt.
+    await Promise.all([
+      this.send(control.id, prompt, []),
+      this.send(withSkill.id, prompt, []),
+    ]);
+    return runRecord;
+  }
+  async readSkillTest(
+    id: string,
+  ): Promise<import("../shared/types").SkillTestDetail> {
+    const run = this.store.get<import("../shared/types").SkillTestRun>(
+      "skill-test",
+      id,
+    );
+    const summarizeSide = async (taskId: string) => {
+      const task = this.task(taskId);
+      const entries = this.store.entries(taskId);
+      let fileList: string[] = [];
+      let gitDiff: string | undefined;
+      try {
+        const ch = await changes(task.cwd);
+        if (ch.git) {
+          fileList = ch.status
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => l.slice(2).trim());
+          gitDiff = ch.diff || undefined;
+        } else {
+          const items = await listWorkspaceFiles(task.cwd);
+          fileList = items.map((i) => (i.directory ? `${i.name}/` : i.name));
+        }
+      } catch {}
+      return summarizeTaskMetrics(task, entries, fileList, gitDiff);
+    };
+    const [control, withSkill] = await Promise.all([
+      summarizeSide(run.controlTaskId),
+      summarizeSide(run.skillTaskId),
+    ]);
+    return { run, control, withSkill };
+  }
+  async extractSkillDraft(input: {
+    testId: string;
+    focus: string;
+    proposerAgent: AgentId;
+    proposerModel?: string;
+    proposerEffort?: string;
+  }) {
+    const focus = input.focus.trim();
+    if (!focus)
+      throw new Error("Descreva qual detalhe você quer extrair da skill.");
+    const detail = await this.readSkillTest(input.testId);
+    const skillFull = await this.skills.read(detail.run.skillId);
+    const raw = await this.runAuxPrompt({
+      agent: input.proposerAgent,
+      model: input.proposerModel,
+      effort: input.proposerEffort,
+      prompt: buildExtractPrompt({
+        skillName: skillFull.name,
+        skillGroup: skillFull.group,
+        skillContent: skillFull.content,
+        userFocus: focus,
+        prompt: detail.run.prompt,
+        controlReply: detail.control.reply,
+        skillReply: detail.withSkill.reply,
+      }),
+      instructions:
+        "Você está extraindo uma mini-skill ultra-enxuta a partir de um teste A/B. Não use ferramentas e responda apenas com o JSON solicitado.",
+    });
+    return parseExtractedDraft(raw, skillFull.id);
+  }
+  async decideSkillTest(input: {
+    id: string;
+    outcome: Exclude<import("../shared/types").SkillTestOutcome, "pending">;
+    note?: string;
+    archiveOriginal?: boolean;
+    extracted?: {
+      name: string;
+      description?: string;
+      group?: string;
+      content: string;
+    };
+  }) {
+    const run = this.store.get<import("../shared/types").SkillTestRun>(
+      "skill-test",
+      input.id,
+    );
+    const note = input.note?.trim() || undefined;
+    let extractedSkillId: string | undefined;
+
+    if (input.outcome === "approved") {
+      await this.skills.update(run.skillId, {
+        status: "library",
+        ...(note ? { note } : {}),
+      });
+    } else if (input.outcome === "rejected") {
+      await this.skills.update(run.skillId, {
+        status: "archived",
+        global: false,
+        ...(note ? { note } : {}),
+      });
+    } else if (input.outcome === "extracted") {
+      if (!input.extracted?.name?.trim() || !input.extracted?.content?.trim())
+        throw new Error("Informe o nome e o conteúdo da mini-skill extraída.");
+      const created = await this.skills.create({
+        name: input.extracted.name,
+        description: input.extracted.description,
+        group: input.extracted.group || run.skillGroup,
+        status: "testing",
+        content: input.extracted.content,
+        origin: `Extraída de ${run.skillName} (Skill Tester)`,
+        note,
+      });
+      extractedSkillId = created.id;
+      if (input.archiveOriginal !== false) {
+        await this.skills.update(run.skillId, {
+          status: "archived",
+          global: false,
+          note:
+            note ||
+            `Substituída por trecho extraído (${created.id}) no Skill Tester.`,
+        });
+      }
+    }
+
+    const updated: import("../shared/types").SkillTestRun = {
+      ...run,
+      outcome: input.outcome,
+      note,
+      extractedSkillId: extractedSkillId ?? run.extractedSkillId,
+      decidedAt: new Date().toISOString(),
+    };
+    this.store.put("skill-test", updated);
+    this.refresh();
+    return updated;
+  }
+  async deleteSkillTest(id: string) {
+    const run = this.store.get<import("../shared/types").SkillTestRun>(
+      "skill-test",
+      id,
+    );
+    for (const taskId of [run.controlTaskId, run.skillTaskId]) {
+      try {
+        if (this.busyTask(taskId))
+          throw new Error("Interrompa as sessões antes de excluir o teste.");
+        await this.deleteTask(taskId, true);
+      } catch (e) {
+        if ((e as Error).message.includes("Interrompa")) throw e;
+      }
+    }
+    this.store.delete("skill-test", id);
+    this.refresh();
+  }
+  // The codebit_skills tools: on-demand read-only access strictly scoped to
+  // the Codebit-managed skills active for this task.
+  async skillsTool(taskId: string, call: { tool: string; args: any }) {
+    const task = this.task(taskId);
+    const active = this.skills.activeForTask(task);
+    const reply = (value: unknown) => ({
+      content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
+    });
+    if (call.tool === "skills_list") {
+      return reply({
+        skills: active.map((s) => ({
+          id: s.id,
+          name: s.name,
+          group: s.group,
+          description: s.description,
+          hasScripts: s.hasScripts,
+          tokens: s.tokens,
+        })),
+      });
+    }
+    const wanted = String(call.args?.id ?? "").trim();
+    if (!wanted) throw new Error("Informe o id da skill.");
+    const match = active.find(
+      (s) =>
+        s.id === wanted ||
+        s.name.toLowerCase() === wanted.toLowerCase(),
+    );
+    if (!match)
+      throw new Error(
+        `A skill "${wanted}" não está habilitada nesta tarefa. Use skills_list para ver as skills disponíveis.`,
+      );
+    if (call.tool === "skill_read") {
+      const full = await this.skills.read(match.id);
+      return reply({
+        id: full.id,
+        name: full.name,
+        group: full.group,
+        baseDir: full.dir,
+        path: full.path,
+        files: full.files,
+        content: full.content,
+      });
+    }
+    if (call.tool === "skill_file") {
+      const rel = String(call.args?.path ?? "").trim();
+      if (!rel) throw new Error("Informe o caminho relativo do arquivo.");
+      const file = await this.skills.readFile(match.id, rel);
+      return reply(file);
+    }
+    throw new Error("Ferramenta de skills desconhecida.");
   }
   // The codebit_discord tools. Reads go ahead; changes stop in Plan (in
   // Execute the CLI asks before each MCP call); deleting, banning, kicking,

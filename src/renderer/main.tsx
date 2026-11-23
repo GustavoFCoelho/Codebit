@@ -13,6 +13,10 @@ import "./styles/features.css";
 import "./styles/identity.css";
 import "./styles/member-badge.css";
 import "./styles/reviewer.css";
+import "./styles/markdown.css";
+import "./styles/image-viewer.css";
+import "./styles/skills.css";
+import "./styles/skill-tester.css";
 import "./styles/responsive.css";
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

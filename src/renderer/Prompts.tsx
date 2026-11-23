@@ -17,7 +17,7 @@ import type { Project, QuickRun, SavedPrompt, Task } from "../shared/types";
 import { agentNames } from "../shared/types";
 import { api } from "./api";
 import { RequestCard, SectionLabel } from "./parts";
-import { MarkdownLink, markdownUrl } from "./mentions";
+import { MarkdownLink, markdownUrl, type PathBase } from "./mentions";
 import { tr } from "./i18n";
 // Saved prompts: quick requests in the sidebar, run apart from the chats.
 const modeNames: Record<Task["mode"], string> = {
@@ -238,12 +238,14 @@ export const QuickPanel = memo(function QuickPanel({
   onSelect,
   onClose,
   onOpenTask,
+  onOpenPath,
   run,
 }: {
   selected?: string;
   onSelect: (id: string) => void;
   onClose: () => void;
   onOpenTask: (id: string) => void;
+  onOpenPath?: (path: string, base: PathBase) => Promise<void>;
   run: any;
 }) {
   const [runs, setRuns] = useState<QuickRun[]>([]);
@@ -330,6 +332,12 @@ export const QuickPanel = memo(function QuickPanel({
                     href={href}
                     base={{ cwd: current.cwd }}
                     run={run}
+                    onOpenPath={
+                      onOpenPath
+                        ? (p) =>
+                            void run(() => onOpenPath(p, { cwd: current.cwd }))
+                        : undefined
+                    }
                   >
                     {children}
                   </MarkdownLink>

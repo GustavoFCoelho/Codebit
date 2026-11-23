@@ -6,10 +6,12 @@ import {
   Download,
   ExternalLink,
   File,
+  FileText,
   Folder,
   FolderOpen,
   Image as ImageIcon,
   LoaderCircle,
+  Maximize2,
   RefreshCw,
   Terminal as TerminalIcon,
 } from "lucide-react";
@@ -23,10 +25,9 @@ import HtmlWorker from "monaco-editor/language/html/html.worker.js?worker";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api, artifactUrl, fileName, fileUrl } from "./api";
-import { MarkdownLink, markdownUrl } from "./mentions";
+import { isImagePath, isMarkdownPath, type PathBase } from "./mentions";
+import { MarkdownDocumentPane, MarkdownRenderer } from "./MarkdownView";
 import { tr, useLanguage } from "./i18n";
 import type { Artifact, Task } from "../shared/types";
 import { agentNames, imageProviderNames } from "../shared/types";
@@ -170,6 +171,9 @@ export function Inspector({
   openedFile,
   onFileShown,
   setOpenedImage,
+  onOpenPath,
+  onOpenMarkdown,
+  onOpenImageModal,
   planRequest,
   tab,
   setTab,
@@ -189,6 +193,9 @@ export function Inspector({
   // Called once the file is on its way, so a remount does not open it again.
   onFileShown: () => void;
   setOpenedImage: (path?: string) => void;
+  onOpenPath?: (path: string) => Promise<void>;
+  onOpenMarkdown?: (path: string, base?: PathBase) => Promise<void>;
+  onOpenImageModal?: (path: string, base?: PathBase) => Promise<void>;
   // The plan approval still waiting in the chat, if any.
   planRequest?: string;
   tab: string;
@@ -344,6 +351,8 @@ export function Inspector({
                             lineNumber: f.section.line,
                             column: 1,
                           });
+                        } else if (isImagePath(f.path) && onOpenImageModal) {
+                          await onOpenImageModal(f.path, { id: task.id });
                         } else {
                           setTab("Arquivos");
                           await openFile(f.path);
@@ -406,31 +415,64 @@ export function Inspector({
       {tab === "Arquivos" && (
         <div className="file-panel">
           {opened ? (
-            <>
-              <div className="panel-heading">
-                <button
-                  className="icon"
-                  title="Voltar aos arquivos"
-                  onClick={() => setOpened(undefined)}
-                >
-                  <ArrowLeft size={16} />
-                </button>
-                <span className="truncate">{opened.path}</span>
-              </div>
-              <Editor
-                theme="codebit"
+            isMarkdownPath(opened.path) ? (
+              <MarkdownDocumentPane
                 path={opened.path}
-                value={opened.text}
-                options={{
-                  readOnly: true,
-                  automaticLayout: true,
-                  minimap: { enabled: false },
-                  fontSize: 12,
-                  scrollBeyondLastLine: false,
-                  wordWrap: "on",
+                name={fileName(opened.path)}
+                text={opened.text}
+                base={{ id: task.id }}
+                taskId={task.id}
+                run={run}
+                compact
+                onBack={() => setOpened(undefined)}
+                backLabel={tr("Voltar aos arquivos")}
+                onRefresh={() => openFile(opened.path)}
+                onExpand={
+                  onOpenMarkdown
+                    ? () => void run(() => onOpenMarkdown(opened.path, { id: task.id }))
+                    : undefined
+                }
+                onOpenPath={
+                  onOpenPath
+                    ? (p) => void run(() => onOpenPath(p))
+                    : undefined
+                }
+                onOpenImage={(p) => {
+                  if (onOpenImageModal) {
+                    void run(() => onOpenImageModal(p, { id: task.id }));
+                  } else {
+                    setOpenedImage(p);
+                    setTab("Imagens");
+                  }
                 }}
               />
-            </>
+            ) : (
+              <>
+                <div className="panel-heading">
+                  <button
+                    className="icon"
+                    title="Voltar aos arquivos"
+                    onClick={() => setOpened(undefined)}
+                  >
+                    <ArrowLeft size={16} />
+                  </button>
+                  <span className="truncate">{opened.path}</span>
+                </div>
+                <Editor
+                  theme="codebit"
+                  path={opened.path}
+                  value={opened.text}
+                  options={{
+                    readOnly: true,
+                    automaticLayout: true,
+                    minimap: { enabled: false },
+                    fontSize: 12,
+                    scrollBeyondLastLine: false,
+                    wordWrap: "on",
+                  }}
+                />
+              </>
+            )
           ) : (
             <>
               <div className="panel-heading">
@@ -463,11 +505,21 @@ export function Inspector({
                   onClick={() =>
                     void run(async () => {
                       if (item.directory) setFolder(item.path);
+                      else if (isImagePath(item.path) && onOpenImageModal)
+                        await onOpenImageModal(item.path, { id: task.id });
                       else await openFile(item.path);
                     })
                   }
                 >
-                  {item.directory ? <Folder size={16} /> : <File size={15} />}
+                  {item.directory ? (
+                    <Folder size={16} />
+                  ) : isImagePath(item.name) ? (
+                    <ImageIcon size={15} />
+                  ) : isMarkdownPath(item.name) ? (
+                    <FileText size={15} />
+                  ) : (
+                    <File size={15} />
+                  )}
                   <span>{item.name}</span>
                   {item.directory && <ChevronRight size={13} />}
                 </button>
@@ -539,12 +591,25 @@ export function Inspector({
                   className="quiet compact"
                   onClick={() =>
                     void run(() =>
+                      onOpenMarkdown
+                        ? onOpenMarkdown(task.plan!.path, { id: task.id })
+                        : api("file.open", { id: task.id, path: task.plan!.path }),
+                    )
+                  }
+                >
+                  <Maximize2 size={13} />
+                  {tr("Expandir")}
+                </button>
+                <button
+                  className="quiet compact"
+                  onClick={() =>
+                    void run(() =>
                       api("file.open", { id: task.id, path: task.plan!.path }),
                     )
                   }
                 >
                   <ExternalLink size={13} />
-                  Abrir .md
+                  {tr("Abrir no app padrão")}
                 </button>
                 <button
                   className="quiet compact"
@@ -558,7 +623,7 @@ export function Inspector({
                   }
                 >
                   <FolderOpen size={13} />
-                  Mostrar na pasta
+                  {tr("Mostrar na pasta")}
                 </button>
                 <button
                   className="quiet compact"
@@ -569,7 +634,7 @@ export function Inspector({
                   }
                 >
                   <Copy size={13} />
-                  Copiar
+                  {tr("Copiar")}
                 </button>
               </div>
               {(planRequest || (task.mode === "plan" && ["idle", "interrupted"].includes(task.status))) && (
@@ -606,24 +671,25 @@ export function Inspector({
                   </button>
                 </div>
               )}
-              <div className="markdown plan-doc">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  urlTransform={markdownUrl}
-                  components={{
-                    a: ({ href, children }) => (
-                      <MarkdownLink
-                        href={href}
-                        base={{ id: task.id }}
-                        run={run}
-                      >
-                        {children}
-                      </MarkdownLink>
-                    ),
+              <div className="plan-doc">
+                <MarkdownRenderer
+                  text={task.plan.text}
+                  base={{ id: task.id }}
+                  docPath={task.plan.path}
+                  taskId={task.id}
+                  run={run}
+                  onOpenPath={
+                    onOpenPath ? (p) => void run(() => onOpenPath(p)) : undefined
+                  }
+                  onOpenImage={(p) => {
+                    if (onOpenImageModal) {
+                      void run(() => onOpenImageModal(p, { id: task.id }));
+                    } else {
+                      setOpenedImage(p);
+                      setTab("Imagens");
+                    }
                   }}
-                >
-                  {task.plan.text}
-                </ReactMarkdown>
+                />
               </div>
             </>
           ) : (
@@ -654,6 +720,20 @@ export function Inspector({
                 <span className="truncate" title={openedImage}>
                   {fileName(openedImage)}
                 </span>
+                {onOpenImageModal && (
+                  <button
+                    className="icon"
+                    title={tr("Expandir visualizador")}
+                    aria-label={tr("Expandir visualizador")}
+                    onClick={() =>
+                      void run(() =>
+                        onOpenImageModal(openedImage, { id: task.id }),
+                      )
+                    }
+                  >
+                    <Maximize2 size={14} />
+                  </button>
+                )}
               </div>
               {broken ? (
                 <div className="panel-empty">
@@ -666,6 +746,20 @@ export function Inspector({
                   className="inspector-image"
                   src={fileUrl(task.id, openedImage)}
                   alt={fileName(openedImage)}
+                  title={
+                    onOpenImageModal
+                      ? tr("Abrir imagem no Codebit")
+                      : undefined
+                  }
+                  style={onOpenImageModal ? { cursor: "zoom-in" } : undefined}
+                  onClick={
+                    onOpenImageModal
+                      ? () =>
+                          void run(() =>
+                            onOpenImageModal(openedImage, { id: task.id }),
+                          )
+                      : undefined
+                  }
                   onError={() => setBroken(true)}
                 />
               )}
@@ -719,6 +813,17 @@ export function Inspector({
                   className="inspector-image"
                   src={artifactUrl(image.id)}
                   alt={image.prompt}
+                  title={
+                    onOpenImageModal
+                      ? tr("Abrir imagem no Codebit")
+                      : undefined
+                  }
+                  style={onOpenImageModal ? { cursor: "zoom-in" } : undefined}
+                  onClick={
+                    onOpenImageModal
+                      ? () => void run(() => onOpenImageModal(image.path))
+                      : undefined
+                  }
                 />
               )}
               {image && promptChanged(image) && (

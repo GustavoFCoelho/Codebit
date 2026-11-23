@@ -5,10 +5,11 @@ import { postBridge } from "./bridge-client";
 import { discordTools } from "./discord-tools";
 const send = (id: any, result: any) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
-if (process.env.CODEBIT_TOOLS && !["images", "social", "discord", "hook"].includes(process.env.CODEBIT_TOOLS))
+if (process.env.CODEBIT_TOOLS && !["images", "social", "discord", "skills", "hook"].includes(process.env.CODEBIT_TOOLS))
   throw new Error("Esta ferramenta interna foi removida do Codebit.");
 const social = process.env.CODEBIT_TOOLS === "social";
 const discord = process.env.CODEBIT_TOOLS === "discord";
+const skills = process.env.CODEBIT_TOOLS === "skills";
 const imageList = {
   type: "array",
   maxItems: 10,
@@ -116,11 +117,61 @@ const socialTools = [
     },
   },
 ];
+const skillTools = [
+  {
+    name: "skills_list",
+    description:
+      "Lista as skills do Codebit habilitadas nesta tarefa (id, nome, grupo, descrição e se possuem scripts).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "skill_read",
+    description:
+      "Lê as instruções completas (SKILL.md), o diretório base (baseDir) e a lista de arquivos auxiliares (scripts/references) de uma skill habilitada nesta tarefa.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "Identificador (id ou nome) da skill retornada em skills_list.",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "skill_file",
+    description:
+      "Lê um arquivo auxiliar (em references/ ou scripts/) dentro da pasta de uma skill habilitada nesta tarefa.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "Identificador (id ou nome) da skill.",
+        },
+        path: {
+          type: "string",
+          description: "Caminho relativo do arquivo dentro da pasta da skill.",
+        },
+      },
+      required: ["id", "path"],
+      additionalProperties: false,
+    },
+  },
+];
 const tools = discord
   ? discordTools.map(({ risk: _, ...tool }) => tool)
   : social
     ? socialTools
-    : [
+    : skills
+      ? skillTools
+      : [
         {
           name: "generate_image",
           description:
@@ -189,7 +240,9 @@ input?.on("line", async (line) => {
             ? "codebit-discord"
             : social
               ? "codebit-social"
-              : "codebit-images",
+              : skills
+                ? "codebit-skills"
+                : "codebit-images",
           version: appVersion,
         },
       });
@@ -199,14 +252,14 @@ input?.on("line", async (line) => {
       if (!tools.some((t) => t.name === msg.params.name))
         throw new Error("Ferramenta desconhecida.");
       const args = msg.params.arguments;
-      if (social || discord) {
+      if (social || discord || skills) {
         const { ok, data } = await postBridge(
           process.env.CODEBIT_TOOL_URL!,
           process.env.CODEBIT_TOOL_TOKEN,
           JSON.stringify({ tool: msg.params.name, args: args ?? {} }),
           // The user approves each post and each risky Discord action,
           // which can take a while.
-          3_600_000,
+          skills ? 30_000 : 3_600_000,
         );
         if (!ok) throw new Error(data.error || "O Codebit recusou o pedido.");
         send(msg.id, data);

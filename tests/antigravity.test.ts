@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -79,6 +80,10 @@ async function isolatedHome() {
   expect(resolve(homedir())).toBe(home);
   return home;
 }
+beforeEach(async () => {
+  await isolatedHome();
+  vi.stubEnv("ANTIGRAVITY_GEMINI_DIR", undefined);
+});
 function task(cwd: string, mode: TaskMode = "execute"): Task {
   return {
     id: "task-agy",
@@ -130,6 +135,7 @@ async function createSession(
     hook?: boolean;
     inspect?: InspectCommand;
     task?: Partial<Task>;
+    flags?: string[];
   } = {},
 ) {
   const root = await temp();
@@ -145,7 +151,7 @@ async function createSession(
   };
   const events: AgentEvent[] = [];
   const session = new AntigravitySession(
-    { ...installation(), env: { CODEBIT_AGY_TRACE: trace } },
+    { ...installation(options.flags), env: { CODEBIT_AGY_TRACE: trace } },
     currentTask,
     {},
     (event) => events.push(event),
@@ -363,7 +369,7 @@ describe("Antigravity: plugin da sessão", () => {
       local: { command: "probe" },
     };
     writePlugin(root, task(cwd), mcp, "  Preserve a paleta do projeto.  ");
-    const plugin = join(root, ".agents", "plugins", "codebit");
+    const plugin = join(root, "config", "plugins", "codebit");
     expect(
       JSON.parse(await readFile(join(plugin, "plugin.json"), "utf8")),
     ).toEqual({ name: "codebit" });
@@ -395,7 +401,7 @@ describe("Antigravity: plugin da sessão", () => {
     async (mode) => {
       const root = join(await temp(), "plugin com espaços");
       writePlugin(root, task(await temp(), mode), {}, "", hookServer);
-      const plugin = join(root, ".agents", "plugins", "codebit");
+      const plugin = join(root, "config", "plugins", "codebit");
       const hooks = JSON.parse(
         await readFile(join(plugin, "hooks.json"), "utf8"),
       );
@@ -426,7 +432,7 @@ describe("Antigravity: plugin da sessão", () => {
       const currentTask = task(await temp());
       writePlugin(root, currentTask, {}, "", hookServer);
       writePlugin(root, currentTask, {}, "", hook);
-      const plugin = join(root, ".agents", "plugins", "codebit");
+      const plugin = join(root, "config", "plugins", "codebit");
       expect(existsSync(join(plugin, "hook.cmd"))).toBe(false);
       expect(existsSync(join(plugin, "hooks.json"))).toBe(false);
       expect(existsSync(join(plugin, "plugin.json"))).toBe(true);
@@ -444,7 +450,7 @@ describe("AntigravitySession: decisões do hook", () => {
         for (const Path of [
           join(
             ctx.host.dir,
-            ".agents",
+            "config",
             "plugins",
             "codebit",
             "rules",
@@ -490,7 +496,7 @@ describe("AntigravitySession: decisões do hook", () => {
     writePlugin(root, noSubTask, {}, "", hookServer);
     const hooks = JSON.parse(
       await readFile(
-        join(root, ".agents", "plugins", "codebit", "hooks.json"),
+        join(root, "config", "plugins", "codebit", "hooks.json"),
         "utf8",
       ),
     );
@@ -732,7 +738,7 @@ describe("AntigravitySession: protocolo ACP", () => {
     expect(trace.mode).toBe("accept-edits");
     const hooks = JSON.parse(
       await readFile(
-        join(ctx.host.dir, ".agents", "plugins", "codebit", "hooks.json"),
+        join(ctx.host.dir, "config", "plugins", "codebit", "hooks.json"),
         "utf8",
       ),
     );
@@ -763,13 +769,16 @@ describe("AntigravitySession: protocolo ACP", () => {
       const trace = JSON.parse(await readFile(ctx.trace, "utf8"));
       expect(trace.argv).toEqual([
         "acp",
-        "--add-dir",
+        "--gemini-dir",
         ctx.host.dir,
+        "--app-data-dir",
+        relative(ctx.host.dir, join(homedir(), ".gemini", "antigravity-cli")),
         ...(skip ? ["--dangerously-skip-permissions"] : []),
       ]);
       expect(trace).toMatchObject({
         sessionId: conversation,
         resumed: true,
+        resumeMethod: "session/resume",
         mode: acpMode,
         model: "gemini-4-argon",
         effort: "high",
@@ -786,6 +795,17 @@ describe("AntigravitySession: protocolo ACP", () => {
         });
     },
   );
+  it("carrega sessões em versões sem session/resume e descarta o replay", async () => {
+    const ctx = await createSession({
+      task: { nativeId: conversation },
+      flags: ["--fixture-load-only"],
+    });
+    await completed(ctx, "olá");
+    expect(JSON.parse(await readFile(ctx.trace, "utf8")).resumeMethod).toBe(
+      "session/load",
+    );
+    expect(reply(ctx.events)).toBe("PITANGA\n");
+  });
   it("envia anexos de imagem como blocos multimodais base64 junto aos caminhos em texto", async () => {
     const ctx = await createSession();
     const image = join(ctx.root, "referência.PNG");
@@ -1327,6 +1347,38 @@ describe("Antigravity: bridge e Runtime", () => {
       reason: "A sessão foi encerrada no Codebit.",
     });
   });
+  it("retoma a conversa e grava a nova resposta quando o replay antigo encerraria o turno", async () => {
+    const { rt, store } = await runtime();
+    const currentTask = await rt.createTask({
+      title: "Retomada do Antigravity",
+      agent: "antigravity",
+    });
+    await rt.send(currentTask.id, "ECHO RESPOSTA_ANTIGA");
+    await vi.waitFor(() => {
+      expect(rt.task(currentTask.id)).toMatchObject({
+        nativeId: conversation,
+        status: "idle",
+      });
+    }, { timeout: 5000 });
+
+    await rt.send(currentTask.id, "RESUME_RACE SLOW");
+    await vi.waitFor(
+      () => expect(rt.task(currentTask.id).status).toBe("idle"),
+      { timeout: 5000 },
+    );
+
+    expect(
+      store
+        .entries(currentTask.id)
+        .filter((entry) => entry.kind === "user" || entry.kind === "assistant")
+        .map(({ kind, text }) => [kind, text]),
+    ).toEqual([
+      ["user", "ECHO RESPOSTA_ANTIGA"],
+      ["assistant", "ECHO RESPOSTA_ANTIGA"],
+      ["user", "RESUME_RACE SLOW"],
+      ["assistant", "PITANGA\n"],
+    ]);
+  });
   it("encaminha o hook da sessão ativa e o revoga ao interromper", async () => {
     const { rt, store, hookKeys, revoke } = await runtime();
     const currentTask = await rt.createTask({
@@ -1340,7 +1392,7 @@ describe("Antigravity: bridge e Runtime", () => {
     const key = hookKeys[0];
     const plugin = join(store.root, "antigravity", key);
     expect(
-      existsSync(join(plugin, ".agents", "plugins", "codebit", "hooks.json")),
+      existsSync(join(plugin, "config", "plugins", "codebit", "hooks.json")),
     ).toBe(true);
     expect(
       await rt.hookTool(
@@ -1393,6 +1445,65 @@ describe("Antigravity: bridge e Runtime", () => {
     expect(existsSync(join(store.root, "plans", `${currentTask.id}.md`))).toBe(
       false,
     );
+  });
+  it.each([
+    { pasta: "scratch", legacy: false },
+    { pasta: "projeto", legacy: true },
+  ])("executa run_command em $pasta antes e depois de reiniciar o ACP", async ({ legacy }) => {
+    const { rt, store, hookKeys, revoke } = await runtime();
+    const state = join(store.root, "agy-workspaces.json");
+    const selected = rt.agents[0].selected!;
+    selected.env = { ...selected.env, CODEBIT_AGY_WORKSPACE_STATE: state };
+    let projectId: string | undefined;
+    if (legacy) {
+      const folder = join(store.root, "z projeto com espaços");
+      await mkdir(folder);
+      const project = await rt.project(folder);
+      store.put("project", { ...project, trusted: true });
+      projectId = project.id;
+    }
+    const currentTask = await rt.createTask({
+      projectId,
+      title: "Retomada do Antigravity",
+      agent: "antigravity",
+    });
+    rt.updateTask(currentTask.id, { mode: "bypass" });
+    const marker = join(currentTask.cwd, "marcador.txt");
+    await writeFile(marker, "cwd correto");
+    const oldPlugin = join(store.root, "antigravity", randomUUID());
+    if (legacy) {
+      await writeFile(state, JSON.stringify({
+        sessionId: conversation,
+        workspaces: [oldPlugin, currentTask.cwd],
+      }));
+      rt.updateTask(currentTask.id, { nativeId: conversation });
+    }
+    expect(existsSync(oldPlugin)).toBe(false);
+
+    await rt.send(currentTask.id, "CWD_COMMAND CWD_CRASH");
+    await vi.waitFor(() => {
+      expect(rt.task(currentTask.id).status).toBe("failed");
+      expect(revoke).toHaveBeenCalledWith(hookKeys[0]);
+    }, { timeout: 5000 });
+    expect(store.entries(currentTask.id).find((e) => e.kind === "activity")?.ok).toBe(true);
+    expect(existsSync(join(store.root, "antigravity", hookKeys[0]))).toBe(false);
+    expect(existsSync(oldPlugin)).toBe(false);
+    const saved = JSON.parse(await readFile(state, "utf8"));
+    expect(saved.workspaces).toEqual(legacy ? [oldPlugin, currentTask.cwd] : [currentTask.cwd]);
+
+    await rt.send(currentTask.id, "CWD_COMMAND");
+    await vi.waitFor(() => {
+      expect(rt.task(currentTask.id)).toMatchObject({ nativeId: conversation, status: "idle" });
+      expect(revoke).toHaveBeenCalledWith(hookKeys[1]);
+    }, { timeout: 5000 });
+    expect(hookKeys).toHaveLength(2);
+    expect(hookKeys[1]).not.toBe(hookKeys[0]);
+    const entries = store.entries(currentTask.id);
+    expect(entries.filter((e) => e.kind === "activity").map((e) => e.ok)).toEqual([true, true]);
+    expect(entries.filter((e) => e.kind === "assistant").map((e) => e.text)).toEqual(["cwd correto"]);
+    expect(entries.filter((e) => e.kind === "error")).toHaveLength(1);
+    expect(existsSync(oldPlugin)).toBe(false);
+    expect(await readFile(marker, "utf8")).toBe("cwd correto");
   });
   it("publica na galeria imagens salvas pelo sub-agente image-generator e importa plugins do Claude", async () => {
     const { rt, store } = await runtime();

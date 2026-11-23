@@ -151,7 +151,6 @@ export const en: Record<string, string> = {
   "O agente está trabalhando…": "The agent is working…",
   Interromper: "Stop",
   Você: "You",
-  "Abrir no painel lateral": "Open in the side panel",
   "Conflito com outra conversa": "Conflict with another chat",
   Editar: "Edit",
   Exportar: "Export",
@@ -506,6 +505,262 @@ export const en: Record<string, string> = {
     "{count} commands are still running in the background. The session stays open until they finish.",
   "Cada tarefa pode trocar de modo depois, abaixo da conversa. Em Bypass, o agente executa comandos e altera arquivos sem pedir permissão.":
     "Each task can change mode later, below the chat. In Bypass, the agent runs commands and edits files without asking permission.",
-  "Importar plugins e skills do Claude para o Antigravity":
-    "Import Claude plugins and skills into Antigravity",
+  "Abrir arquivo Markdown": "Open Markdown file",
+  "Abrir no Codebit": "Open in Codebit",
+  Nota: "Note",
+  Dica: "Tip",
+  Importante: "Important",
+  Aviso: "Warning",
+  Cuidado: "Caution",
+  código: "code",
+  "Copiar código": "Copy code",
+  Copiado: "Copied",
+  Copiar: "Copy",
+  Voltar: "Back",
+  "Modo de visualização": "View mode",
+  "Visualização renderizada": "Rendered preview",
+  Prévia: "Preview",
+  "Código Markdown": "Markdown source",
+  Código: "Source",
+  "Recarregar arquivo": "Reload file",
+  "Copiar Markdown": "Copy Markdown",
+  "Expandir leitor": "Expand reader",
+  "Fechar (Esc)": "Close (Esc)",
+  "Visualizador Markdown": "Markdown viewer",
+  "Abrindo documento…": "Opening document…",
+  "Documento anterior": "Previous document",
+  "Voltar aos arquivos": "Back to files",
+  "Arquivos Markdown (.md)": "Markdown files (.md)",
+  "Links .md no chat e na aba Arquivos já abrem renderizados no Codebit. Você também pode abrir qualquer .md pelo computador ou associar a extensão no Windows.":
+    "Markdown links in chat and the Files tab already open rendered in Codebit. You can also open any .md file from your computer or associate the extension on Windows.",
+  "Associação no Windows": "Windows association",
+  "Registrada para o Codebit": "Registered for Codebit",
+  "Não configurada": "Not configured",
+  "Abrir arquivo .md…": "Open .md file…",
+  "Associação de .md removida.": ".md file association removed.",
+  "Remover associação": "Remove association",
+  "Codebit registrado para arquivos .md. Se o Windows ainda abrir outro aplicativo, clique com o botão direito em um .md e escolha Abrir com → Codebit → Sempre.":
+    "Codebit registered for .md files. If Windows still opens another app, right-click a .md file and choose Open with → Codebit → Always.",
+  "Abrir .md no Codebit por padrão": "Open .md in Codebit by default",
+  "Ver .md": "View .md",
+  "Importar pasta de skill": "Import skill folder",
+  Biblioteca: "Library",
+  "Em teste": "Testing",
+  Arquivada: "Archived",
+  "Cofre de Skills do Codebit": "Codebit Skills Vault",
+  "Skills ficam centralizadas no Codebit e são entregues sob demanda via MCP codebit_skills em todos os agentes, apenas nos projetos e tarefas onde você habilitar.":
+    "Skills stay centralized in Codebit and are delivered on demand via the codebit_skills MCP across every agent, only in the projects and tasks where you enable them.",
+  "Nova skill": "New skill",
+  "1 skill importada para Em teste.": "1 skill imported to Testing.",
+  "{count} skills importadas para Em teste.":
+    "{count} skills imported to Testing.",
+  "Importar pasta…": "Import folder…",
+  "Sincronizar pasta do cofre": "Sync vault folder",
+  "Cofre de skills sincronizado.": "Skills vault synced.",
+  "Abrir pasta do cofre": "Open vault folder",
+  "Status das skills": "Skill status",
+  Todas: "All",
+  "Filtrar por grupo": "Filter by group",
+  "Todos os grupos": "All groups",
+  "Filtrar skills…": "Filter skills…",
+  "1 skill na biblioteca": "1 skill in library",
+  "{count} skills na biblioteca": "{count} skills in library",
+  "Projeto para o grupo": "Project for group",
+  "Grupo {group} ativado no projeto.": "Group {group} enabled for project.",
+  "Ativar no projeto": "Enable in project",
+  "Grupo {group} desativado no projeto.":
+    "Group {group} disabled for project.",
+  "Desativar no projeto": "Disable in project",
+  "Nenhuma skill corresponde aos filtros atuais.":
+    "No skill matches the current filters.",
+  "Nenhuma skill no cofre do Codebit ainda. Crie uma nova ou importe uma pasta contendo SKILL.md.":
+    "No skills in Codebit's vault yet. Create a new one or import a folder containing SKILL.md.",
+  "Contém scripts locais executáveis": "Contains local executable scripts",
+  "Skill longa: acima de ~2.500 tokens pode reduzir foco em modelos de fronteira.":
+    "Long skill: over ~2,500 tokens can reduce focus on frontier models.",
+  "{lines} linhas · ~{tokens} tokens estimados":
+    "{lines} lines · ~{tokens} estimated tokens",
+  "Sem descrição no cabeçalho do SKILL.md.":
+    "No description in the SKILL.md frontmatter.",
+  "Quando ligado, esta skill fica disponível automaticamente em todas as conversas.":
+    "When enabled, this skill is automatically available in every conversation.",
+  Global: "Global",
+  "Remover do projeto {name}": "Remove from project {name}",
+  "Vincular skill a um projeto": "Attach skill to a project",
+  "Projeto…": "Project…",
+  "Editar skill": "Edit skill",
+  "Aprovar na biblioteca": "Approve to library",
+  "Mover para Em teste": "Move to Testing",
+  "Arquivar skill": "Archive skill",
+  "Clique novamente para excluir permanentemente":
+    "Click again to delete permanently",
+  "Excluir skill do cofre": "Delete skill from vault",
+  "Skills detectadas em projetos ou CLIs ({count})":
+    "Skills detected in projects or CLIs ({count})",
+  "Encontradas nas pastas nativas dos CLIs ou na pasta do projeto atual. Você pode copiá-las para o cofre do Codebit.":
+    "Found in native CLI folders or the current project folder. You can copy them into Codebit's vault.",
+  "Skill local": "Local skill",
+  "Skill “{name}” importada para o Codebit.":
+    "Skill “{name}” imported into Codebit.",
+  "Importar para o Codebit": "Import to Codebit",
+  "Skill atualizada.": "Skill updated.",
+  "Skill criada no cofre.": "Skill created in vault.",
+  Nome: "Name",
+  "Descrição curta (1 linha — usada no índice sob demanda)":
+    "Short description (1 line — used in the on-demand index)",
+  "Quando o agente deve ler esta skill?":
+    "When should the agent read this skill?",
+  Grupo: "Group",
+  Status: "Status",
+  "Nota (opcional)": "Note (optional)",
+  "Ex.: Aprovada para UI; evitar em tarefas de backend":
+    "E.g.: Approved for UI; avoid on backend tasks",
+  "Instruções (Markdown)": "Instructions (Markdown)",
+  "Regras objetivas, verificações e comandos…":
+    "Objective rules, checks and commands…",
+  "Skills do Codebit": "Codebit skills",
+  "{count} skills ativas nesta conversa":
+    "{count} active skills in this conversation",
+  "Nenhuma skill ativa nesta conversa": "No active skills in this conversation",
+  "Skills desta conversa": "Skills for this conversation",
+  "Usar padrão": "Use default",
+  "Nenhuma skill aprovada na biblioteca ainda.":
+    "No approved skills in the library yet.",
+  "Seleção personalizada para esta conversa.":
+    "Custom selection for this conversation.",
+  "Herdando skills do projeto e globais.":
+    "Inheriting project and global skills.",
+  Gerenciar: "Manage",
+  "Abrir no Skill Tester para comparar Sem skill vs. Com skill":
+    "Open in Skill Tester to compare Without skill vs. With skill",
+  "Testar A/B": "A/B Test",
+  Aprovada: "Approved",
+  "Trecho extraído": "Snippet extracted",
+  Recusada: "Rejected",
+  Pendente: "Pending",
+  "Teste A/B iniciado em duas sessões isoladas.":
+    "A/B test started in two isolated sessions.",
+  "Skill aprovada e movida para a Biblioteca.":
+    "Skill approved and moved to the Library.",
+  "Skill recusada e arquivada com sua observação.":
+    "Skill rejected and archived with your note.",
+  "Mini-skill “{id}” salva em Em teste e selecionada acima para re-teste.":
+    "Mini-skill “{id}” saved to Testing and selected above for re-testing.",
+  "Compare o mesmo modelo sem skill vs. com skill em duas sessões isoladas. Aprove na biblioteca, extraia apenas um detalhe vencedor ou recuse.":
+    "Compare the same model without vs. with a skill in two isolated sessions. Approve to the library, extract a single winning detail, or reject.",
+  "Skill “{name}” importada para Em teste.":
+    "Skill “{name}” imported to Testing.",
+  "Importar skill para testar…": "Import skill to test…",
+  "1. Skill e ambiente": "1. Skill and environment",
+  "Skill sob teste": "Skill under test",
+  "Nenhuma skill no cofre": "No skills in the vault",
+  "Abrir SKILL.md no leitor": "Open SKILL.md in reader",
+  "Skill longa (~{tokens}t): observe se limita o modelo.":
+    "Long skill (~{tokens}t): watch whether it constrains the model.",
+  "Ambiente isolado": "Isolated environment",
+  "Pasta temporária vazia (2 pastas isoladas)":
+    "Empty temp folder (2 isolated folders)",
+  "Projeto Git: {name} (2 worktrees do mesmo commit)":
+    "Git project: {name} (2 worktrees from the same commit)",
+  "2. Modelo avaliado (igual em A e B)":
+    "2. Evaluated model (identical in A and B)",
+  "Agente avaliado": "Evaluated agent",
+  "Modo do teste": "Test mode",
+  "Modelo avaliado": "Evaluated model",
+  "Esforço avaliado": "Evaluated effort",
+  "3. Desafio do teste (IA terceira ou prompt manual)":
+    "3. Test challenge (third-party AI or manual prompt)",
+  "A IA terceira vê apenas nome e descrição curta — nunca o corpo da skill — para evitar viés.":
+    "The third-party AI only sees the name and short description — never the skill body — to avoid bias.",
+  "IA terceira": "Third-party AI",
+  "Modelo da IA terceira": "Third-party AI model",
+  "Propondo…": "Proposing…",
+  "Propor desafios": "Propose challenges",
+  "Cenário principal": "Main scenario",
+  "Fora do script (edge-case)": "Off-script (edge case)",
+  "O que observar:": "What to look for:",
+  "Prompt do teste A/B": "A/B test prompt",
+  "Clique em Propor desafios ou escreva aqui uma tarefa real para comparar Sem skill vs. Com skill…":
+    "Click Propose challenges or write a real task here to compare Without skill vs. With skill…",
+  "Sessão A roda com skillIds=[] (controle limpo). Sessão B roda somente com a skill selecionada via codebit_skills.":
+    "Session A runs with skillIds=[] (clean control). Session B runs only with the selected skill via codebit_skills.",
+  "Iniciar teste A/B (2 sessões)": "Start A/B test (2 sessions)",
+  "Excluir teste e sessões": "Delete test and sessions",
+  "Excluir teste": "Delete test",
+  "A · Sem skill (Controle)": "A · Without skill (Control)",
+  "B · Com skill": "B · With skill",
+  "Abrir conversa": "Open chat",
+  "{count} ações": "{count} actions",
+  "{count} erros": "{count} errors",
+  "O agente chamou codebit_skills nesta sessão.":
+    "The agent called codebit_skills in this session.",
+  "O agente não chamou skill_read até agora (pode ter ignorado a skill).":
+    "The agent has not called skill_read so far (it may have ignored the skill).",
+  "Skill lida": "Skill read",
+  "Skill não lida": "Skill not read",
+  Resposta: "Response",
+  "Arquivos ({count})": "Files ({count})",
+  "Sem resposta em texto.": "No text response.",
+  "Nenhum arquivo criado ou alterado.": "No files created or modified.",
+  "Veredito humano": "Human verdict",
+  "As sessões ainda estão rodando; aguarde terminar para comparar com calma.":
+    "Sessions are still running; wait for them to finish before comparing.",
+  "Observação ou motivo (salvo na skill e no histórico)":
+    "Note or reason (saved on the skill and in test history)",
+  "Ex.: Sem skill foi melhor no geral, mas com skill validou melhor os casos de borda":
+    "E.g.: Without skill was better overall, but with skill caught edge cases better",
+  "Extrair trecho parcial": "Extract partial snippet",
+  "Recusar e arquivar": "Reject and archive",
+  "Descreva exatamente qual detalhe ficou melhor no lado com skill. A IA terceira cria uma mini-skill enxuta (< 45 linhas) só com isso, salva em Em teste para você confirmar em um re-teste.":
+    "Describe the exact detail that worked better with the skill. The third-party AI writes a lean mini-skill (< 45 lines) with just that, saved in Testing so you can confirm with a re-test.",
+  "Ex.: A checklist de contraste e hierarquia tipográfica, sem o resto do template":
+    "E.g.: The contrast and typography hierarchy checklist, without the rest of the template",
+  "Extraindo…": "Extracting…",
+  "Gerar mini-skill": "Generate mini-skill",
+  "Nome da mini-skill": "Mini-skill name",
+  "Descrição curta": "Short description",
+  "Arquivar a skill original após extrair este trecho":
+    "Archive the original skill after extracting this snippet",
+  "Salvar mini-skill em Em teste": "Save mini-skill to Testing",
+  "Visualizador de imagens": "Image viewer",
+  "Abrir imagem": "Open image",
+  "Abrir imagem…": "Open image…",
+  "Abrir imagem no Codebit": "Open image in Codebit",
+  "Abrindo imagem…": "Opening image…",
+  "Não foi possível exibir esta imagem.": "Could not display this image.",
+  "Verifique se o arquivo existe ou se o formato é compatível.":
+    "Check whether the file exists or if the format is supported.",
+  "Expandir visualizador": "Expand viewer",
+  Zoom: "Zoom",
+  "Diminuir zoom (-)": "Zoom out (-)",
+  "Diminuir zoom": "Zoom out",
+  "Aumentar zoom (+)": "Zoom in (+)",
+  "Aumentar zoom": "Zoom in",
+  "Ajustar à tela (0) · 100% (1)": "Fit to screen (0) · 100% (1)",
+  "Ajustar à tela (0)": "Fit to screen (0)",
+  "Ajustar à tela": "Fit to screen",
+  Ajustar: "Fit",
+  "Girar 90° (R)": "Rotate 90° (R)",
+  "Girar 90°": "Rotate 90°",
+  "Fundo: transparência": "Background: checkerboard",
+  "Fundo: claro": "Background: light",
+  "Fundo: escuro": "Background: dark",
+  "Recarregar imagem": "Reload image",
+  "Copiar imagem": "Copy image",
+  "Imagem copiada": "Image copied",
+  "Caminho copiado": "Path copied",
+  "Imagem anterior (←)": "Previous image (←)",
+  "Imagem anterior": "Previous image",
+  "Próxima imagem (→)": "Next image (→)",
+  "Próxima imagem": "Next image",
+  "Scroll: zoom · Duplo clique: 100% / ajustar · R: girar":
+    "Scroll: zoom · Double-click: 100% / fit · R: rotate",
+  "← / →: navegar na pasta": "← / →: browse folder",
+  "Imagens (.png, .jpg, .webp, .gif…)": "Images (.png, .jpg, .webp, .gif…)",
+  "Links, anexos e arquivos de imagem já abrem no visualizador integrado do Codebit (com zoom, rotação, fundo transparente e navegação na pasta). Você também pode abrir qualquer imagem do computador ou associar as extensões no Windows.":
+    "Image links, attachments and files now open in Codebit's built-in viewer (with zoom, rotation, transparency background and folder navigation). You can also open any image from your computer or associate image extensions on Windows.",
+  "Associação de imagens removida.": "Image file association removed.",
+  "Codebit registrado para imagens. Se o Windows ainda abrir outro aplicativo, clique com o botão direito em uma imagem e escolha Abrir com → Codebit → Sempre.":
+    "Codebit registered for image files. If Windows still opens another app, right-click an image and choose Open with → Codebit → Always.",
+  "Abrir imagens no Codebit por padrão": "Open images in Codebit by default",
 };
