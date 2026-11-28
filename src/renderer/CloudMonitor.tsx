@@ -677,7 +677,7 @@ export function CloudMonitor({
         {!colab?.cliInstalled ? (
           <div className="cm-callout">
             <TriangleAlert size={16} />
-            <div>
+            <div style={{ flex: 1 }}>
               <strong>{tr("Controle direto da VM disponível no PC Desktop")}</strong>
               <p>
                 {tr(
@@ -685,6 +685,18 @@ export function CloudMonitor({
                 )}
               </p>
             </div>
+            <button
+              type="button"
+              className="quiet compact"
+              disabled={busy === "refresh"}
+              onClick={() => void refreshColab()}
+            >
+              <RefreshCw
+                size={13}
+                className={busy === "refresh" ? "spin" : ""}
+              />
+              {tr("Verificar novamente")}
+            </button>
           </div>
         ) : !colab.authenticated ? (
           <div className="cm-auth-box">

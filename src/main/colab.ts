@@ -158,7 +158,14 @@ function runSubprocess(
   return new Promise((resolve) => {
     const child = spawn(bin, args, {
       windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" },
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONUNBUFFERED: "1",
+        COLUMNS: "4000",
+        NO_COLOR: "1",
+        TERM: "dumb",
+      },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -235,24 +242,50 @@ function runSubprocess(
   });
 }
 
+async function readInstalledColabVersion(): Promise<string> {
+  for (const py of process.platform === "win32"
+    ? ["python", "py", "python3"]
+    : ["python3", "python"]) {
+    const args =
+      py === "py"
+        ? [
+            "-3",
+            "-c",
+            "import importlib.metadata; print(importlib.metadata.version('google-colab-cli'))",
+          ]
+        : [
+            "-c",
+            "import importlib.metadata; print(importlib.metadata.version('google-colab-cli'))",
+          ];
+    const res = await runSubprocess(py, args, { timeoutMs: 5000 });
+    if (res.code === 0) {
+      const v = res.stdout.trim().split(/\r?\n/)[0];
+      if (v) return `google-colab-cli v${v}`;
+    }
+  }
+  return "google-colab-cli";
+}
+
 const defaultColabRunner: ColabRunner = {
   async detect() {
     for (const bin of candidateColabPaths()) {
-      const res = await runSubprocess(bin, ["--version"], { timeoutMs: 8000 });
-      if (res.code === 0) {
-        const version = (res.stdout || res.stderr).trim().split(/\r?\n/)[0];
+      const res = await runSubprocess(bin, ["--help"], { timeoutMs: 8000 });
+      const text = `${res.stdout}\n${res.stderr}`;
+      if (res.code === 0 && /colab/i.test(text)) {
+        const version = await readInstalledColabVersion();
         return { spec: { bin, prefixArgs: [] }, version };
       }
     }
     for (const py of process.platform === "win32"
-      ? ["py", "python", "python3"]
+      ? ["python", "py", "python3"]
       : ["python3", "python"]) {
       const args = py === "py" ? ["-3", "-m", "colab_cli.cli"] : ["-m", "colab_cli.cli"];
-      const res = await runSubprocess(py, [...args, "--version"], {
+      const res = await runSubprocess(py, [...args, "--help"], {
         timeoutMs: 8000,
       });
-      if (res.code === 0) {
-        const version = (res.stdout || res.stderr).trim().split(/\r?\n/)[0];
+      const text = `${res.stdout}\n${res.stderr}`;
+      if (res.code === 0 && /colab/i.test(text)) {
+        const version = await readInstalledColabVersion();
         return { spec: { bin: py, prefixArgs: args }, version };
       }
     }
@@ -264,7 +297,14 @@ const defaultColabRunner: ColabRunner = {
   spawnInteractive(spec, args) {
     return spawn(spec.bin, [...spec.prefixArgs, ...args], {
       windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" },
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONUNBUFFERED: "1",
+        COLUMNS: "4000",
+        NO_COLOR: "1",
+        TERM: "dumb",
+      },
       stdio: ["pipe", "pipe", "pipe"],
     });
   },
@@ -400,6 +440,8 @@ if token:
 export class ColabService {
   private spec?: ColabCommandSpec;
   private cliVersion?: string;
+  private detectPromise?: Promise<ColabState>;
+  private detectedOnce = false;
   private authenticated = false;
   private authPendingUrl?: string;
   private authChild?: ChildProcess;
@@ -540,10 +582,24 @@ export class ColabService {
   }
 
   async detect(): Promise<ColabState> {
-    const found = await this.runner.detect();
-    this.spec = found.spec;
-    this.cliVersion = found.version;
-    this.broadcast();
+    if (this.detectPromise) return this.detectPromise;
+    this.detectPromise = (async () => {
+      const found = await this.runner.detect();
+      this.spec = found.spec;
+      this.cliVersion = found.version;
+      this.detectedOnce = true;
+      this.broadcast();
+      return this.state();
+    })().finally(() => {
+      this.detectPromise = undefined;
+    });
+    return this.detectPromise;
+  }
+
+  async readyState(): Promise<ColabState> {
+    if (!this.detectedOnce) {
+      return this.detect();
+    }
     return this.state();
   }
 
@@ -938,7 +994,7 @@ export class ColabService {
 
       const execRes = await this.runner.run(
         spec,
-        ["--auth", "oauth2", "exec", "-s", sessionName],
+        ["--auth", "oauth2", "exec", "-s", sessionName, "--timeout", "0"],
         {
           stdin: script + "\n",
           timeoutMs: 12 * 60_000,

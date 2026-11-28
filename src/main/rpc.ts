@@ -589,7 +589,7 @@ export function createRpcHandler(ctx: RpcContext) {
             },
           };
         }
-        return ctx.colab.state();
+        return ctx.colab.readyState();
       case "colab.refresh":
         if (!ctx.colab)
           throw new Error(
