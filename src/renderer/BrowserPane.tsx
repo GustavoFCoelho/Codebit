@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  ExternalLink,
   Globe,
   Hand,
+  Info,
   LoaderCircle,
   Lock,
   Plus,
@@ -18,6 +20,12 @@ import {
 import type { BrowserState } from "../shared/types";
 import { api, onAppEvent } from "./api";
 import { tr, useLanguage } from "./i18n";
+
+type QueuedInput =
+  | { kind: "click" | "dblclick"; x: number; y: number; button?: "left" | "right" | "middle" }
+  | { kind: "wheel"; deltaX: number; deltaY: number }
+  | { kind: "type"; text: string }
+  | { kind: "press"; key: string };
 
 const QUICK_BOOKMARKS = [
   { label: "Higgsfield", url: "https://higgsfield.ai/" },
@@ -36,16 +44,65 @@ export function BrowserPane({
   useLanguage();
   const [state, setState] = useState<BrowserState>();
   const [urlInput, setUrlInput] = useState("");
-  const [frame, setFrame] = useState<{
-    data: string;
-    width: number;
-    height: number;
-  }>();
+  const [hasFrame, setHasFrame] = useState(false);
   const [busy, setBusy] = useState(false);
   const [textDraft, setTextDraft] = useState("");
+  const [clickPulse, setClickPulse] = useState<{ x: number; y: number; id: number }>();
   const imgRef = useRef<HTMLImageElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const urlFocused = useRef(false);
+  const frameSizeRef = useRef({ width: 1280, height: 720 });
+  const latestFrameDataRef = useRef<string>("");
+  const inputQueueRef = useRef<QueuedInput[]>([]);
+  const flushingInputRef = useRef(false);
+  const pulseTimerRef = useRef<number | undefined>(undefined);
+
+  function paintFrame(data: string, width: number, height: number) {
+    frameSizeRef.current = { width: width || 1280, height: height || 720 };
+    latestFrameDataRef.current = data;
+    if (imgRef.current) {
+      imgRef.current.src = `data:image/jpeg;base64,${data}`;
+    }
+    setHasFrame((prev) => (prev ? prev : true));
+  }
+
+  useEffect(() => {
+    if (hasFrame && imgRef.current && latestFrameDataRef.current) {
+      imgRef.current.src = `data:image/jpeg;base64,${latestFrameDataRef.current}`;
+    }
+  }, [hasFrame]);
+
+  async function flushInputQueue() {
+    if (flushingInputRef.current) return;
+    flushingInputRef.current = true;
+    try {
+      while (inputQueueRef.current.length > 0) {
+        const next = inputQueueRef.current.shift()!;
+        await api("browser.input", next).catch(() => {});
+      }
+    } finally {
+      flushingInputRef.current = false;
+      if (inputQueueRef.current.length > 0) {
+        void flushInputQueue();
+      }
+    }
+  }
+
+  function enqueueInput(item: QueuedInput) {
+    const q = inputQueueRef.current;
+    const tail = q[q.length - 1];
+    // Coalesce consecutive wheel ticks or rapid typed characters so order is preserved
+    // and the remote Tailscale link isn't flooded with parallel HTTP calls.
+    if (item.kind === "wheel" && tail?.kind === "wheel") {
+      tail.deltaX += item.deltaX;
+      tail.deltaY += item.deltaY;
+    } else if (item.kind === "type" && tail?.kind === "type") {
+      tail.text += item.text;
+    } else {
+      q.push(item);
+    }
+    void flushInputQueue();
+  }
 
   useEffect(() => {
     let active = true;
@@ -61,7 +118,7 @@ export function BrowserPane({
             width: number;
             height: number;
           }>("browser.screenshot").catch(() => undefined);
-          if (active && shot?.data) setFrame(shot);
+          if (active && shot?.data) paintFrame(shot.data, shot.width, shot.height);
         }
       })
       .catch(() => {});
@@ -70,19 +127,20 @@ export function BrowserPane({
       if (event.type === "browser") {
         setState(event.state);
         if (!urlFocused.current) setUrlInput(event.state.url || "");
-        if (!event.state.running) setFrame(undefined);
+        if (!event.state.running) {
+          latestFrameDataRef.current = "";
+          setHasFrame(false);
+        }
       } else if (event.type === "browser-frame") {
-        setFrame({
-          data: event.data,
-          width: event.width,
-          height: event.height,
-        });
+        paintFrame(event.data, event.width, event.height);
       }
     });
 
     return () => {
       active = false;
       off();
+      if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+      inputQueueRef.current = [];
       void api("browser.stream", { active: false }).catch(() => {});
     };
   }, []);
@@ -97,7 +155,7 @@ export function BrowserPane({
       const shot = await api<{ data: string; width: number; height: number }>(
         "browser.screenshot",
       ).catch(() => undefined);
-      if (shot?.data) setFrame(shot);
+      if (shot?.data) paintFrame(shot.data, shot.width, shot.height);
     } finally {
       setBusy(false);
     }
@@ -122,8 +180,8 @@ export function BrowserPane({
     if (!img) return null;
     const rect = img.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
-    const vw = frame?.width || state?.viewport.width || 1280;
-    const vh = frame?.height || state?.viewport.height || 720;
+    const vw = state?.viewport.width || frameSizeRef.current.width || 1280;
+    const vh = state?.viewport.height || frameSizeRef.current.height || 720;
     const x = Math.max(
       0,
       Math.min(vw, ((e.clientX - rect.left) / rect.width) * vw),
@@ -139,30 +197,52 @@ export function BrowserPane({
     stageRef.current?.focus();
     const pt = mapCoords(e);
     if (!pt) return;
-    void run(() =>
-      api("browser.input", {
-        kind: e.detail >= 2 ? "dblclick" : "click",
-        x: pt.x,
-        y: pt.y,
-        button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
-      }),
-    );
+    const stageRect = stageRef.current?.getBoundingClientRect();
+    if (stageRect) {
+      setClickPulse({
+        x: e.clientX - stageRect.left,
+        y: e.clientY - stageRect.top,
+        id: Date.now(),
+      });
+      if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+      pulseTimerRef.current = window.setTimeout(() => setClickPulse(undefined), 280);
+    }
+    enqueueInput({
+      kind: e.detail >= 2 ? "dblclick" : "click",
+      x: pt.x,
+      y: pt.y,
+      button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
+    });
   }
 
   function handleWheel(e: React.WheelEvent<HTMLDivElement>) {
     if (!state?.running) return;
     e.preventDefault();
-    void api("browser.input", {
+    enqueueInput({
       kind: "wheel",
       deltaX: e.deltaX,
       deltaY: e.deltaY,
-    }).catch(() => {});
+    });
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    if (!state?.running) return;
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const pasted = e.clipboardData?.getData("text");
+    if (!pasted) return;
+    e.preventDefault();
+    enqueueInput({ kind: "type", text: pasted });
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (!state?.running) return;
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+    // Let Ctrl+V / Cmd+V flow to handlePaste so local Windows clipboard reaches the remote VM.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      return;
+    }
     const special = new Set([
       "Enter",
       "Backspace",
@@ -188,17 +268,27 @@ export function BrowserPane({
       if (e.metaKey) mods.push("Meta");
       const key = e.key === " " ? "Space" : e.key;
       const combo = mods.length ? `${mods.join("+")}+${key}` : key;
-      void api("browser.input", { kind: "press", key: combo }).catch(() => {});
+      enqueueInput({ kind: "press", key: combo });
       return;
     }
     if (e.key.length === 1) {
       e.preventDefault();
-      void api("browser.input", { kind: "type", text: e.key }).catch(() => {});
+      enqueueInput({ kind: "type", text: e.key });
     }
+  }
+
+  function openInLocalBrowser() {
+    const target = state?.url || urlInput.trim();
+    if (!/^https?:\/\//i.test(target)) return;
+    void api("external.open", { url: target }).catch(() => {});
   }
 
   const running = !!state?.running;
   const isHttps = state?.url?.startsWith("https://");
+  const isGoogleLogin = /^https:\/\/accounts\.google\.com\//i.test(
+    state?.url || "",
+  );
+  const canOpenExternal = /^https?:\/\//i.test(state?.url || urlInput.trim());
   const modeLabel =
     state?.mode === "remote" ? tr("VM Colab · Ao vivo") : tr("Local · Ao vivo");
 
@@ -339,6 +429,19 @@ export function BrowserPane({
           </button>
         )}
 
+        {canOpenExternal && (
+          <button
+            type="button"
+            className="icon"
+            title={tr(
+              "Abrir esta página no navegador padrão do seu computador (recomendado para login Google)",
+            )}
+            onClick={openInLocalBrowser}
+          >
+            <ExternalLink size={14} />
+          </button>
+        )}
+
         <button
           type="button"
           className={`icon ${running ? "danger-icon" : ""}`}
@@ -357,6 +460,30 @@ export function BrowserPane({
           )}
         </button>
       </div>
+
+      {isGoogleLogin && (
+        <div className="browser-info-banner" role="note">
+          <Info size={16} />
+          <div className="browser-human-body">
+            <strong>
+              {tr("O Google bloqueia login em navegadores automatizados")}
+            </strong>
+            <p>
+              {tr(
+                "O aviso “Este navegador ou app pode não ser seguro” é uma política de segurança do Google para Chromium/Playwright. Para YouTube, use as contas já importadas no Estúdio de Vídeo; para sites na VM (Higgsfield, Patreon), prefira login com e-mail e senha ou abra a página no navegador do seu PC.",
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="quiet compact"
+            onClick={openInLocalBrowser}
+          >
+            <ExternalLink size={12} />
+            {tr("Abrir no navegador do PC")}
+          </button>
+        </div>
+      )}
 
       {state?.humanPrompt && (
         <div className="browser-human-banner" role="alert">
@@ -385,6 +512,7 @@ export function BrowserPane({
         tabIndex={running ? 0 : -1}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
       >
         {!running ? (
           <div className="browser-empty">
@@ -427,19 +555,27 @@ export function BrowserPane({
               ))}
             </div>
           </div>
-        ) : frame ? (
-          <img
-            ref={imgRef}
-            className="browser-frame"
-            src={`data:image/jpeg;base64,${frame.data}`}
-            alt={state.title || tr("Tela do navegador interno")}
-            draggable={false}
-            onClick={handleCanvasClick}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              handleCanvasClick(e);
-            }}
-          />
+        ) : hasFrame ? (
+          <>
+            <img
+              ref={imgRef}
+              className="browser-frame"
+              alt={state.title || tr("Tela do navegador interno")}
+              draggable={false}
+              onClick={handleCanvasClick}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                handleCanvasClick(e);
+              }}
+            />
+            {clickPulse && (
+              <span
+                key={clickPulse.id}
+                className="browser-click-pulse"
+                style={{ left: clickPulse.x, top: clickPulse.y }}
+              />
+            )}
+          </>
         ) : (
           <div className="browser-empty">
             <LoaderCircle size={22} className="spin" />
@@ -469,9 +605,7 @@ export function BrowserPane({
               if (!textDraft) return;
               const toSend = textDraft;
               setTextDraft("");
-              void run(() =>
-                api("browser.input", { kind: "type", text: toSend }),
-              );
+              enqueueInput({ kind: "type", text: toSend });
             }}
           >
             <input
@@ -498,7 +632,7 @@ export function BrowserPane({
                     width: number;
                     height: number;
                   }>("browser.screenshot");
-                  if (shot?.data) setFrame(shot);
+                  if (shot?.data) paintFrame(shot.data, shot.width, shot.height);
                 })
               }
             >

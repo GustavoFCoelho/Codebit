@@ -228,8 +228,14 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
   const sseClients = new Set<ServerResponse>();
 
   const emit = (event: AppEvent) => {
+    const isFrame = event.type === "browser-frame";
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of sseClients) {
+      if (isFrame && client.writableLength > 192 * 1024) {
+        // Drop intermediate browser video frames when the remote link has queued bytes,
+        // preventing multi-second lag and keeping control events instantaneous.
+        continue;
+      }
       try {
         client.write(payload);
       } catch {
@@ -378,6 +384,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/events") {
+      req.socket?.setNoDelay?.(true);
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
@@ -390,6 +397,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/call") {
+      req.socket?.setNoDelay?.(true);
       try {
         const raw = await readBody(req);
         const parsed = raw ? JSON.parse(raw) : {};

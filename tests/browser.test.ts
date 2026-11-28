@@ -38,6 +38,8 @@ class FakeBrowserDriver implements BrowserDriver {
   public inputs: BrowserInputPayload[] = [];
   public streaming = false;
   public pageText = "Bem-vindo ao Higgsfield Studio";
+  public tabsCalls = 0;
+  public startedMode?: "local" | "remote";
 
   isRunning() {
     return this.running;
@@ -46,10 +48,12 @@ class FakeBrowserDriver implements BrowserDriver {
   async start(opts: {
     profileDir: string;
     viewport: { width: number; height: number };
+    mode?: "local" | "remote";
     onStateChange: () => void;
     onFrame: (frame: BrowserFrame) => void;
   }) {
     this.running = true;
+    this.startedMode = opts.mode;
     this.onStateChange = opts.onStateChange;
     this.onFrame = opts.onFrame;
     this.tabList = [
@@ -67,6 +71,7 @@ class FakeBrowserDriver implements BrowserDriver {
   }
 
   async tabs() {
+    this.tabsCalls++;
     return this.tabList.map((t) => ({ ...t }));
   }
 
@@ -232,9 +237,14 @@ describe("Navegador Interno e MCP codebit_browser", () => {
     expect(withSecondTab.tabs).toHaveLength(2);
     expect(withSecondTab.url).toBe("https://studio.youtube.com/");
 
-    // User interaction enables Manual Mode and forwards input.
+    // User interaction enables Manual Mode and forwards input without polling tabs() on every keystroke/click.
+    expect(driver.startedMode).toBe("remote");
+    const tabsBeforeInput = driver.tabsCalls;
     await browser.input({ kind: "click", x: 320, y: 240, button: "left" });
-    expect(driver.inputs).toHaveLength(1);
+    await browser.input({ kind: "type", text: "hello" });
+    await browser.input({ kind: "wheel", deltaX: 0, deltaY: 120 });
+    expect(driver.inputs).toHaveLength(3);
+    expect(driver.tabsCalls).toBe(tabsBeforeInput);
     expect((await browser.state()).manualControl).toBe(true);
 
     // Agent click is blocked while Manual Mode is active.

@@ -1035,4 +1035,11 @@ export const en: Record<string, string> = {
   "Selecione um vídeo final antes de enviar":
     "Select a final video before uploading",
   "Publicado no YouTube:": "Published on YouTube:",
+  "Abrir no navegador do PC": "Open in PC browser",
+  "Abrir esta página no navegador padrão do seu computador (recomendado para login Google)":
+    "Open this page in your computer's default browser (recommended for Google sign-in)",
+  "O Google bloqueia login em navegadores automatizados":
+    "Google blocks sign-in in automated browsers",
+  "O aviso “Este navegador ou app pode não ser seguro” é uma política de segurança do Google para Chromium/Playwright. Para YouTube, use as contas já importadas no Estúdio de Vídeo; para sites na VM (Higgsfield, Patreon), prefira login com e-mail e senha ou abra a página no navegador do seu PC.":
+    "The “This browser or app may not be secure” warning is a Google security policy for Chromium/Playwright. For YouTube, use the accounts already imported into Video Studio; for sites on the VM (Higgsfield, Patreon), prefer email and password login or open the page in your PC browser.",
 };

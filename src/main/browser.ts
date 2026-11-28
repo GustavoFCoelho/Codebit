@@ -40,6 +40,7 @@ export interface BrowserDriver {
   start(opts: {
     profileDir: string;
     viewport: { width: number; height: number };
+    mode?: "local" | "remote";
     onStateChange: () => void;
     onFrame: (frame: BrowserFrame) => void;
   }): Promise<void>;
@@ -125,11 +126,15 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
   private loading = new Set<string>();
   private activeId = "";
   private viewport = { ...DEFAULT_VIEWPORT };
+  private mode: "local" | "remote" = "local";
   private onStateChange: () => void = () => {};
   private onFrame: (frame: BrowserFrame) => void = () => {};
   private streaming = false;
   private cdp: any;
   private pollTimer?: NodeJS.Timeout;
+  private ackTimer?: NodeJS.Timeout;
+  private lastFrameSentAt = 0;
+  private lastFrameSig = "";
   private capturing = false;
 
   isRunning() {
@@ -139,11 +144,13 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
   async start(opts: {
     profileDir: string;
     viewport: { width: number; height: number };
+    mode?: "local" | "remote";
     onStateChange: () => void;
     onFrame: (frame: BrowserFrame) => void;
   }) {
     if (this.context) return;
     this.viewport = { ...opts.viewport };
+    this.mode = opts.mode ?? "local";
     this.onStateChange = opts.onStateChange;
     this.onFrame = opts.onFrame;
     mkdirSync(opts.profileDir, { recursive: true });
@@ -153,9 +160,17 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
     if (!chromium) throw new Error("Motor Chromium do Playwright indisponível.");
 
     const launchArgs = [
-      "--disable-blink-features=AutomationControlled",
       "--disable-dev-shm-usage",
-      ...(process.platform !== "win32" ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+      "--disable-background-timer-throttling",
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "--disable-extensions",
+      "--disable-default-apps",
+      "--no-first-run",
+      "--mute-audio",
+      ...(process.platform !== "win32"
+        ? ["--no-sandbox", "--disable-setuid-sandbox"]
+        : []),
     ];
 
     const baseOpts: Record<string, any> = {
@@ -536,13 +551,14 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
         await page.mouse.wheel(payload.deltaX ?? 0, payload.deltaY ?? 0);
         break;
       case "type":
-        if (payload.text) await page.keyboard.type(payload.text);
+        if (payload.text) await page.keyboard.insertText(payload.text);
         break;
       case "press":
         if (payload.key) await page.keyboard.press(payload.key);
         break;
     }
-    if (this.streaming) void this.pushSingleFrame();
+    // When CDP screencast is active, Chromium pushes the painted frame directly without blocking on page.screenshot().
+    if (this.streaming && !this.cdp) void this.pushSingleFrame();
   }
 
   async setStreaming(active: boolean) {
@@ -560,6 +576,11 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;
     }
+    if (this.ackTimer) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = undefined;
+    }
+    this.lastFrameSig = "";
     if (this.cdp) {
       const c = this.cdp;
       this.cdp = undefined;
@@ -577,27 +598,49 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
     } catch {
       return;
     }
+    const isRemote = this.mode === "remote";
+    const minIntervalMs = isRemote ? 110 : 50;
     try {
       const cdp = await this.context.newCDPSession(page);
       this.cdp = cdp;
       cdp.on("Page.screencastFrame", (ev: any) => {
-        void cdp
-          .send("Page.screencastFrameAck", { sessionId: ev.sessionId })
-          .catch(() => {});
-        if (this.streaming && ev?.data) {
+        const data: string = ev?.data || "";
+        const now = Date.now();
+        const sig = data
+          ? `${data.length}:${data.slice(0, 48)}:${data.slice(-48)}`
+          : "";
+        if (this.streaming && data && sig !== this.lastFrameSig) {
+          this.lastFrameSig = sig;
+          this.lastFrameSentAt = now;
           this.onFrame({
-            data: ev.data,
-            width: ev.metadata?.deviceWidth || this.viewport.width,
-            height: ev.metadata?.deviceHeight || this.viewport.height,
+            data,
+            width: this.viewport.width,
+            height: this.viewport.height,
           });
+        }
+        const elapsed = Date.now() - this.lastFrameSentAt;
+        const waitMs = Math.max(0, minIntervalMs - elapsed);
+        const sendAck = () => {
+          this.ackTimer = undefined;
+          if (this.cdp !== cdp) return;
+          void cdp
+            .send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+            .catch(() => {});
+        };
+        if (waitMs === 0) {
+          sendAck();
+        } else {
+          if (this.ackTimer) clearTimeout(this.ackTimer);
+          this.ackTimer = setTimeout(sendAck, waitMs);
+          this.ackTimer.unref?.();
         }
       });
       await cdp.send("Page.startScreencast", {
         format: "jpeg",
-        quality: 65,
-        maxWidth: this.viewport.width,
-        maxHeight: this.viewport.height,
-        everyNthFrame: 2,
+        quality: isRemote ? 48 : 65,
+        maxWidth: isRemote ? 960 : this.viewport.width,
+        maxHeight: isRemote ? 540 : this.viewport.height,
+        everyNthFrame: isRemote ? 2 : 1,
       });
       void this.pushSingleFrame();
     } catch {
@@ -605,7 +648,7 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
       void this.pushSingleFrame();
       this.pollTimer = setInterval(() => {
         void this.pushSingleFrame();
-      }, 600);
+      }, isRemote ? 750 : 500);
       this.pollTimer.unref?.();
     }
   }
@@ -707,6 +750,7 @@ export class BrowserService {
         await this.driver.start({
           profileDir: join(this.options.dataDir, "browser-profile"),
           viewport: this.viewport,
+          mode: this.options.mode,
           onStateChange: () => {
             void this.syncState(true);
           },
@@ -829,9 +873,14 @@ export class BrowserService {
     if (!this.driver.isRunning()) {
       throw new Error("Inicie o navegador antes de interagir com a página.");
     }
+    const flippedManual = !this.manualControl;
     this.manualControl = true;
     await this.driver.input(payload);
-    return this.syncState(false);
+    if (flippedManual) {
+      this.cachedState = { ...this.cachedState, manualControl: true };
+      this.options.emit({ type: "browser", state: this.cachedState });
+    }
+    return this.cachedState;
   }
 
   async screenshot(fullPage = false): Promise<BrowserFrame> {

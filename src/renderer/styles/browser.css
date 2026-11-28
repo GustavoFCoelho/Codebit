@@ -190,6 +190,53 @@
   color: var(--amber-text);
 }
 
+.browser-info-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+.browser-info-banner > svg {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.browser-info-banner .browser-human-body {
+  flex: 1;
+}
+
+.browser-info-banner .browser-human-body strong {
+  color: var(--text);
+}
+
+.browser-click-pulse {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  margin-top: -9px;
+  border-radius: 50%;
+  border: 2px solid var(--green);
+  background: rgba(100, 206, 142, 0.25);
+  pointer-events: none;
+  animation: browser-pulse 0.28s ease-out forwards;
+}
+
+@keyframes browser-pulse {
+  from {
+    transform: scale(0.5);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
 .browser-error-bar {
   padding: 7px 12px;
   background: var(--red-bg);
