@@ -421,6 +421,7 @@ async function handle(method: string, args: any = {}) {
               createdAt: z.string().datetime(),
             }).optional(),
             skillIds: z.array(z.string().min(1).max(120)).max(200).optional(),
+            orchestrator: z.boolean().optional(),
           })
           // Members get their status from Codebit.
           .parse(args) as Parameters<typeof runtime.createTask>[0],
@@ -446,6 +447,7 @@ async function handle(method: string, args: any = {}) {
             images: imageOptions.optional(),
             reviewer: reviewerOptionsSchema.optional(),
             nativeSubagents: z.boolean().optional(),
+            orchestrator: z.boolean().optional(),
             skillIds: z
               .array(z.string().min(1).max(120))
               .max(200)

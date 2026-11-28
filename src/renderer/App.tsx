@@ -56,6 +56,8 @@ import {
   FlaskConical,
   Zap,
   Brain,
+  Network,
+  CornerDownRight,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -1117,26 +1119,23 @@ export default function App() {
           </SectionLabel>
           {isOpen("conversas") && (
             <div className="project conversations">
-              {snapshot?.tasks
-                .filter(
+              <TaskTree
+                tasks={(snapshot?.tasks ?? []).filter(
                   (t) =>
                     !t.projectId &&
                     !t.gamingBenchBatch &&
                     !t.skillTestId &&
                     !t.title.startsWith("Gaming Bench ·") &&
-                    t.archived === showArchived &&
-                    t.title.toLowerCase().includes(search.toLowerCase()),
-                )
-                .map((t) => (
-                  <TaskItem
-                    key={t.id}
-                    task={t}
-                    selected={t.id === selected && view === "workspace"}
-                    draft={withDraft.has(t.id)}
-                    onSelect={() => openTask(t.id)}
-                    onAction={taskAction}
-                  />
-                ))}
+                    t.archived === showArchived,
+                )}
+                search={search}
+                selectedId={view === "workspace" ? selected : ""}
+                withDraft={withDraft}
+                isOpen={isOpen}
+                toggleSection={toggleSection}
+                onSelect={openTask}
+                onAction={taskAction}
+              />
             </div>
           )}
           <div className="section-label">
@@ -1198,27 +1197,25 @@ export default function App() {
                   <Trash2 size={13} />
                 </button>
               </div>
-              {isOpen(`project:${p.id}`) &&
-                snapshot.tasks
-                  .filter(
+              {isOpen(`project:${p.id}`) && (
+                <TaskTree
+                  tasks={snapshot.tasks.filter(
                     (t) =>
                       t.projectId === p.id &&
                       !t.gamingBenchBatch &&
                       !t.skillTestId &&
                       !t.title.startsWith("Gaming Bench ·") &&
-                      t.archived === showArchived &&
-                      t.title.toLowerCase().includes(search.toLowerCase()),
-                  )
-                  .map((t) => (
-                    <TaskItem
-                      key={t.id}
-                      task={t}
-                      selected={t.id === selected && view === "workspace"}
-                      draft={withDraft.has(t.id)}
-                      onSelect={() => openTask(t.id)}
-                      onAction={taskAction}
-                    />
-                  ))}
+                      t.archived === showArchived,
+                  )}
+                  search={search}
+                  selectedId={view === "workspace" ? selected : ""}
+                  withDraft={withDraft}
+                  isOpen={isOpen}
+                  toggleSection={toggleSection}
+                  onSelect={openTask}
+                  onAction={taskAction}
+                />
+              )}
             </div>
           ))}
         </nav>
@@ -1374,6 +1371,52 @@ export default function App() {
                     tr("Conversa sem projeto")
                   )}
                   {task.worktree && <span className="badge">worktree</span>}
+                  {task.orchestrator && (() => {
+                    const children = (snapshot?.tasks ?? []).filter(
+                      (c) => c.orchestratorParentId === task.id && !c.archived,
+                    );
+                    const active = children.filter(
+                      (c) =>
+                        ["running", "waiting", "queued"].includes(c.status) ||
+                        !!c.background,
+                    ).length;
+                    return (
+                      <span className="badge orchestrator-badge">
+                        <Network size={11} />
+                        {tr("Orquestrador")}
+                        {children.length > 0
+                          ? ` · ${active ? `${active}/` : ""}${children.length}`
+                          : ""}
+                      </span>
+                    );
+                  })()}
+                  {task.orchestratorParentId && (() => {
+                    const parentTask = snapshot?.tasks.find(
+                      (p) => p.id === task.orchestratorParentId,
+                    );
+                    return (
+                      <>
+                        {parentTask ? (
+                          <button
+                            type="button"
+                            className="badge orchestrator-parent-link"
+                            title={tr("Voltar para a conversa orquestradora")}
+                            onClick={() => openTask(parentTask.id)}
+                          >
+                            <CornerDownRight size={11} />
+                            {tr("Sub-sessão de {title}", {
+                              title: parentTask.title,
+                            })}
+                          </button>
+                        ) : (
+                          <span className="badge">{tr("Sub-sessão")}</span>
+                        )}
+                        {task.orchestratorRole && (
+                          <span className="badge">{task.orchestratorRole}</span>
+                        )}
+                      </>
+                    );
+                  })()}
                   {task.parentId && (
                     <span className="badge">{tr("tarefa vinculada")}</span>
                   )}
@@ -1396,6 +1439,28 @@ export default function App() {
           <div className="title-actions">
             {task && view === "workspace" && (
               <>
+                {!task.orchestratorParentId && (
+                  <button
+                    className={`quiet compact ${task.orchestrator ? "toggled" : ""}`}
+                    aria-pressed={!!task.orchestrator}
+                    disabled={locked}
+                    title={
+                      task.orchestrator
+                        ? tr(
+                            "Modo Orquestrador ativo: esta conversa pode abrir e coordenar sub-sessões reais na barra lateral",
+                          )
+                        : tr(
+                            "Ativar Modo Orquestrador para esta conversa abrir e coordenar sub-sessões reais na barra lateral",
+                          )
+                    }
+                    onClick={() =>
+                      void run(() => patch({ orchestrator: !task.orchestrator }))
+                    }
+                  >
+                    <Network size={15} />
+                    <span>{tr("Orquestrador")}</span>
+                  </button>
+                )}
                 <button
                   className={`quiet compact ${hideContext ? "toggled" : ""}`}
                   aria-pressed={hideContext}
@@ -2018,6 +2083,29 @@ export default function App() {
                               <p className="help">
                                 {tr(
                                   "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes. Desmarcado: todo o trabalho fica nesta sessão.",
+                                )}
+                              </p>
+                            </div>
+                          )}
+                          {!task.orchestratorParentId && (
+                            <div>
+                              <label className="checkbox">
+                                <input
+                                  type="checkbox"
+                                  aria-label={tr("Modo Orquestrador")}
+                                  checked={!!task.orchestrator}
+                                  disabled={locked}
+                                  onChange={(e) =>
+                                    void run(() =>
+                                      patch({ orchestrator: e.target.checked }),
+                                    )
+                                  }
+                                />
+                                {tr("Modo Orquestrador")}
+                              </label>
+                              <p className="help">
+                                {tr(
+                                  "Permite que esta conversa abra, envie instruções, acompanhe e interrompa sub-sessões reais na barra lateral usando qualquer agente instalado (MCP codebit_orchestrator).",
                                 )}
                               </p>
                             </div>
@@ -3673,10 +3761,110 @@ function ago(iso: string) {
         month: "short",
       });
 }
+function TaskTree({
+  tasks,
+  search,
+  selectedId,
+  withDraft,
+  isOpen,
+  toggleSection,
+  onSelect,
+  onAction,
+}: {
+  tasks: Task[];
+  search: string;
+  selectedId: string;
+  withDraft: Set<string>;
+  isOpen: (key: string) => boolean;
+  toggleSection: (key: string) => void;
+  onSelect: (id: string) => void;
+  onAction: (task: Task, action?: string) => void;
+}) {
+  const q = search.trim().toLowerCase();
+  const visibleIds = new Set(tasks.map((t) => t.id));
+  const childrenByParent = new Map<string, Task[]>();
+  const roots: Task[] = [];
+  for (const t of tasks) {
+    if (t.orchestratorParentId && visibleIds.has(t.orchestratorParentId)) {
+      const list = childrenByParent.get(t.orchestratorParentId) ?? [];
+      list.push(t);
+      childrenByParent.set(t.orchestratorParentId, list);
+    } else {
+      roots.push(t);
+    }
+  }
+  const matches = (t: Task) =>
+    !q ||
+    t.title.toLowerCase().includes(q) ||
+    (t.orchestratorRole?.toLowerCase().includes(q) ?? false);
+
+  return (
+    <>
+      {roots.map((root) => {
+        const allChildren = childrenByParent.get(root.id) ?? [];
+        const shownChildren = q
+          ? matches(root)
+            ? allChildren
+            : allChildren.filter(matches)
+          : allChildren;
+        if (q && !matches(root) && shownChildren.length === 0) return null;
+        const hasChildSelected = allChildren.some((c) => c.id === selectedId);
+        const expanded =
+          allChildren.length > 0 &&
+          (!!q || hasChildSelected || isOpen(`orch:${root.id}`));
+        const activeChildCount = allChildren.filter(
+          (c) =>
+            ["running", "waiting", "queued"].includes(c.status) ||
+            !!c.background,
+        ).length;
+        const waitingChild = allChildren.some((c) => c.status === "waiting");
+        return (
+          <div className="task-group" key={root.id}>
+            <TaskItem
+              task={root}
+              selected={root.id === selectedId}
+              draft={withDraft.has(root.id)}
+              hasChildren={allChildren.length > 0}
+              expanded={expanded}
+              childCount={allChildren.length}
+              activeChildCount={activeChildCount}
+              waitingChild={waitingChild}
+              onToggleChildren={() => toggleSection(`orch:${root.id}`)}
+              onSelect={() => onSelect(root.id)}
+              onAction={onAction}
+            />
+            {expanded && shownChildren.length > 0 && (
+              <div className="task-children" role="group">
+                {shownChildren.map((child) => (
+                  <TaskItem
+                    key={child.id}
+                    task={child}
+                    child
+                    selected={child.id === selectedId}
+                    draft={withDraft.has(child.id)}
+                    onSelect={() => onSelect(child.id)}
+                    onAction={onAction}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
 function TaskItem({
   task,
   selected,
   draft,
+  child,
+  hasChildren,
+  expanded,
+  childCount = 0,
+  activeChildCount = 0,
+  waitingChild = false,
+  onToggleChildren,
   onSelect,
   onAction,
 }: {
@@ -3684,6 +3872,13 @@ function TaskItem({
   selected: boolean;
   // A message written and not sent yet.
   draft?: boolean;
+  child?: boolean;
+  hasChildren?: boolean;
+  expanded?: boolean;
+  childCount?: number;
+  activeChildCount?: number;
+  waitingChild?: boolean;
+  onToggleChildren?: () => void;
   onSelect: () => void;
   onAction: (task: Task, action?: string) => void;
 }) {
@@ -3692,7 +3887,7 @@ function TaskItem({
   const locked = busy || !!task.background;
   return (
     <div
-      className="task-row"
+      className={`task-row ${child ? "task-row-child" : ""}`}
       onContextMenu={(e) => {
         e.preventDefault();
         void api<string | undefined>("task.menu", { id: task.id }).then(
@@ -3700,9 +3895,26 @@ function TaskItem({
         );
       }}
     >
+      {hasChildren && onToggleChildren && (
+        <button
+          type="button"
+          className="task-branch-toggle"
+          aria-expanded={expanded}
+          title={expanded ? tr("Recolher sub-sessões") : tr("Expandir sub-sessões")}
+          aria-label={
+            expanded ? tr("Recolher sub-sessões") : tr("Expandir sub-sessões")
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleChildren();
+          }}
+        >
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </button>
+      )}
       <button
-        className={`task-item ${selected ? "selected" : ""}`}
-        title={`${task.title} · ${agentNames[task.agent]} · ${tr(statusNames[task.status])}`}
+        className={`task-item ${selected ? "selected" : ""} ${child ? "task-item-child" : ""} ${hasChildren ? "has-children" : ""}`}
+        title={`${task.title}${task.orchestratorRole ? ` (${task.orchestratorRole})` : ""} · ${agentNames[task.agent]} · ${tr(statusNames[task.status])}`}
         onClick={onSelect}
         draggable
         onDragStart={(e) => {
@@ -3712,6 +3924,19 @@ function TaskItem({
       >
         <AgentMark agent={task.agent} />
         <span className="task-title">{task.title}</span>
+        {task.orchestrator && (
+          <span
+            className={`task-orch-pill ${activeChildCount > 0 ? "active" : ""} ${waitingChild ? "waiting" : ""}`}
+            title={
+              childCount > 0
+                ? tr("Orquestrador · {count} sub-sessões", { count: childCount })
+                : tr("Modo Orquestrador")
+            }
+          >
+            <Network size={10} aria-hidden />
+            {childCount > 0 && <span>{childCount}</span>}
+          </span>
+        )}
         {draft && (
           <span className="task-draft" title={tr("Mensagem não enviada")}>
             <Pencil size={11} aria-hidden />
@@ -3720,6 +3945,12 @@ function TaskItem({
         {flagged ? (
           <span
             className={`status-dot ${task.status === "waiting" ? "amber" : task.status === "failed" ? "red" : task.status === "interrupted" ? "muted-dot" : "pulse"}`}
+            aria-hidden
+          />
+        ) : !expanded && activeChildCount > 0 ? (
+          <span
+            className={`status-dot ${waitingChild ? "amber" : "pulse"}`}
+            title={tr("{count} sub-sessões ativas", { count: activeChildCount })}
             aria-hidden
           />
         ) : (

@@ -49,6 +49,11 @@ import type { RequestPrompt, SocialPreview } from "../shared/types";
 import type { SocialService } from "./social";
 import { discordReply, type DiscordService } from "./discord";
 import { discordRisk } from "./discord-tools";
+import {
+  executeOrchestratorTool,
+  orchestratorPromptNotes,
+  type OrchestratorToolName,
+} from "./orchestrator";
 import type { SecretVault } from "./secrets";
 import { Store } from "./store";
 import { discover, checkAuth, readVersion } from "./discovery";
@@ -448,12 +453,20 @@ export class Runtime {
         t.effort = "";
       }
     }
+    if (patch.orchestrator && old.orchestratorParentId) {
+      throw new Error(
+        "Sub-sessões não podem ativar o modo Orquestrador.",
+      );
+    }
     if (
-      patch.skillIds !== undefined &&
-      JSON.stringify(patch.skillIds) !== JSON.stringify(old.skillIds)
+      (patch.skillIds !== undefined &&
+        JSON.stringify(patch.skillIds) !== JSON.stringify(old.skillIds)) ||
+      (patch.orchestrator !== undefined &&
+        !!patch.orchestrator !== !!old.orchestrator)
     ) {
       if ((patch.skillIds as any) === null) delete t.skillIds;
-      // Refresh standby session so updated skill permissions apply next turn.
+      if (patch.orchestrator === false) delete t.orchestrator;
+      // Refresh standby session so updated skill/orchestrator MCPs apply next turn.
       const standby = this.sessions.get(id);
       if (standby && !this.busyTask(id)) {
         this.sessions.delete(id);
@@ -488,10 +501,17 @@ export class Runtime {
     projectId?: string;
     title: string;
     agent: AgentId;
+    model?: string;
+    effort?: string;
+    mode?: Task["mode"];
     worktree?: boolean;
     gamingBenchBatch?: Task["gamingBenchBatch"];
     skillIds?: string[];
     skillTestId?: string;
+    orchestrator?: boolean;
+    orchestratorParentId?: string;
+    orchestratorRole?: string;
+    nativeSubagents?: boolean;
     parentId?: string;
     // An existing folder, for a saved prompt's run kept as a conversation.
     cwd?: string;
@@ -515,11 +535,11 @@ export class Runtime {
       projectId: p?.id ?? "",
       title: input.title || "Nova tarefa",
       agent: input.agent,
-      model: this.store.settings().defaultModels[input.agent],
-      effort: "",
+      model: input.model ?? this.store.settings().defaultModels[input.agent],
+      effort: input.effort ?? "",
       cwd,
       worktree: !!input.worktree,
-      mode: this.store.settings().defaultMode ?? "bypass",
+      mode: input.mode ?? this.store.settings().defaultMode ?? "bypass",
       status: "idle",
       archived: false,
       createdAt: now,
@@ -529,6 +549,18 @@ export class Runtime {
       gamingBenchBatch: input.gamingBenchBatch,
       ...(input.skillIds !== undefined ? { skillIds: input.skillIds } : {}),
       ...(input.skillTestId ? { skillTestId: input.skillTestId } : {}),
+      ...(input.orchestrator && !input.orchestratorParentId
+        ? { orchestrator: true }
+        : {}),
+      ...(input.orchestratorParentId
+        ? { orchestratorParentId: input.orchestratorParentId }
+        : {}),
+      ...(input.orchestratorRole
+        ? { orchestratorRole: input.orchestratorRole }
+        : {}),
+      ...(input.nativeSubagents !== undefined
+        ? { nativeSubagents: input.nativeSubagents }
+        : {}),
     };
     this.store.put("task", task);
     this.refresh();
@@ -956,6 +988,9 @@ export class Runtime {
         ...(activeSkills.length
           ? { codebit_skills: this.bridgeConfig(task.id, "skills") }
           : {}),
+        ...(task.orchestrator && !task.orchestratorParentId
+          ? { codebit_orchestrator: this.bridgeConfig(task.id, "orchestrator") }
+          : {}),
         ...(task.projectId && this.social?.accounts(task.projectId).length
           ? { codebit_social: this.bridgeConfig(task.id, "social") }
           : {}),
@@ -1312,6 +1347,7 @@ export class Runtime {
       this.store.settings().guidelines,
       this.secrets?.notes(task.agent, env),
       mcp.codebit_skills ? this.skills.promptCatalog(task) : undefined,
+      mcp.codebit_orchestrator ? orchestratorPromptNotes(this.agents) : undefined,
       extra.instructions,
     ]
       .filter((s) => s?.trim())
@@ -1911,6 +1947,14 @@ export class Runtime {
     for (const review of this.reviewHistory(id)) this.store.delete("review", review.id);
     this.store.delete("retired-agent-config", id);
     for (const run of this.store.all<{ id: string; taskId: string }>("coordination").filter(r => r.taskId === id)) this.store.delete("coordination", run.id);
+    // Detach child sessions so deleting an orchestrator never orphans them out of the sidebar.
+    for (const child of this.store
+      .all<Task>("task")
+      .filter((t) => t.orchestratorParentId === id)) {
+      const next = { ...child };
+      delete next.orchestratorParentId;
+      this.store.put("task", next);
+    }
     this.store.delete("task", id);
     this.calls.delete(id);
     this.assistantIds.delete(id);
@@ -2667,6 +2711,53 @@ export class Runtime {
       return reply(file);
     }
     throw new Error("Ferramenta de skills desconhecida.");
+  }
+  // The codebit_orchestrator tools: spawn and coordinate real child sessions
+  // nested under an orchestrator conversation (depth = 1, no recursion).
+  async orchestratorTool(
+    taskId: string,
+    call: { tool: OrchestratorToolName; args: any },
+  ) {
+    return executeOrchestratorTool(
+      {
+        task: (id) => this.task(id),
+        childrenOf: (parentId) =>
+          this.store
+            .all<Task>("task")
+            .filter((t) => t.orchestratorParentId === parentId),
+        entries: (id) => this.store.entries(id),
+        openRequests: (id) => this.store.openRequests(id),
+        agents: () => this.agents,
+        spawnChild: async (parent, opts) => {
+          const child = await this.createTask({
+            projectId: parent.projectId || undefined,
+            cwd: parent.projectId ? undefined : parent.cwd,
+            title: opts.title,
+            agent: opts.agent,
+            model: opts.model,
+            effort: opts.effort,
+            mode: opts.mode ?? parent.mode,
+            worktree: !!opts.worktree,
+            skillIds: opts.skillIds,
+            orchestratorParentId: parent.id,
+            orchestratorRole: opts.role,
+            nativeSubagents: false,
+          });
+          if (opts.model !== undefined || opts.effort !== undefined) {
+            return this.updateTask(child.id, {
+              ...(opts.model !== undefined ? { model: opts.model } : {}),
+              ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
+            });
+          }
+          return child;
+        },
+        send: (id, text) => this.send(id, text),
+        interrupt: (id) => this.interrupt(id),
+        isParentBusy: (parentId) => this.busyTask(parentId),
+      },
+      taskId,
+      call,
+    );
   }
   // The codebit_discord tools. Reads go ahead; changes stop in Plan (in
   // Execute the CLI asks before each MCP call); deleting, banning, kicking,

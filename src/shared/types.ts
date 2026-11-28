@@ -235,6 +235,12 @@ export interface Task {
   skillIds?: string[];
   // Set for A/B tasks created by Skill Tester so they stay out of the main sidebar.
   skillTestId?: string;
+  // Orchestrator mode: main conversation can spawn and coordinate real child tasks.
+  orchestrator?: boolean;
+  // Parent orchestrator task that spawned this child session (shown nested in sidebar).
+  orchestratorParentId?: string;
+  // Optional short role label assigned by the orchestrator (e.g. "Construtor", "Revisor").
+  orchestratorRole?: string;
   parentId?: string;
   gamingBenchBatch?: {
     id: string;

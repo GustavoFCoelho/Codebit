@@ -212,6 +212,84 @@
   background: var(--green);
   border-radius: 2px;
 }
+.task-group {
+  display: flex;
+  flex-direction: column;
+}
+.task-branch-toggle {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+.task-branch-toggle:hover {
+  color: var(--text);
+  background: var(--hover-strong);
+}
+.project.conversations .task-item.has-children {
+  padding-left: 26px;
+}
+.task-children {
+  margin-left: 22px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.project.conversations .task-children {
+  margin-left: 14px;
+}
+.task-item.task-item-child {
+  padding: 6px 10px 6px 10px;
+  font-size: 11.5px;
+  gap: 7px;
+}
+.task-orch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--green-text);
+  background: var(--green-bg);
+  border: 1px solid var(--green-border, #2e6b4f55);
+  flex-shrink: 0;
+}
+.task-orch-pill.waiting {
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-color: var(--amber-border);
+}
+.orchestrator-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--green-text);
+  background: var(--green-bg);
+}
+.orchestrator-parent-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+.orchestrator-parent-link:hover {
+  color: var(--text);
+  border-color: var(--green);
+}
 .sidebar-bottom {
   padding: 8px 8px 0;
   border-top: 1px solid var(--border);

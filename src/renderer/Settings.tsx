@@ -1376,6 +1376,17 @@ export function SettingsView({
               <span className="badge success">Integrado</span>
             </div>
             <div className="extension-row">
+              <Layers size={20} />
+              <div>
+                <strong>codebit_orchestrator</strong>
+                <small>
+                  Orquestração de sub-sessões reais na barra lateral · oferecida
+                  apenas nas conversas com Modo Orquestrador ativado
+                </small>
+              </div>
+              <span className="badge success">Integrado</span>
+            </div>
+            <div className="extension-row">
               <Share2 size={19} />
               <div>
                 <strong>codebit_social</strong>

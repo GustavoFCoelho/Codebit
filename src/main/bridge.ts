@@ -2,11 +2,22 @@ import { createServer, type Server } from "node:http";
 import { randomBytes } from "node:crypto";
 import type { Runtime } from "./runtime";
 import { discordToolNames } from "./discord-tools";
+import { validateOrchestratorCall } from "./orchestrator";
 // hook: Antigravity CLI's tool hook, keyed by session instead of task.
-export type BridgeKind = "images" | "social" | "discord" | "skills" | "hook";
+export type BridgeKind =
+  | "images"
+  | "social"
+  | "discord"
+  | "skills"
+  | "orchestrator"
+  | "hook";
 const socialTools = ["social_accounts", "instagram_publish", "linkedin_publish", "patreon_publish"];
 const skillTools = ["skills_list", "skill_read", "skill_file"];
 function validate(kind: BridgeKind, args: any) {
+  if (kind === "orchestrator") {
+    validateOrchestratorCall(args);
+    return;
+  }
   if (kind === "skills") {
     const a = args?.args ?? {};
     if (
@@ -123,9 +134,11 @@ export class ImageBridge {
                 ? await runtime.discordTool(grant.taskId, args)
                 : grant.kind === "skills"
                   ? await runtime.skillsTool(grant.taskId, args)
-                  : grant.kind === "hook"
-                    ? await runtime.hookTool(grant.taskId, args)
-                    : (() => { throw new Error("Ferramenta removida."); })();
+                  : grant.kind === "orchestrator"
+                    ? await runtime.orchestratorTool(grant.taskId, args)
+                    : grant.kind === "hook"
+                      ? await runtime.hookTool(grant.taskId, args)
+                      : (() => { throw new Error("Ferramenta removida."); })();
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -149,7 +162,12 @@ export class ImageBridge {
     kind: BridgeKind = "images",
     env: Record<string, string> = {},
   ) {
-    if (!["images", "social", "discord", "skills", "hook"].includes(kind)) throw new Error("Ferramenta removida.");
+    if (
+      !["images", "social", "discord", "skills", "orchestrator", "hook"].includes(
+        kind,
+      )
+    )
+      throw new Error("Ferramenta removida.");
     for (const [key, grant] of this.tokens)
       if (grant.taskId === taskId && grant.kind === kind)
         this.tokens.delete(key);

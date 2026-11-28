@@ -138,8 +138,11 @@ export function codebitInstructions(
     (mcp.codebit_skills
       ? " Esta tarefa tem skills gerenciadas pelo Codebit via MCP codebit_skills (skills_list, skill_read, skill_file). Leia uma skill sob demanda apenas quando ela ajudar na tarefa atual; a pasta da skill é somente leitura."
       : "") +
+    (mcp.codebit_orchestrator
+      ? " Esta conversa está em Modo Orquestrador via MCP codebit_orchestrator (session_spawn, session_send, session_status, session_read, session_wait, session_stop). Abra e coordene sub-sessões reais do Codebit por este MCP em vez de lançar CLIs pelo terminal."
+      : "") +
     guidelinesText(guidelines) +
-    (delegation ? "" : singleAgentInstructions())
+    (delegation || mcp.codebit_orchestrator ? "" : singleAgentInstructions())
   );
 }
 // For conversations where the user turned the CLI's own sub-agents off, and
@@ -183,10 +186,11 @@ export function mcpFor(
         "codebit_social",
         "codebit_discord",
         "codebit_skills",
+        "codebit_orchestrator",
       ].includes(name)
     )
       throw new Error(
-        "Os nomes images, social, discord e skills são reservados.",
+        "Os nomes images, social, discord, skills e orchestrator são reservados.",
       );
     if (c.transport === "stdio")
       servers[name] = {

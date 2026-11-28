@@ -3,13 +3,20 @@ import { appVersion } from "../shared/types";
 import { answerHook } from "./agy-hook";
 import { postBridge } from "./bridge-client";
 import { discordTools } from "./discord-tools";
+import { orchestratorTools } from "./orchestrator";
 const send = (id: any, result: any) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
-if (process.env.CODEBIT_TOOLS && !["images", "social", "discord", "skills", "hook"].includes(process.env.CODEBIT_TOOLS))
+if (
+  process.env.CODEBIT_TOOLS &&
+  !["images", "social", "discord", "skills", "orchestrator", "hook"].includes(
+    process.env.CODEBIT_TOOLS,
+  )
+)
   throw new Error("Esta ferramenta interna foi removida do Codebit.");
 const social = process.env.CODEBIT_TOOLS === "social";
 const discord = process.env.CODEBIT_TOOLS === "discord";
 const skills = process.env.CODEBIT_TOOLS === "skills";
+const orchestrator = process.env.CODEBIT_TOOLS === "orchestrator";
 const imageList = {
   type: "array",
   maxItems: 10,
@@ -171,7 +178,9 @@ const tools = discord
     ? socialTools
     : skills
       ? skillTools
-      : [
+      : orchestrator
+        ? orchestratorTools
+        : [
         {
           name: "generate_image",
           description:
@@ -242,7 +251,9 @@ input?.on("line", async (line) => {
               ? "codebit-social"
               : skills
                 ? "codebit-skills"
-                : "codebit-images",
+                : orchestrator
+                  ? "codebit-orchestrator"
+                  : "codebit-images",
           version: appVersion,
         },
       });
@@ -252,14 +263,14 @@ input?.on("line", async (line) => {
       if (!tools.some((t) => t.name === msg.params.name))
         throw new Error("Ferramenta desconhecida.");
       const args = msg.params.arguments;
-      if (social || discord || skills) {
+      if (social || discord || skills || orchestrator) {
         const { ok, data } = await postBridge(
           process.env.CODEBIT_TOOL_URL!,
           process.env.CODEBIT_TOOL_TOKEN,
           JSON.stringify({ tool: msg.params.name, args: args ?? {} }),
           // The user approves each post and each risky Discord action,
-          // which can take a while.
-          skills ? 30_000 : 3_600_000,
+          // which can take a while; session_wait caps at 120s.
+          skills ? 30_000 : orchestrator ? 180_000 : 3_600_000,
         );
         if (!ok) throw new Error(data.error || "O Codebit recusou o pedido.");
         send(msg.id, data);

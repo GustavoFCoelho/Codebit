@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Store } from "../src/main/store";
 import { Runtime } from "../src/main/runtime";
@@ -51,6 +51,7 @@ beforeEach(() => {
   vi.mocked(readVersion).mockReset();
 });
 async function runtime() {
+  await mkdir(resolve(".codebit-test"), { recursive: true });
   const root = await mkdtemp(resolve(".codebit-test", "catalog-"));
   const store = new Store(root);
   const rt = new Runtime(

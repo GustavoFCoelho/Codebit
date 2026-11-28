@@ -763,4 +763,19 @@ export const en: Record<string, string> = {
   "Codebit registrado para imagens. Se o Windows ainda abrir outro aplicativo, clique com o botão direito em uma imagem e escolha Abrir com → Codebit → Sempre.":
     "Codebit registered for image files. If Windows still opens another app, right-click an image and choose Open with → Codebit → Always.",
   "Abrir imagens no Codebit por padrão": "Open images in Codebit by default",
+  Orquestrador: "Orchestrator",
+  "Modo Orquestrador": "Orchestrator mode",
+  "Sub-sessão": "Sub-session",
+  "Sub-sessão de {title}": "Sub-session of {title}",
+  "Voltar para a conversa orquestradora": "Back to orchestrator conversation",
+  "Modo Orquestrador ativo: esta conversa pode abrir e coordenar sub-sessões reais na barra lateral":
+    "Orchestrator mode active: this conversation can spawn and coordinate real sub-sessions in the sidebar",
+  "Ativar Modo Orquestrador para esta conversa abrir e coordenar sub-sessões reais na barra lateral":
+    "Enable Orchestrator mode so this conversation can spawn and coordinate real sub-sessions in the sidebar",
+  "Permite que esta conversa abra, envie instruções, acompanhe e interrompa sub-sessões reais na barra lateral usando qualquer agente instalado (MCP codebit_orchestrator).":
+    "Allows this conversation to spawn, message, monitor and stop real sub-sessions in the sidebar using any installed agent (codebit_orchestrator MCP).",
+  "Recolher sub-sessões": "Collapse sub-sessions",
+  "Expandir sub-sessões": "Expand sub-sessions",
+  "Orquestrador · {count} sub-sessões": "Orchestrator · {count} sub-sessions",
+  "{count} sub-sessões ativas": "{count} active sub-sessions",
 };
