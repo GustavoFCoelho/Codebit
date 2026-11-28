@@ -305,7 +305,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     emit,
   });
   runtime.browser = browser;
-  const studio = new StudioService(store, runtime, emit);
+  const studio = new StudioService(store, runtime, emit, { crypto });
 
   const rpc = createRpcHandler({
     mode: "headless",

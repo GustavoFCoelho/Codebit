@@ -210,7 +210,9 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       emit,
     });
     runtime.browser = browser;
-    studio = new StudioService(store, runtime, emit);
+    studio = new StudioService(store, runtime, emit, {
+      crypto: electronCrypto,
+    });
     const renew = () =>
       void social
         .renewDue()

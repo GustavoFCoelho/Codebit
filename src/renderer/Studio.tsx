@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   BookOpen,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  ExternalLink,
   Film,
   FolderInput,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Layers,
   LayoutDashboard,
   LoaderCircle,
@@ -26,6 +30,7 @@ import {
   Square,
   Star,
   Trash2,
+  Upload,
   Video,
   X,
   Zap,
@@ -33,6 +38,7 @@ import {
 import type { Snapshot } from "../shared/types";
 import { agentNames } from "../shared/types";
 import type {
+  StudioAccount,
   StudioChannel,
   StudioEpisode,
   StudioEpisodeFile,
@@ -148,6 +154,13 @@ export function StudioView({
   const [radarManualTitle, setRadarManualTitle] = useState("");
   const [radarManualUrl, setRadarManualUrl] = useState("");
 
+  // Config-only import & auto-publish state
+  const configFileRef = useRef<HTMLInputElement>(null);
+  const [studioNotice, setStudioNotice] = useState("");
+  const [testingAccountId, setTestingAccountId] = useState("");
+  const [publishingEp, setPublishingEp] = useState(false);
+  const [pubAccountId, setPubAccountId] = useState("");
+
   async function refreshStudio() {
     const next = await api<StudioState>("studio.state");
     setState(next);
@@ -162,6 +175,11 @@ export function StudioView({
   }, []);
 
   const channels = state?.channels ?? [];
+  const accounts = state?.accounts ?? [];
+  const youtubeAccounts = useMemo(
+    () => accounts.filter((a) => a.platform === "youtube"),
+    [accounts],
+  );
   const seriesList = state?.series ?? [];
   const episodes = state?.episodes ?? [];
   const radarItems = state?.radar ?? [];
@@ -197,6 +215,25 @@ export function StudioView({
         : undefined,
     [seriesList, selectedEp],
   );
+
+  const selectedEpChannel = useMemo(
+    () =>
+      selectedEp
+        ? channels.find((c) => c.id === selectedEp.channelId)
+        : undefined,
+    [channels, selectedEp],
+  );
+
+  useEffect(() => {
+    const linked = selectedEpChannel?.accounts?.youtube;
+    if (linked && youtubeAccounts.some((a) => a.id === linked)) {
+      setPubAccountId(linked);
+    } else if (youtubeAccounts.length === 1) {
+      setPubAccountId(youtubeAccounts[0].id);
+    } else if (!youtubeAccounts.some((a) => a.id === pubAccountId)) {
+      setPubAccountId("");
+    }
+  }, [selectedEp?.id, selectedEpChannel?.accounts?.youtube, youtubeAccounts]);
 
   const activeBibleSeries = useMemo(
     () =>
@@ -400,6 +437,83 @@ export function StudioView({
     await refreshStudio();
   }
 
+  async function handleImportConfigFile(
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const json = await file.text();
+    const res = await run(() =>
+      api<{
+        channelsImported: number;
+        accountsImported: number;
+        linkedChannels: number;
+      }>("studio.config.import", { json }),
+    );
+    if (res) {
+      setStudioNotice(
+        tr(
+          "Configuração importada: {channels} canais e {accounts} contas conectadas ({linked} vinculadas).",
+          {
+            channels: res.channelsImported,
+            accounts: res.accountsImported,
+            linked: res.linkedChannels,
+          },
+        ),
+      );
+      await refreshStudio();
+    }
+  }
+
+  async function testConnectedAccount(account: StudioAccount) {
+    setTestingAccountId(account.id);
+    try {
+      const res = await run(() =>
+        api<{ ok: true; account: StudioAccount }>("studio.account.test", {
+          id: account.id,
+        }),
+      );
+      if (res?.ok) {
+        setStudioNotice(
+          tr("Login validado com sucesso: {name}", { name: account.name }),
+        );
+      }
+      await refreshStudio();
+    } finally {
+      setTestingAccountId("");
+    }
+  }
+
+  async function publishSelectedEpisode() {
+    if (!selectedEp || !pubDraft) return;
+    setPublishingEp(true);
+    try {
+      await savePublishPackage();
+      const res = await run(() =>
+        api<{
+          result: { url: string; scheduledAt?: string };
+          episode: StudioEpisode;
+        }>("studio.episode.publish", {
+          id: selectedEp.id,
+          accountId: pubAccountId || undefined,
+          scheduledAt: pubDraft.scheduledAt?.trim() || undefined,
+          visibility: pubDraft.visibility || "private",
+        }),
+      );
+      if (res?.result?.url) {
+        setStudioNotice(
+          res.result.scheduledAt
+            ? tr("Vídeo agendado no YouTube: {url}", { url: res.result.url })
+            : tr("Vídeo enviado ao YouTube: {url}", { url: res.result.url }),
+        );
+        await refreshStudio();
+      }
+    } finally {
+      setPublishingEp(false);
+    }
+  }
+
   async function togglePlatform(platform: StudioPlatform) {
     if (!pubDraft) return;
     const has = pubDraft.platforms.includes(platform);
@@ -447,6 +561,13 @@ export function StudioView({
 
   return (
     <div className="studio-shell">
+      <input
+        ref={configFileRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: "none" }}
+        onChange={(e) => void handleImportConfigFile(e)}
+      />
       <div className="studio-topbar">
         <div className="studio-channels" role="tablist" aria-label={tr("Canais")}>
           <button
@@ -488,6 +609,17 @@ export function StudioView({
         </div>
 
         <div className="studio-top-actions">
+          <button
+            type="button"
+            className="quiet compact"
+            title={tr(
+              "Importar arquivo JSON de canais e contas do Quadro (sem catálogo)",
+            )}
+            onClick={() => configFileRef.current?.click()}
+          >
+            <Upload size={14} />
+            {tr("Importar Config")}
+          </button>
           <button
             type="button"
             className="quiet compact"
@@ -594,6 +726,21 @@ export function StudioView({
         </div>
       </div>
 
+      {studioNotice && (
+        <div className="studio-notice" role="status">
+          <CheckCircle2 size={14} />
+          <span>{studioNotice}</span>
+          <button
+            type="button"
+            className="icon"
+            title={tr("Fechar aviso")}
+            onClick={() => setStudioNotice("")}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       {!channels.length ? (
         <div className="studio-onboarding">
           <div className="studio-onboarding-card">
@@ -605,7 +752,15 @@ export function StudioView({
               )}
             </p>
             <div className="button-row">
-              <button type="button" className="primary" onClick={openNewChannel}>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => configFileRef.current?.click()}
+              >
+                <Upload size={16} />
+                {tr("Importar Config (Canais/Envio)…")}
+              </button>
+              <button type="button" className="quiet" onClick={openNewChannel}>
                 <Plus size={16} />
                 {tr("Criar primeiro canal")}
               </button>
@@ -633,6 +788,10 @@ export function StudioView({
       ) : tab === "painel" ? (
         <div className="studio-body studio-dashboard">
           <div className="studio-kpis">
+            <div className="studio-kpi green">
+              <span>{tr("Contas conectadas")}</span>
+              <strong>{accounts.length}</strong>
+            </div>
             <div className="studio-kpi">
               <span>{tr("Produzindo")}</span>
               <strong>{kpis.producao}</strong>
@@ -1355,10 +1514,82 @@ export function StudioView({
                           </select>
                         </label>
                       </div>
+                      <div className="studio-field-row">
+                        <label>
+                          {tr("Conta YouTube (envio automático)")}
+                          <select
+                            value={pubAccountId}
+                            onChange={(e) => setPubAccountId(e.target.value)}
+                          >
+                            <option value="">
+                              {tr("Selecione uma conta conectada")}
+                            </option>
+                            {youtubeAccounts.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.name}
+                                {acc.tokenExpired
+                                  ? ` (${tr("Login vencido")})`
+                                  : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          {tr("Visibilidade")}
+                          <select
+                            value={pubDraft.visibility || "private"}
+                            onChange={(e) =>
+                              setPubDraft({
+                                ...pubDraft,
+                                visibility: e.target.value as
+                                  | "public"
+                                  | "unlisted"
+                                  | "private",
+                              })
+                            }
+                          >
+                            <option value="private">{tr("Privado")}</option>
+                            <option value="unlisted">
+                              {tr("Não listado")}
+                            </option>
+                            <option value="public">{tr("Público")}</option>
+                          </select>
+                        </label>
+                      </div>
                       <div className="studio-row-btns">
                         <button
                           type="button"
                           className="primary compact"
+                          disabled={
+                            publishingEp ||
+                            !pubAccountId ||
+                            !(pubDraft.videoFile || selectedEp.videoFile)
+                          }
+                          title={
+                            !pubAccountId
+                              ? tr(
+                                  "Importe a configuração do Quadro para conectar uma conta do YouTube",
+                                )
+                              : !(pubDraft.videoFile || selectedEp.videoFile)
+                                ? tr("Selecione um vídeo final antes de enviar")
+                                : undefined
+                          }
+                          onClick={() => void publishSelectedEpisode()}
+                        >
+                          {publishingEp ? (
+                            <LoaderCircle size={13} className="spin" />
+                          ) : (
+                            <Send size={13} />
+                          )}
+                          {publishingEp
+                            ? tr("Enviando…")
+                            : pubDraft.scheduledAt?.trim()
+                              ? tr("Agendar no YouTube")
+                              : tr("Enviar ao YouTube")}
+                        </button>
+                        <button
+                          type="button"
+                          className="quiet compact"
                           onClick={() => void savePublishPackage()}
                         >
                           <Save size={13} />
@@ -1375,6 +1606,22 @@ export function StudioView({
                           YouTube Studio
                         </button>
                       </div>
+                      {pubDraft.publishedUrl && (
+                        <div className="studio-published-link">
+                          <CheckCircle2 size={13} />
+                          <span>{tr("Publicado no YouTube:")}</span>
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() =>
+                              onOpenBrowserUrl(pubDraft.publishedUrl!)
+                            }
+                          >
+                            <ExternalLink size={12} />
+                            {pubDraft.publishedUrl}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1588,6 +1835,103 @@ export function StudioView({
         </div>
       ) : tab === "agenda" ? (
         <div className="studio-body">
+          <div className="studio-card">
+            <div className="studio-card-head">
+              <div className="studio-row-btns">
+                <KeyRound size={14} />
+                <strong>{tr("Contas conectadas (Envio automático)")}</strong>
+                <span className="count">{accounts.length}</span>
+              </div>
+              <button
+                type="button"
+                className="quiet compact"
+                onClick={() => configFileRef.current?.click()}
+              >
+                <Upload size={13} />
+                {tr("Importar Config")}
+              </button>
+            </div>
+            {!accounts.length ? (
+              <p className="help">
+                {tr(
+                  "Nenhuma conta conectada ainda. Clique em Importar Config para trazer os canais e logins OAuth do Quadro (os tokens ficam cifrados).",
+                )}
+              </p>
+            ) : (
+              <div className="studio-accounts-list">
+                {accounts.map((acc) => {
+                  const linkedNames = channels
+                    .filter((ch) => ch.accounts?.[acc.platform] === acc.id)
+                    .map((ch) => ch.name);
+                  const testing = testingAccountId === acc.id;
+                  return (
+                    <div key={acc.id} className="studio-account-row">
+                      <div className="studio-schedule-info">
+                        <div className="studio-row-btns">
+                          <span className="badge">
+                            {acc.platform === "youtube"
+                              ? "YouTube"
+                              : acc.platform === "instagram"
+                                ? "Instagram"
+                                : "TikTok"}
+                          </span>
+                          <strong>{acc.name}</strong>
+                          <span
+                            className={`studio-acc-status ${acc.tokenExpired ? "expired" : "ok"}`}
+                          >
+                            {acc.tokenExpired ? (
+                              <>
+                                <AlertTriangle size={11} />
+                                {tr("Login vencido")}
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 size={11} />
+                                {tr("Conectada")}
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <small>
+                          {linkedNames.length
+                            ? linkedNames.join(" · ")
+                            : tr("Sem canal vinculado")}
+                        </small>
+                      </div>
+                      <div className="studio-row-btns">
+                        <button
+                          type="button"
+                          className="quiet compact"
+                          disabled={testing}
+                          onClick={() => void testConnectedAccount(acc)}
+                        >
+                          {testing ? (
+                            <LoaderCircle size={12} className="spin" />
+                          ) : (
+                            <RefreshCw size={12} />
+                          )}
+                          {tr("Testar login")}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon danger-icon"
+                          title={tr("Remover conta")}
+                          onClick={() =>
+                            void run(() =>
+                              api("studio.account.remove", { id: acc.id }),
+                            ).then(refreshStudio)
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="studio-card">
             <div className="studio-card-head">
               <strong>{tr("Fila de publicação e agenda")}</strong>

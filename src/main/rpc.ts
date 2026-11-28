@@ -209,6 +209,9 @@ export const rpcMethods = new Set([
   "browser.stream",
   "studio.state",
   "studio.importWorkspace",
+  "studio.config.import",
+  "studio.account.test",
+  "studio.account.remove",
   "studio.channel.save",
   "studio.channel.delete",
   "studio.series.save",
@@ -223,6 +226,7 @@ export const rpcMethods = new Set([
   "studio.episode.openChat",
   "studio.episode.startPilot",
   "studio.episode.stopPilot",
+  "studio.episode.publish",
   "studio.radar.add",
   "studio.radar.update",
   "studio.radar.remove",
@@ -1775,6 +1779,121 @@ export function createRpcHandler(ctx: RpcContext) {
         }
         return ctx.studio.importWorkspace(target);
       }
+      case "studio.config.import": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        let rawJson = "";
+        if (typeof args?.json === "string" && args.json.trim()) {
+          rawJson = z
+            .string()
+            .min(2)
+            .max(5 * 1024 * 1024)
+            .parse(args.json);
+        } else if (typeof args?.path === "string" && args.path.trim()) {
+          const filePath = z.string().min(1).max(2000).parse(args.path.trim());
+          rawJson = await readFile(filePath, "utf8");
+        } else {
+          throw new Error("Envie o conteúdo JSON da configuração do Quadro.");
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawJson.replace(/^\uFEFF/, ""));
+        } catch {
+          throw new Error("O arquivo selecionado não é um JSON válido.");
+        }
+        const optStr = (max = 2000) =>
+          z
+            .string()
+            .max(max)
+            .nullish()
+            .transform((v) => v ?? undefined);
+        const secretSchema = z.discriminatedUnion("platform", [
+          z.object({
+            platform: z.literal("youtube"),
+            clientId: z.string().min(1).max(1000),
+            clientSecret: z.string().min(1).max(1000),
+            refreshToken: z.string().min(1).max(4000),
+            tokenUri: optStr(500),
+            channelId: optStr(200),
+          }),
+          z.object({
+            platform: z.literal("instagram"),
+            accessToken: z.string().min(1).max(4000),
+            igUserId: z.string().min(1).max(200),
+          }),
+          z.object({
+            platform: z.literal("tiktok"),
+            accessToken: optStr(4000),
+            refreshToken: z.string().min(1).max(4000),
+            clientKey: optStr(500),
+            clientSecret: optStr(1000),
+          }),
+        ]);
+        const bundleObj =
+          parsed && typeof parsed === "object"
+            ? {
+                ...(parsed as Record<string, unknown>),
+                channels: Array.isArray((parsed as any).channels)
+                  ? (parsed as any).channels
+                  : (parsed as any).channels
+                    ? [(parsed as any).channels]
+                    : [],
+                accounts: Array.isArray((parsed as any).accounts)
+                  ? (parsed as any).accounts
+                  : (parsed as any).accounts
+                    ? [(parsed as any).accounts]
+                    : [],
+              }
+            : parsed;
+        const bundle = z
+          .object({
+            version: z.literal(1),
+            exportedAt: optStr(100).transform((v) => v ?? new Date().toISOString()),
+            channels: z
+              .array(
+                z.object({
+                  id: optStr(200).transform((v) => v ?? ""),
+                  name: z.string().trim().min(1).max(150),
+                  handle: optStr(120),
+                  language: optStr(20),
+                  color: optStr(30),
+                  rules: optStr(10000),
+                  scheduleHint: optStr(200),
+                  accounts: z
+                    .object({
+                      youtube: optStr(200),
+                      instagram: optStr(200),
+                      tiktok: optStr(200),
+                    })
+                    .nullish()
+                    .transform((v) => v ?? undefined),
+                }),
+              )
+              .max(200),
+            accounts: z
+              .array(
+                z.object({
+                  id: z.string().trim().min(1).max(200),
+                  platform: z.enum(["youtube", "instagram", "tiktok"]),
+                  name: z.string().trim().min(1).max(150),
+                  channelExternalId: optStr(200),
+                  originName: optStr(200),
+                  secret: secretSchema,
+                }),
+              )
+              .max(200),
+          })
+          .parse(bundleObj);
+        return ctx.studio.importQuadroConfig(bundle);
+      }
+      case "studio.account.test":
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        return ctx.studio.testAccount(id.parse(args.id));
+      case "studio.account.remove":
+        if (!ctx.studio) return;
+        ctx.studio.removeAccount(id.parse(args.id));
+        return;
       case "studio.channel.save": {
         if (!ctx.studio)
           throw new Error("Estúdio de Vídeo indisponível neste processo.");
@@ -1787,6 +1906,13 @@ export function createRpcHandler(ctx: RpcContext) {
             color: z.string().max(30).optional(),
             rules: z.string().max(10000).optional(),
             scheduleHint: z.string().max(200).optional(),
+            accounts: z
+              .object({
+                youtube: id.optional(),
+                instagram: id.optional(),
+                tiktok: id.optional(),
+              })
+              .optional(),
           })
           .parse(args);
         return ctx.studio.saveChannel(a);
@@ -1966,6 +2092,25 @@ export function createRpcHandler(ctx: RpcContext) {
         if (!ctx.studio)
           throw new Error("Estúdio de Vídeo indisponível neste processo.");
         return ctx.studio.stopPilot(id.parse(args.id));
+      case "studio.episode.publish": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id,
+            accountId: id.optional(),
+            scheduledAt: z.string().max(100).optional(),
+            visibility: z.enum(["public", "unlisted", "private"]).optional(),
+            containsSyntheticMedia: z.boolean().optional(),
+          })
+          .parse(args);
+        return ctx.studio.publishEpisode(a.id, {
+          accountId: a.accountId,
+          scheduledAt: a.scheduledAt,
+          visibility: a.visibility,
+          containsSyntheticMedia: a.containsSyntheticMedia,
+        });
+      }
       case "studio.radar.add": {
         if (!ctx.studio)
           throw new Error("Estúdio de Vídeo indisponível neste processo.");

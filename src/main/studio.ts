@@ -18,12 +18,22 @@ import {
 } from "node:path";
 import type { Store } from "./store";
 import type { Runtime } from "./runtime";
+import type { CryptoBox } from "./platform";
 import { capture } from "./process";
+import {
+  refreshYoutubeAccessToken,
+  uploadYoutubeVideo,
+  type FetchLike,
+  type QuadroConfigBundle,
+  type StudioAccountSecret,
+  type YoutubeUploadResult,
+} from "./studio-publish";
 import type { AgentId, AppEvent, Task } from "../shared/types";
 import {
   initialStudioBible,
   STUDIO_FORMAT_LIST,
   STUDIO_FORMATS,
+  type StudioAccount,
   type StudioCastItem,
   type StudioChannel,
   type StudioEpisode,
@@ -161,6 +171,8 @@ async function defaultRadarSearch(
 export class StudioService {
   readonly workspaceRoot: string;
   private radarSearch: RadarSearchRunner;
+  private crypto?: CryptoBox;
+  private fetchFn: FetchLike;
 
   constructor(
     private store: Store,
@@ -169,6 +181,8 @@ export class StudioService {
     options?: {
       workspaceRoot?: string;
       radarSearch?: RadarSearchRunner;
+      crypto?: CryptoBox;
+      fetchFn?: FetchLike;
     },
   ) {
     this.workspaceRoot = resolve(
@@ -178,15 +192,45 @@ export class StudioService {
     );
     mkdirSync(this.workspaceRoot, { recursive: true });
     this.radarSearch = options?.radarSearch ?? defaultRadarSearch;
+    this.crypto = options?.crypto;
+    this.fetchFn = options?.fetchFn ?? fetch;
   }
 
   private notify() {
     this.emit({ type: "studio-refresh" });
   }
 
+  private requireCrypto(): CryptoBox {
+    if (!this.crypto || !this.crypto.isAvailable()) {
+      throw new Error(
+        "Cofre criptográfico indisponível para armazenar credenciais das contas.",
+      );
+    }
+    return this.crypto;
+  }
+
+  private readAccountSecret(accountId: string): StudioAccountSecret {
+    const crypto = this.requireCrypto();
+    let row: { id: string; data: string };
+    try {
+      row = this.store.get<{ id: string; data: string }>(
+        "studio-account-secret",
+        accountId,
+      );
+    } catch {
+      throw new Error(
+        "Credenciais da conta não encontradas. Reimporte a configuração do Quadro.",
+      );
+    }
+    return JSON.parse(crypto.decrypt(row.data)) as StudioAccountSecret;
+  }
+
   state(): StudioState {
     const channels = this.store
       .all<StudioChannel>("studio-channel")
+      .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+    const accounts = this.store
+      .all<StudioAccount>("studio-account")
       .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
     const series = this.store
       .all<StudioSeries>("studio-series")
@@ -200,6 +244,7 @@ export class StudioService {
     return {
       workspaceRoot: this.workspaceRoot,
       channels,
+      accounts,
       series,
       episodes,
       radar,
@@ -215,6 +260,7 @@ export class StudioService {
     color?: string;
     rules?: string;
     scheduleHint?: string;
+    accounts?: Partial<Record<StudioPlatform, string>>;
   }): StudioChannel {
     const now = new Date().toISOString();
     const existing = input.id
@@ -228,12 +274,288 @@ export class StudioService {
       color: input.color?.trim() || existing?.color || "#64ce8e",
       rules: input.rules?.trim() || undefined,
       scheduleHint: input.scheduleHint?.trim() || undefined,
+      accounts: input.accounts ?? existing?.accounts,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
     this.store.put("studio-channel", channel);
     this.notify();
     return channel;
+  }
+
+  importQuadroConfig(bundle: QuadroConfigBundle): {
+    channelsImported: number;
+    accountsImported: number;
+    linkedChannels: number;
+  } {
+    if (!bundle || bundle.version !== 1) {
+      throw new Error(
+        "Arquivo de configuração do Quadro inválido (versão não suportada).",
+      );
+    }
+    if (!Array.isArray(bundle.channels) || !Array.isArray(bundle.accounts)) {
+      throw new Error("Arquivo de configuração do Quadro incompleto.");
+    }
+    const crypto = this.requireCrypto();
+    const now = new Date().toISOString();
+
+    let accountsImported = 0;
+    for (const acc of bundle.accounts) {
+      if (!acc?.id || !acc?.platform || !acc?.name || !acc?.secret) continue;
+      const existing = this.store
+        .all<StudioAccount>("studio-account")
+        .find((a) => a.id === acc.id);
+      const record: StudioAccount = {
+        id: acc.id,
+        platform: acc.platform,
+        name: acc.name.trim(),
+        channelExternalId: acc.channelExternalId?.trim() || undefined,
+        originName: acc.originName?.trim() || undefined,
+        tokenExpired: false,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      this.store.put("studio-account", record);
+      this.store.put("studio-account-secret", {
+        id: acc.id,
+        data: crypto.encrypt(JSON.stringify(acc.secret)),
+      });
+      accountsImported++;
+    }
+
+    let channelsImported = 0;
+    let linkedChannels = 0;
+    const allAccounts = this.store.all<StudioAccount>("studio-account");
+    for (const ch of bundle.channels) {
+      if (!ch?.name?.trim()) continue;
+      const existing = this.store
+        .all<StudioChannel>("studio-channel")
+        .find(
+          (c) =>
+            (ch.id && c.id === ch.id) ||
+            c.name.toLowerCase() === ch.name.trim().toLowerCase(),
+        );
+      const accounts: Partial<Record<StudioPlatform, string>> = {
+        ...(existing?.accounts ?? {}),
+      };
+      if (ch.accounts) {
+        for (const plat of ["youtube", "instagram", "tiktok"] as const) {
+          const aid = ch.accounts[plat];
+          if (aid && allAccounts.some((a) => a.id === aid)) {
+            accounts[plat] = aid;
+          }
+        }
+      }
+      if (!accounts.youtube) {
+        const match = allAccounts.find(
+          (a) =>
+            a.platform === "youtube" &&
+            a.name.toLowerCase() === ch.name.trim().toLowerCase(),
+        );
+        if (match) accounts.youtube = match.id;
+      }
+      const hasLinks = Object.keys(accounts).length > 0;
+      if (hasLinks) linkedChannels++;
+
+      const record: StudioChannel = {
+        id: existing?.id ?? (ch.id?.trim() || randomUUID()),
+        name: ch.name.trim(),
+        handle: ch.handle?.trim() || existing?.handle || undefined,
+        language: ch.language?.trim() || existing?.language || "pt-BR",
+        color: ch.color?.trim() || existing?.color || "#64ce8e",
+        rules: ch.rules?.trim() || existing?.rules || undefined,
+        scheduleHint:
+          ch.scheduleHint?.trim() || existing?.scheduleHint || undefined,
+        accounts: hasLinks ? accounts : undefined,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      this.store.put("studio-channel", record);
+      channelsImported++;
+    }
+
+    this.notify();
+    return { channelsImported, accountsImported, linkedChannels };
+  }
+
+  removeAccount(accountId: string) {
+    this.store.delete("studio-account", accountId);
+    this.store.delete("studio-account-secret", accountId);
+    const now = new Date().toISOString();
+    for (const ch of this.store.all<StudioChannel>("studio-channel")) {
+      if (!ch.accounts) continue;
+      let changed = false;
+      const nextAccounts: Partial<Record<StudioPlatform, string>> = {
+        ...ch.accounts,
+      };
+      for (const plat of ["youtube", "instagram", "tiktok"] as const) {
+        if (nextAccounts[plat] === accountId) {
+          delete nextAccounts[plat];
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.store.put("studio-channel", {
+          ...ch,
+          accounts: Object.keys(nextAccounts).length ? nextAccounts : undefined,
+          updatedAt: now,
+        });
+      }
+    }
+    this.notify();
+  }
+
+  async testAccount(
+    accountId: string,
+  ): Promise<{ ok: true; account: StudioAccount }> {
+    const account = this.store.get<StudioAccount>("studio-account", accountId);
+    const secret = this.readAccountSecret(accountId);
+    const now = new Date().toISOString();
+    if (secret.platform === "youtube") {
+      try {
+        await refreshYoutubeAccessToken(secret, this.fetchFn);
+      } catch (err: any) {
+        if (err?.tokenExpired) {
+          this.store.put("studio-account", {
+            ...account,
+            tokenExpired: true,
+            lastCheckedAt: now,
+            updatedAt: now,
+          });
+          this.notify();
+        }
+        throw err;
+      }
+    } else if (secret.platform === "instagram") {
+      if (!secret.accessToken || !secret.igUserId) {
+        throw new Error("Credenciais do Instagram incompletas.");
+      }
+    } else if (secret.platform === "tiktok") {
+      if (!secret.refreshToken && !secret.accessToken) {
+        throw new Error("Credenciais do TikTok incompletas.");
+      }
+    }
+    const updated: StudioAccount = {
+      ...account,
+      tokenExpired: false,
+      lastCheckedAt: now,
+      updatedAt: now,
+    };
+    this.store.put("studio-account", updated);
+    this.notify();
+    return { ok: true, account: updated };
+  }
+
+  async publishEpisode(
+    episodeId: string,
+    opts?: {
+      accountId?: string;
+      scheduledAt?: string;
+      visibility?: "public" | "unlisted" | "private";
+      containsSyntheticMedia?: boolean;
+    },
+  ): Promise<{ result: YoutubeUploadResult; episode: StudioEpisode }> {
+    const ep = this.store.get<StudioEpisode>("studio-episode", episodeId);
+    const series = this.store.get<StudioSeries>("studio-series", ep.seriesId);
+    const channel = this.store.get<StudioChannel>("studio-channel", ep.channelId);
+
+    const accountId = opts?.accountId || channel.accounts?.youtube;
+    if (!accountId) {
+      throw new Error(
+        "Nenhuma conta do YouTube vinculada a este canal. Importe a configuração do Quadro ou selecione uma conta.",
+      );
+    }
+    const account = this.store.get<StudioAccount>("studio-account", accountId);
+    const secret = this.readAccountSecret(accountId);
+    if (secret.platform !== "youtube") {
+      throw new Error(
+        "O envio automático direto suporta contas do YouTube. Selecione uma conta do YouTube.",
+      );
+    }
+
+    const videoRel = ep.publish?.videoFile || ep.videoFile;
+    if (!videoRel) {
+      throw new Error(
+        "Nenhum arquivo de vídeo selecionado para este episódio.",
+      );
+    }
+    const videoPath = this.resolveMediaFile(ep.id, videoRel);
+    const thumbRel = ep.publish?.thumbnailFile || ep.coverFile;
+    let thumbnailPath: string | undefined;
+    if (thumbRel) {
+      try {
+        thumbnailPath = this.resolveMediaFile(ep.id, thumbRel);
+      } catch {
+        thumbnailPath = undefined;
+      }
+    }
+
+    const format = STUDIO_FORMATS[series.format] ?? STUDIO_FORMATS.pixel;
+    const scheduledAt =
+      opts?.scheduledAt !== undefined ? opts.scheduledAt : ep.publish?.scheduledAt;
+    const visibility = opts?.visibility || ep.publish?.visibility || "private";
+
+    let result: YoutubeUploadResult;
+    try {
+      result = await uploadYoutubeVideo(
+        {
+          secret,
+          videoPath,
+          thumbnailPath,
+          title: ep.publish?.title || ep.title,
+          description: ep.publish?.description || "",
+          tags: ep.publish?.tags || [],
+          categoryId: format.category,
+          defaultLanguage: channel.language || "pt-BR",
+          scheduledAt: scheduledAt?.trim() || undefined,
+          visibility,
+          containsSyntheticMedia: opts?.containsSyntheticMedia,
+        },
+        this.fetchFn,
+      );
+    } catch (err: any) {
+      if (err?.tokenExpired) {
+        const now = new Date().toISOString();
+        this.store.put("studio-account", {
+          ...account,
+          tokenExpired: true,
+          lastCheckedAt: now,
+          updatedAt: now,
+        });
+        this.notify();
+      }
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+    this.store.put("studio-account", {
+      ...account,
+      tokenExpired: false,
+      lastCheckedAt: now,
+      updatedAt: now,
+    });
+
+    const nextStatus: StudioEpisodeStatus = result.scheduledAt
+      ? "agendado"
+      : "publicado";
+    const updatedEp = await this.updateEpisode(ep.id, {
+      status: nextStatus,
+      publish: {
+        title: ep.publish?.title || ep.title,
+        description: ep.publish?.description || "",
+        tags: ep.publish?.tags || [],
+        platforms: ep.publish?.platforms?.length
+          ? ep.publish.platforms
+          : ["youtube"],
+        visibility,
+        videoFile: videoRel,
+        thumbnailFile: thumbRel,
+        scheduledAt: result.scheduledAt || ep.publish?.scheduledAt,
+        status: nextStatus,
+        publishedUrl: result.url,
+      },
+    });
+    return { result, episode: updatedEp };
   }
 
   deleteChannel(channelId: string) {

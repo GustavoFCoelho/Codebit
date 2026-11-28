@@ -242,6 +242,19 @@ export interface StudioChannel {
   color: string;
   rules?: string;
   scheduleHint?: string;
+  accounts?: Partial<Record<StudioPlatform, string>>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioAccount {
+  id: string;
+  platform: StudioPlatform;
+  name: string;
+  channelExternalId?: string;
+  originName?: string;
+  tokenExpired?: boolean;
+  lastCheckedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -343,6 +356,7 @@ export interface StudioEpisodeFile {
 export interface StudioState {
   workspaceRoot: string;
   channels: StudioChannel[];
+  accounts: StudioAccount[];
   series: StudioSeries[];
   episodes: StudioEpisode[];
   radar: StudioRadarItem[];

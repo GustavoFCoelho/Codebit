@@ -1003,4 +1003,36 @@ export const en: Record<string, string> = {
   "Configurar VM na nuvem (Tailscale)": "Configure cloud VM (Tailscale)",
   "Configurar conexão da Nuvem (endereço e token)":
     "Configure Cloud connection (address and token)",
+  "Importar Config": "Import Config",
+  "Importar arquivo JSON de canais e contas do Quadro (sem catálogo)":
+    "Import Quadro JSON config for channels and accounts (no catalog)",
+  "Importar Config (Canais/Envio)…": "Import Config (Channels/Upload)…",
+  "Configuração importada: {channels} canais e {accounts} contas conectadas ({linked} vinculadas).":
+    "Config imported: {channels} channels and {accounts} connected accounts ({linked} linked).",
+  "Login validado com sucesso: {name}": "Login verified successfully: {name}",
+  "Vídeo agendado no YouTube: {url}": "Video scheduled on YouTube: {url}",
+  "Vídeo enviado ao YouTube: {url}": "Video uploaded to YouTube: {url}",
+  "Contas conectadas": "Connected accounts",
+  "Contas conectadas (Envio automático)": "Connected accounts (Auto upload)",
+  "Nenhuma conta conectada ainda. Clique em Importar Config para trazer os canais e logins OAuth do Quadro (os tokens ficam cifrados).":
+    "No connected accounts yet. Click Import Config to bring channels and OAuth logins from Quadro (tokens stay encrypted).",
+  "Login vencido": "Login expired",
+  Conectada: "Connected",
+  "Sem canal vinculado": "No linked channel",
+  "Testar login": "Test login",
+  "Remover conta": "Remove account",
+  "Conta YouTube (envio automático)": "YouTube account (auto upload)",
+  "Selecione uma conta conectada": "Select a connected account",
+  Visibilidade: "Visibility",
+  Privado: "Private",
+  "Não listado": "Unlisted",
+  Público: "Public",
+  "Enviando…": "Uploading…",
+  "Agendar no YouTube": "Schedule on YouTube",
+  "Enviar ao YouTube": "Upload to YouTube",
+  "Importe a configuração do Quadro para conectar uma conta do YouTube":
+    "Import Quadro config to connect a YouTube account",
+  "Selecione um vídeo final antes de enviar":
+    "Select a final video before uploading",
+  "Publicado no YouTube:": "Published on YouTube:",
 };
