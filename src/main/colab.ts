@@ -310,6 +310,25 @@ const defaultColabRunner: ColabRunner = {
   },
 };
 
+export function normalizeRcloneConf(raw: string): string {
+  let text = raw.replace(/\r\n/g, "\n").trim();
+  if (!text) return "";
+  // If user pasted raw JSON token object without INI wrapper.
+  if (text.startsWith("{") && text.endsWith("}")) {
+    return `[gdrive]\ntype = drive\nscope = drive\ntoken = ${text}`;
+  }
+  // Handle single-line copies from single-line secret inputs (e.g. Colab Secrets UI).
+  if (!text.includes("\n")) {
+    text = text
+      .replace(/^(\[[^\]]+\])\s+/, "$1\n")
+      .replace(
+        /\s+(type|scope|token|client_id|client_secret|team_drive|root_folder_id)\s*=/gi,
+        "\n$1 =",
+      );
+  }
+  return text.trim();
+}
+
 export function buildColabBootstrapPython(params: {
   repo: string;
   branch: string;
@@ -329,7 +348,7 @@ export function buildColabBootstrapPython(params: {
       vaultPassphrase: params.vaultPassphrase || "",
       tsAuthKey: params.tsAuthKey || "",
       githubToken: params.githubToken || "",
-      rcloneConf: params.rcloneConf || "",
+      rcloneConf: params.rcloneConf ? normalizeRcloneConf(params.rcloneConf) : "",
     }),
     "utf8",
   ).toString("base64");
@@ -376,13 +395,18 @@ if not already_mounted and rclone_conf:
         "--vfs-cache-max-age", "10m",
         "--dir-cache-time", "30s",
         "--poll-interval", "15s",
+        "--allow-non-empty",
         "--allow-other",
         "--daemon",
     ]
     rc_mnt = subprocess.run(mount_cmd, capture_output=True, text=True, check=False)
     if rc_mnt.returncode != 0:
         mount_cmd = [a for a in mount_cmd if a != "--allow-other"]
-        subprocess.run(mount_cmd, check=False)
+        rc_mnt = subprocess.run(mount_cmd, capture_output=True, text=True, check=False)
+    if rc_mnt.returncode != 0:
+        err_msg = (rc_mnt.stderr or rc_mnt.stdout or "").strip()
+        if err_msg:
+            print(f"[codebit-boot] rclone mount erro: {err_msg}", flush=True)
     mounted = False
     for _ in range(30):
         if subprocess.run(["mountpoint", "-q", drive_root], check=False).returncode == 0:

@@ -11,6 +11,7 @@ import {
 } from "../src/main/telemetry";
 import {
   ColabService,
+  normalizeRcloneConf,
   parseColabSessions,
   parseColabUsage,
   type ColabRunner,
@@ -103,6 +104,18 @@ describe("Machine Telemetry", () => {
 });
 
 describe("ColabService (hermetic)", () => {
+  it("normalizes single-line and raw-JSON RCLONE_CONF values into valid INI", () => {
+    const singleLine =
+      '[gdrive] type = drive scope = drive token = {"access_token":"abc","refresh_token":"xyz"}';
+    expect(normalizeRcloneConf(singleLine)).toBe(
+      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"abc","refresh_token":"xyz"}',
+    );
+    const rawJson = '{"access_token":"abc","refresh_token":"xyz"}';
+    expect(normalizeRcloneConf(rawJson)).toBe(
+      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"abc","refresh_token":"xyz"}',
+    );
+  });
+
   it("parses colab usage and sessions output", () => {
     const usage = parseColabUsage(
       "Current balance: 184.50 compute units\nUsage rate: 10.00/hr\nActive assignments: 1\n",
