@@ -31,6 +31,8 @@ import { SocialService } from "./social";
 import { DiscordService } from "./discord";
 import { BrowserService } from "./browser";
 import { StudioService } from "./studio";
+import { ColabService } from "./colab";
+import { MobileBridge } from "./mobile-bridge";
 import {
   isMarkdownFile,
   markdownArg,
@@ -77,6 +79,8 @@ let social: SocialService;
 let discord: DiscordService;
 let browser: BrowserService;
 let studio: StudioService;
+let colab: ColabService;
+let mobileBridge: MobileBridge;
 let patreon: Patreon;
 let rpc: ReturnType<typeof createRpcHandler>;
 let shuttingDown = false;
@@ -100,6 +104,7 @@ const electronCrypto: CryptoBox = {
 function emit(event: AppEvent) {
   if (event.type === "task-signal") voice?.signal(event.signal);
   if (win && !win.isDestroyed()) win.webContents.send("codebit:event", event);
+  mobileBridge?.emit(event);
 }
 
 function notify(notice: { title: string; body: string; taskId?: string }) {
@@ -213,6 +218,14 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
     studio = new StudioService(store, runtime, emit, {
       crypto: electronCrypto,
     });
+    colab = new ColabService({
+      store,
+      crypto: electronCrypto,
+      emit,
+      secretFallback: (name) =>
+        runtime.secrets?.value(name) || process.env[name],
+    });
+    void colab.detect().catch(() => {});
     const renew = () =>
       void social
         .renewDue()
@@ -239,6 +252,8 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       discord,
       browser,
       studio,
+      colab,
+      mobileBridge: () => mobileBridge,
       patreon,
       voice,
       updater,
@@ -429,6 +444,17 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
         windowClose: () => win.close(),
       },
     });
+    mobileBridge = new MobileBridge({
+      dataDir: app.getPath("userData"),
+      rendererDir: join(__dirname, "../renderer"),
+      store,
+      studio,
+      handleRpc: (method, args) => rpc.handle(method, args),
+      mentionedImage: (taskId, raw, baseDir) =>
+        rpc.mentionedImage(taskId, raw, baseDir),
+      mediaAsset: (raw, baseDir) => rpc.mediaAsset(raw, baseDir),
+    });
+    void mobileBridge.restoreIfEnabled().catch(() => {});
 
     if (process.platform === "win32") {
       app.setAppUserModelId(appId);
@@ -586,6 +612,8 @@ app.on("before-quit", () => {
   source?.stop();
   rpc?.closeTerminals();
   voice?.stop();
+  colab?.cancelAuth();
+  void mobileBridge?.stop();
   void browser?.stop();
   runtime?.close();
   bridge?.close();

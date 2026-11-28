@@ -1,0 +1,287 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/main/store";
+import { createFileCrypto } from "../src/main/platform";
+import {
+  collectMachineTelemetry,
+  parseLinuxMeminfo,
+  parseNvidiaSmiCsv,
+} from "../src/main/telemetry";
+import {
+  ColabService,
+  parseColabSessions,
+  parseColabUsage,
+  type ColabRunner,
+} from "../src/main/colab";
+import { MobileBridge } from "../src/main/mobile-bridge";
+
+const temps: string[] = [];
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), "codebit-colab-test-"));
+  temps.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (temps.length) {
+    rmSync(temps.pop()!, {
+      recursive: true,
+      force: true,
+      maxRetries: 6,
+      retryDelay: 80,
+    });
+  }
+});
+
+describe("Machine Telemetry", () => {
+  it("parses nvidia-smi CSV metrics accurately", () => {
+    const gpu = parseNvidiaSmiCsv(
+      "NVIDIA RTX PRO 6000 Blackwell Server Edition, 42, 18432, 97887, 54, 148.6, 600.0\n",
+    );
+    expect(gpu).toEqual({
+      name: "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      utilPct: 42,
+      memUsedMiB: 18432,
+      memTotalMiB: 97887,
+      tempC: 54,
+      powerW: 149,
+      powerLimitW: 600,
+    });
+    expect(parseNvidiaSmiCsv("")).toBeUndefined();
+  });
+
+  it("parses Linux /proc/meminfo using MemAvailable", () => {
+    const mem = parseLinuxMeminfo(
+      [
+        "MemTotal:       16384000 kB",
+        "MemFree:         1000000 kB",
+        "MemAvailable:   12288000 kB",
+      ].join("\n"),
+    );
+    expect(mem).toEqual({
+      totalBytes: 16384000 * 1024,
+      availableBytes: 12288000 * 1024,
+    });
+  });
+
+  it("collects machine telemetry with mocked GPU runner", async () => {
+    const dir = tempDir();
+    const scratch = join(dir, "scratch");
+    const deliv = join(dir, "deliverables");
+    mkdirSync(scratch, { recursive: true });
+    mkdirSync(deliv, { recursive: true });
+    writeFileSync(join(scratch, "tmp.bin"), Buffer.alloc(4096));
+    writeFileSync(join(deliv, "video.mp4"), Buffer.alloc(1024));
+
+    const t = await collectMachineTelemetry({
+      startedAt: Date.now() - 125_000,
+      activeTasks: 2,
+      workspaceDir: dir,
+      scratchDir: scratch,
+      deliverablesDir: deliv,
+      platform: "linux",
+      meminfoContent: "MemTotal: 10000000 kB\nMemAvailable: 6000000 kB\n",
+      runner: async () => ({
+        code: 0,
+        stdout: "NVIDIA L4, 75, 12000, 23034, 62, 55.2, 72.0\n",
+        stderr: "",
+      }),
+    });
+
+    expect(t.gpu?.name).toBe("NVIDIA L4");
+    expect(t.gpu?.utilPct).toBe(75);
+    expect(t.memTotalBytes).toBe(10000000 * 1024);
+    expect(t.memFreeBytes).toBe(6000000 * 1024);
+    expect(t.memUsedBytes).toBe(4000000 * 1024);
+    expect(t.scratchBytes).toBe(4096);
+    expect(t.deliverablesCount).toBe(1);
+    expect(t.activeTasks).toBe(2);
+    expect(t.uptimeSec).toBeGreaterThanOrEqual(120);
+  });
+});
+
+describe("ColabService (hermetic)", () => {
+  it("parses colab usage and sessions output", () => {
+    const usage = parseColabUsage(
+      "Current balance: 184.50 compute units\nUsage rate: 10.00/hr\nActive assignments: 1\n",
+    );
+    expect(usage?.currentBalance).toBe(184.5);
+    expect(usage?.consumptionRateHourly).toBe(10);
+    expect(usage?.assignmentsCount).toBe(1);
+    expect(usage?.estimatedHoursLeft).toBe(18.45);
+
+    const sessions = parseColabSessions(
+      "[codebit] m-s-abc123 | Hardware: G4 | Shape: Standard | Variant: GPU\n",
+    );
+    expect(sessions).toEqual([
+      {
+        name: "codebit",
+        endpoint: "m-s-abc123",
+        hardware: "G4",
+        shape: "Standard",
+        variant: "GPU",
+      },
+    ]);
+  });
+
+  it("encrypts boot secrets without leaking them in state or logs, and boots VM with fallback", async () => {
+    const dir = tempDir();
+    const store = new Store(dir);
+    const crypto = createFileCrypto(join(dir, "master.key"));
+    const calls: string[][] = [];
+
+    const runner: ColabRunner = {
+      async detect() {
+        return {
+          spec: { bin: "mock-colab", prefixArgs: [] },
+          version: "colab 0.8.0",
+        };
+      },
+      async run(_spec, args, opts) {
+        calls.push(args);
+        if (args.includes("usage")) {
+          return {
+            code: 0,
+            stdout:
+              "Current balance: 190.00 compute units\nUsage rate: 5.00/hr\nActive assignments: 1\n",
+            stderr: "",
+            needsAuth: false,
+          };
+        }
+        if (args.includes("sessions")) {
+          return {
+            code: 0,
+            stdout:
+              "[codebit] m-s-xyz | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+            stderr: "",
+            needsAuth: false,
+          };
+        }
+        if (args.includes("new")) {
+          // Simulate G4 capacity failure followed by L4 success.
+          if (args.includes("G4")) {
+            return {
+              code: 1,
+              stdout: "",
+              stderr: "[colab] Allocation refused: G4 unavailable",
+              needsAuth: false,
+            };
+          }
+          opts?.onLine?.("Allocated L4 runtime", "stdout");
+          return { code: 0, stdout: "ok", stderr: "", needsAuth: false };
+        }
+        if (args.includes("exec")) {
+          opts?.onLine?.("CODEBIT_READY_GPU=NVIDIA L4", "stdout");
+          opts?.onLine?.("CODEBIT_READY_URL=http://100.88.1.2:4789", "stdout");
+          opts?.onLine?.("CODEBIT_READY_TOKEN=secret-boot-token-999", "stdout");
+          return { code: 0, stdout: "", stderr: "", needsAuth: false };
+        }
+        if (args.includes("stop")) {
+          return { code: 0, stdout: "stopped", stderr: "", needsAuth: false };
+        }
+        return { code: 0, stdout: "", stderr: "", needsAuth: false };
+      },
+      spawnInteractive() {
+        throw new Error("not used in this test");
+      },
+    };
+
+    const service = new ColabService({
+      store,
+      crypto,
+      emit: () => {},
+      runner,
+    });
+
+    service.saveConfig({
+      gpu: "G4",
+      fallbackGpu: true,
+      tsAuthKey: "tskey-auth-super-secret",
+      rcloneConf: "[gdrive]\ntype = drive\ntoken = secret",
+    });
+
+    const stBefore = service.state();
+    expect(stBefore.config.hasTsAuthKey).toBe(true);
+    expect(stBefore.config.hasRcloneConf).toBe(true);
+    expect(JSON.stringify(stBefore)).not.toContain("tskey-auth-super-secret");
+    expect(JSON.stringify(stBefore)).not.toContain("token = secret");
+
+    const boot = await service.startVm({ gpu: "G4", fallbackGpu: true });
+    expect(boot.url).toBe("http://100.88.1.2:4789");
+    expect(boot.token).toBe("secret-boot-token-999");
+    expect(boot.gpu).toBe("NVIDIA L4");
+
+    // Ensure token was never leaked into bootLog.
+    const stAfter = service.state();
+    expect(stAfter.bootLog.join("\n")).not.toContain("secret-boot-token-999");
+    expect(stAfter.usage?.currentBalance).toBe(190);
+    expect(stAfter.sessions.length).toBe(1);
+
+    await service.stopVm("codebit");
+    expect(calls.some((a) => a.includes("stop"))).toBe(true);
+    store.close();
+  });
+});
+
+describe("MobileBridge HTTP server", () => {
+  it("enforces Bearer auth on /api/call while serving PWA manifest publicly", async () => {
+    const dir = tempDir();
+    const rendererDir = join(dir, "renderer");
+    mkdirSync(rendererDir, { recursive: true });
+    writeFileSync(
+      join(rendererDir, "manifest.webmanifest"),
+      JSON.stringify({ name: "Codebit" }),
+    );
+    writeFileSync(join(rendererDir, "index.html"), "<html><body>ok</body></html>");
+
+    const store = new Store(dir);
+    const bridge = new MobileBridge({
+      dataDir: dir,
+      rendererDir,
+      store,
+      host: "127.0.0.1",
+      handleRpc: async (method) => ({ echoed: method }),
+      mentionedImage: async () => "",
+      mediaAsset: async () => "",
+    });
+
+    const info = await bridge.start(0);
+    expect(info.running).toBe(true);
+    expect(info.token).toBeTruthy();
+    const base = `http://127.0.0.1:${info.port}`;
+
+    try {
+      const health = await fetch(`${base}/api/health`);
+      expect(health.status).toBe(200);
+
+      const manifest = await fetch(`${base}/manifest.webmanifest`);
+      expect(manifest.status).toBe(200);
+      expect(manifest.headers.get("content-type")).toContain("manifest+json");
+
+      const unauth = await fetch(`${base}/api/call`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "server.info", args: {} }),
+      });
+      expect(unauth.status).toBe(401);
+
+      const authed = await fetch(`${base}/api/call`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${info.token}`,
+        },
+        body: JSON.stringify({ method: "server.info", args: {} }),
+      });
+      expect(authed.status).toBe(200);
+      const body = (await authed.json()) as { ok: boolean; result: { echoed: string } };
+      expect(body.ok).toBe(true);
+      expect(body.result.echoed).toBe("server.info");
+    } finally {
+      await bridge.stop();
+      store.close();
+    }
+  });
+});

@@ -20,6 +20,7 @@ import "./styles/skills.css";
 import "./styles/skill-tester.css";
 import "./styles/browser.css";
 import "./styles/studio.css";
+import "./styles/cloud-monitor.css";
 import "./styles/responsive.css";
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

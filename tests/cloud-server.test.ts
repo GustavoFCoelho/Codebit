@@ -15,7 +15,9 @@ afterEach(async () => {
 
 async function tempDir(prefix = "codebit-cloud-") {
   const dir = await mkdtemp(join(resolve(tmpdir()), prefix));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  cleanups.push(() =>
+    rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 }),
+  );
   return dir;
 }
 

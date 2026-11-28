@@ -1092,4 +1092,129 @@ export const en: Record<string, string> = {
     "{tris} tris · {verts} verts · {meshes} meshes",
   "{tris} tris · {verts} verts · 1 malha":
     "{tris} tris · {verts} verts · 1 mesh",
+  "Informe o token de acesso do servidor Codebit (ou escaneie o QR Code na aba Nuvem & VM do PC).":
+    "Enter the Codebit server access token (or scan the QR Code in the Cloud & VM tab on your PC).",
+  Conectar: "Connect",
+  "Nuvem & VM": "Cloud & VM",
+  "Abrir menu": "Open menu",
+  "Nuvem, VM Colab & Celular": "Cloud, Colab VM & Mobile",
+  "Abrir Nuvem & VM · {cu} CU disponíveis ({rate} CU/h)":
+    "Open Cloud & VM · {cu} CU available ({rate} CU/h)",
+  "Ligando VM…": "Starting VM…",
+  "Ligue ou desligue sua VM Colab em 1 clique, acompanhe Compute Units e GPU em tempo real e pareie o celular via PWA.":
+    "Start or stop your Colab VM in 1 click, monitor Compute Units and GPU live, and pair your phone via PWA.",
+  "Conectado na VM · {host}": "Connected to VM · {host}",
+  "Workspace local": "Local workspace",
+  "Conexão manual": "Manual connection",
+  "Google Colab · Compute Units & Controle da VM":
+    "Google Colab · Compute Units & VM Control",
+  "Compute Units disponíveis": "Available Compute Units",
+  "Atualizado às {time}": "Updated at {time}",
+  "Consumo atual": "Current burn rate",
+  "Cobrança ativa no Colab": "Active Colab billing",
+  "Nenhuma GPU cobrando": "No GPU billing",
+  "Autonomia estimada": "Estimated runtime left",
+  "Sessão atual: ~{cu} CU": "Current session: ~{cu} CU",
+  "Sem gasto ativo": "No active burn",
+  "VMs ativas na conta": "Active VMs on account",
+  "Atenção: mais de 1 VM aberta": "Warning: more than 1 VM running",
+  "1 runtime alocado": "1 runtime allocated",
+  "Tudo desligado": "All stopped",
+  "Controle direto da VM disponível no PC Desktop":
+    "Direct VM control available on Desktop PC",
+  "Para ligar/desligar a VM e ler Compute Units direto do celular, conecte-se pela Ponte Mobile do seu PC ou instale google-colab-cli no host.":
+    "To start/stop the VM and check Compute Units from your phone, connect through your PC's Mobile Bridge or install google-colab-cli on the host.",
+  "Conecte sua conta Google Colab (1 vez)":
+    "Connect your Google Colab account (once)",
+  "Usa o google-colab-cli oficial com OAuth2 salvo no Cofre de Credenciais do Windows para consultar Compute Units e ligar sua VM G4 em 1 clique.":
+    "Uses the official google-colab-cli with OAuth2 stored in Windows Credential Manager to check Compute Units and boot your G4 VM in 1 click.",
+  "Conectar conta Google Colab": "Connect Google Colab account",
+  "Abrir página de login Google": "Open Google sign-in page",
+  "Copiar link": "Copy link",
+  "Cole aqui o código de autorização gerado pelo Google…":
+    "Paste the authorization code provided by Google…",
+  "Confirmar código": "Confirm code",
+  "Conta Google Colab já autenticada.":
+    "Google Colab account is already authenticated.",
+  "Autorize no navegador que foi aberto e cole o código abaixo.":
+    "Authorize in the browser window that opened and paste the code below.",
+  "Conta Google Colab conectada com sucesso!":
+    "Google Colab account connected successfully!",
+  "Fallback automático (G4 → L4 → T4)": "Auto fallback (G4 → L4 → T4)",
+  "High-RAM": "High-RAM",
+  "Ligar VM ({gpu})": "Start VM ({gpu})",
+  "Desligar VM": "Stop VM",
+  "VM {gpu} pronta no Tailscale!": "VM {gpu} ready on Tailscale!",
+  "Abrir VM agora": "Open VM now",
+  "VM {gpu} ligada e conectada automaticamente!":
+    "VM {gpu} started and connected automatically!",
+  "VM {gpu} ligada com sucesso! Abra o link direto da VM abaixo.":
+    "VM {gpu} started successfully! Open the direct VM link below.",
+  "Deseja salvar o backup no Google Drive e desligar a VM '{name}' agora? Isso encerra imediatamente o consumo de Compute Units.":
+    "Save backup to Google Drive and shut down VM '{name}' now? This immediately stops Compute Units billing.",
+  "VM '{name}' encerrada no Google Colab.":
+    "VM '{name}' stopped on Google Colab.",
+  "Sessões ativas na sua conta Google Colab":
+    "Active sessions on your Google Colab account",
+  Encerrar: "Stop",
+  "Log de inicialização da VM": "VM boot log",
+  "Segredos e opções de boot automático": "Auto-boot secrets and options",
+  "Estes valores ficam cifrados no cofre local do Codebit (nunca exibidos em logs) e são injetados na VM quando você clica em Ligar VM.":
+    "These values stay encrypted in Codebit's local vault (never printed in logs) and are injected into the VM when you click Start VM.",
+  "Hostname Tailscale": "Tailscale hostname",
+  "Auto-stop ociosidade (min, 0 = desliga)": "Idle auto-stop (min, 0 = off)",
+  "Branch do Codebit": "Codebit branch",
+  "Via Secrets": "Via Secrets",
+  "Salvo · preencha apenas para substituir": "Saved · fill in only to replace",
+  "Limpar segredo salvo": "Clear saved secret",
+  "Senha do cofre cli-auth.tar.gz.enc": "Passphrase for cli-auth.tar.gz.enc",
+  opcional: "optional",
+  "montagem do Drive sem popup": "zero-popup Drive mount",
+  "Salvo · cole novamente apenas para atualizar":
+    "Saved · paste again only to update",
+  "Salvar configuração de boot": "Save boot configuration",
+  "Configurações de boot da VM salvas com criptografia.":
+    "Encrypted VM boot settings saved.",
+  "Observabilidade da Máquina": "Machine Observability",
+  "Sem GPU NVIDIA": "No NVIDIA GPU",
+  "Uso GPU": "GPU Usage",
+  "Conecte-se à VM Colab G4 ou a um host com GPU NVIDIA para ver VRAM, temperatura e potência.":
+    "Connect to the Colab G4 VM or a host with an NVIDIA GPU to view VRAM, temperature and power.",
+  "{free} livres": "{free} free",
+  "{cores} núcleos": "{cores} cores",
+  "Carga (1m): {load}": "Load (1m): {load}",
+  "VM Efêmera": "Ephemeral VM",
+  "Host Local": "Local Host",
+  "Disco SSD": "SSD Disk",
+  "{free} livres de {total}": "{free} free of {total}",
+  "Toolchain (perfil all)": "Toolchain (all profile)",
+  Pronta: "Ready",
+  "Coletando telemetria da máquina…": "Collecting machine telemetry…",
+  "Acesso pelo Celular (PWA + Tailscale)": "Mobile Access (PWA + Tailscale)",
+  "Ponte do PC ligada (:{port})": "PC Bridge running (:{port})",
+  "Ligar Ponte Mobile no PC": "Start PC Mobile Bridge",
+  "Abra o Codebit no celular pelo app Tailscale e instale na tela inicial como PWA. Você tem dois modos:":
+    "Open Codebit on your phone over Tailscale and install it to your home screen as a PWA. You have two modes:",
+  "VM Colab direto": "Direct Colab VM",
+  "Ponte do PC (ligar VM pelo celular)": "PC Bridge (start VM from phone)",
+  "Conecta o celular direto no codebit-server da VM Colab pela VPN Tailscale. Funciona mesmo com o PC Windows desligado.":
+    "Connects your phone directly to codebit-server on the Colab VM over Tailscale VPN. Works even when your Windows PC is off.",
+  "Conecta o celular ao Codebit Desktop no seu PC pela Tailscale/Wi-Fi. Ideal para consultar Compute Units e apertar Ligar VM (G4) pelo celular quando a VM estiver desligada.":
+    "Connects your phone to Codebit Desktop on your PC over Tailscale/Wi-Fi. Ideal for checking Compute Units and tapping Start VM (G4) from your phone when the VM is off.",
+  "Copiar link com token": "Copy link with token",
+  "Ligue ou conecte-se à VM Colab para gerar o QR Code de acesso direto.":
+    "Start or connect to the Colab VM to generate its direct QR Code.",
+  "Clique em “Ligar Ponte Mobile no PC” acima para gerar o QR Code do seu computador.":
+    "Click “Start PC Mobile Bridge” above to generate your computer's QR Code.",
+  "Ative o app Tailscale no celular com a mesma conta do PC/Colab.":
+    "Turn on the Tailscale app on your phone using the same account as your PC/Colab.",
+  "Escaneie o QR Code ao lado — o token fica salvo automaticamente no celular e é removido da barra de endereço.":
+    "Scan the QR Code beside — the token is saved automatically on your phone and removed from the address bar.",
+  "No Chrome (Android) toque em “Instalar app”; no Safari (iPhone) toque em Compartilhar → “Adicionar à Tela de Início”.":
+    "In Chrome (Android) tap “Install app”; in Safari (iPhone) tap Share → “Add to Home Screen”.",
+  "QR Code de pareamento mobile do Codebit":
+    "Codebit mobile pairing QR Code",
+  "Escaneie para abrir a VM Colab": "Scan to open the Colab VM",
+  "Escaneie para abrir a Ponte do PC": "Scan to open the PC Bridge",
+  "QR Code indisponível": "QR Code unavailable",
 };

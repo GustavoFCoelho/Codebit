@@ -11,6 +11,9 @@ import type { DiscordService } from "./discord";
 import { discordInviteUrl } from "./discord";
 import type { BrowserService } from "./browser";
 import type { StudioService } from "./studio";
+import type { ColabService } from "./colab";
+import type { MobileBridge } from "./mobile-bridge";
+import { collectMachineTelemetry } from "./telemetry";
 import type { VoiceController } from "./voice";
 import type { Updater } from "./updater";
 import type { SourceMode } from "./source";
@@ -78,7 +81,18 @@ export const rpcMethods = new Set([
   "auth",
   "agent.quota",
   "server.info",
+  "server.telemetry",
   "server.stopRemote",
+  "colab.state",
+  "colab.refresh",
+  "colab.config.save",
+  "colab.auth.start",
+  "colab.auth.complete",
+  "colab.auth.cancel",
+  "colab.startVm",
+  "colab.stopVm",
+  "mobile.info",
+  "mobile.toggle",
   "workspace.browse",
   "project.add",
   "project.trust",
@@ -403,6 +417,8 @@ export interface RpcContext {
   discord?: DiscordService;
   browser?: BrowserService;
   studio?: StudioService;
+  colab?: ColabService;
+  mobileBridge?: () => MobileBridge | undefined;
   patreon?: Patreon;
   voice?: VoiceController;
   updater?: Updater;
@@ -532,12 +548,155 @@ export function createRpcHandler(ctx: RpcContext) {
     switch (method) {
       case "server.info":
         return serverInfo();
+      case "server.telemetry": {
+        const tasks = store.snapshot().tasks;
+        const activeTasks = tasks.filter(
+          (t) =>
+            ["running", "waiting", "queued"].includes(t.status) ||
+            !!t.background,
+        ).length;
+        return collectMachineTelemetry({
+          startedAt: ctx.startedAt,
+          activeTasks,
+        });
+      }
       case "server.stopRemote":
         if (!ctx.stopRemote)
           throw new Error(
             "Desligamento remoto não está configurado neste servidor.",
           );
         return ctx.stopRemote();
+      case "colab.state":
+        if (!ctx.colab) {
+          return {
+            cliInstalled: false,
+            authenticated: false,
+            booting: false,
+            bootLog: [],
+            sessions: [],
+            config: {
+              gpu: "G4",
+              highMem: false,
+              fallbackGpu: true,
+              repo: "https://github.com/GustavoFCoelho/Codebit.git",
+              branch: "main",
+              tsHostname: "codebit-colab",
+              idleMinutes: 25,
+              hasVaultPassphrase: false,
+              hasTsAuthKey: false,
+              hasGithubToken: false,
+              hasRcloneConf: false,
+            },
+          };
+        }
+        return ctx.colab.state();
+      case "colab.refresh":
+        if (!ctx.colab)
+          throw new Error(
+            "Controle direto da VM Colab só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        return ctx.colab.refresh();
+      case "colab.config.save": {
+        if (!ctx.colab)
+          throw new Error(
+            "Controle direto da VM Colab só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z
+          .object({
+            gpu: z.enum(["G4", "L4", "A100", "T4", "H100", "CPU"]).optional(),
+            highMem: z.boolean().optional(),
+            fallbackGpu: z.boolean().optional(),
+            repo: z.string().max(1000).optional(),
+            branch: z.string().max(200).optional(),
+            tsHostname: z.string().max(120).optional(),
+            idleMinutes: z.number().int().min(0).max(240).optional(),
+            vaultPassphrase: z.string().max(4000).optional(),
+            tsAuthKey: z.string().max(4000).optional(),
+            githubToken: z.string().max(4000).optional(),
+            rcloneConf: z.string().max(30000).optional(),
+            clearVaultPassphrase: z.boolean().optional(),
+            clearTsAuthKey: z.boolean().optional(),
+            clearGithubToken: z.boolean().optional(),
+            clearRcloneConf: z.boolean().optional(),
+          })
+          .parse(args);
+        return ctx.colab.saveConfig(a);
+      }
+      case "colab.auth.start": {
+        if (!ctx.colab)
+          throw new Error(
+            "Autenticação do google-colab-cli só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const res = await ctx.colab.startAuth();
+        if (res.url && ctx.desktop) {
+          void ctx.desktop.openExternal(res.url).catch(() => {});
+        }
+        return res;
+      }
+      case "colab.auth.complete": {
+        if (!ctx.colab)
+          throw new Error(
+            "Autenticação do google-colab-cli só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z.object({ code: z.string().trim().min(1).max(2000) }).parse(args);
+        return ctx.colab.completeAuth(a.code);
+      }
+      case "colab.auth.cancel":
+        if (!ctx.colab) return null;
+        return ctx.colab.cancelAuth();
+      case "colab.startVm": {
+        if (!ctx.colab)
+          throw new Error(
+            "Ligar VM Colab direto do app só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z
+          .object({
+            gpu: z.enum(["G4", "L4", "A100", "T4", "H100", "CPU"]).optional(),
+            highMem: z.boolean().optional(),
+            fallbackGpu: z.boolean().optional(),
+            sessionName: z.string().trim().min(1).max(64).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.startVm(a);
+      }
+      case "colab.stopVm": {
+        if (!ctx.colab)
+          throw new Error(
+            "Encerrar VM Colab via CLI só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z
+          .object({
+            sessionName: z.string().trim().min(1).max(64).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.stopVm(a.sessionName);
+      }
+      case "mobile.info": {
+        const mb = ctx.mobileBridge?.();
+        if (!mb) {
+          return {
+            enabled: false,
+            running: false,
+            port: 4790,
+            urls: [],
+          };
+        }
+        return mb.info();
+      }
+      case "mobile.toggle": {
+        const mb = ctx.mobileBridge?.();
+        if (!mb)
+          throw new Error(
+            "Ponte Mobile só está disponível no Codebit Desktop.",
+          );
+        const a = z
+          .object({
+            enabled: z.boolean(),
+            port: z.number().int().min(1024).max(65535).optional(),
+          })
+          .parse(args);
+        return mb.toggle(a.enabled, a.port);
+      }
       case "workspace.browse": {
         const raw =
           typeof args?.path === "string"

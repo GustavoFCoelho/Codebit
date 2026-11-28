@@ -15,13 +15,24 @@ export interface RemoteConfig {
 
 const STORAGE_KEY = "codebit.remote.v1";
 
-// Window chrome and OS-external links remain handled by the local Electron host
-// even when the workspace itself is connected to a remote Cloud VM.
+// Window chrome, OS-external links, local Colab CLI control and local Mobile Bridge
+// remain handled by the local Electron host even when the workspace is connected
+// to a remote Cloud VM.
 const LOCAL_ONLY_METHODS = new Set([
   "window.minimize",
   "window.maximize",
   "window.close",
   "external.open",
+  "colab.state",
+  "colab.refresh",
+  "colab.config.save",
+  "colab.auth.start",
+  "colab.auth.complete",
+  "colab.auth.cancel",
+  "colab.startVm",
+  "colab.stopVm",
+  "mobile.info",
+  "mobile.toggle",
 ]);
 
 export function hasDesktopShell(): boolean {
@@ -36,14 +47,61 @@ function normalizeUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "");
 }
 
+function bootstrapWebTokenFromUrl(): string {
+  if (typeof window === "undefined" || hasDesktopShell()) return "";
+  try {
+    const url = new URL(window.location.href);
+    const param = url.searchParams.get("token")?.trim() || "";
+    if (!param) return "";
+    url.searchParams.delete("token");
+    const clean =
+      url.pathname +
+      (url.searchParams.toString() ? `?${url.searchParams.toString()}` : "") +
+      url.hash;
+    window.history.replaceState({}, "", clean);
+    const cfg: RemoteConfig = {
+      url: normalizeUrl(window.location.origin),
+      token: param,
+      label: "Nuvem",
+      active: true,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    return param;
+  } catch {
+    return "";
+  }
+}
+
 export function getRemoteConfig(): RemoteConfig {
+  const fromUrl = bootstrapWebTokenFromUrl();
+  if (fromUrl && typeof window !== "undefined" && !hasDesktopShell()) {
+    return {
+      url: normalizeUrl(window.location.origin),
+      token: fromUrl,
+      label: "Nuvem",
+      active: true,
+    };
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const savedUrl =
+        typeof parsed.url === "string" ? normalizeUrl(parsed.url) : "";
+      const savedToken =
+        typeof parsed.token === "string" ? parsed.token.trim() : "";
+      if (!hasDesktopShell() && typeof window !== "undefined") {
+        // In web/PWA mode, always target the current origin unless user explicitly saved same origin.
+        return {
+          url: normalizeUrl(window.location.origin),
+          token: savedToken,
+          label: typeof parsed.label === "string" ? parsed.label.trim() : "Nuvem",
+          active: true,
+        };
+      }
       return {
-        url: typeof parsed.url === "string" ? normalizeUrl(parsed.url) : "",
-        token: typeof parsed.token === "string" ? parsed.token.trim() : "",
+        url: savedUrl,
+        token: savedToken,
         label: typeof parsed.label === "string" ? parsed.label.trim() : "",
         active: Boolean(parsed.active),
       };
@@ -52,15 +110,39 @@ export function getRemoteConfig(): RemoteConfig {
     /* localStorage unavailable in restricted contexts. */
   }
   if (!hasDesktopShell() && typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
     return {
       url: normalizeUrl(window.location.origin),
-      token: params.get("token")?.trim() || "",
+      token: "",
       label: "Nuvem",
       active: true,
     };
   }
   return { url: "", token: "", label: "", active: false };
+}
+
+export function needsWebToken(): boolean {
+  if (typeof window === "undefined" || hasDesktopShell()) return false;
+  return !currentRemote.token;
+}
+
+export function saveWebToken(token: string) {
+  if (typeof window === "undefined") return;
+  persistRemote({
+    url: normalizeUrl(window.location.origin),
+    token: token.trim(),
+    label: currentRemote.label || "Nuvem",
+    active: true,
+  });
+}
+
+export function clearWebToken() {
+  if (typeof window === "undefined") return;
+  persistRemote({
+    url: normalizeUrl(window.location.origin),
+    token: "",
+    label: currentRemote.label || "Nuvem",
+    active: true,
+  });
 }
 
 let currentRemote: RemoteConfig = getRemoteConfig();
@@ -96,19 +178,33 @@ function bindEventSource() {
   activeStreamCleanup?.();
   activeStreamCleanup = undefined;
 
+  const cleanups: (() => void)[] = [];
   const remote = activeRemoteBase();
   if (remote) {
-    if (!remote.token || typeof EventSource === "undefined") return;
-    const url = `${remote.url}/api/events?token=${encodeURIComponent(remote.token)}`;
-    const es = new EventSource(url);
-    es.onmessage = (msg) => {
-      try {
-        dispatchEvent(JSON.parse(msg.data) as AppEvent);
-      } catch {
-        /* Ignore malformed event frame. */
-      }
+    if (remote.token && typeof EventSource !== "undefined") {
+      const url = `${remote.url}/api/events?token=${encodeURIComponent(remote.token)}`;
+      const es = new EventSource(url);
+      es.onmessage = (msg) => {
+        try {
+          dispatchEvent(JSON.parse(msg.data) as AppEvent);
+        } catch {
+          /* Ignore malformed event frame. */
+        }
+      };
+      cleanups.push(() => es.close());
+    }
+    // Keep listening to local Desktop-only Colab controller events even while
+    // the workspace itself is connected to a remote Cloud VM.
+    if (hasDesktopShell()) {
+      cleanups.push(
+        window.codebit!.onEvent((ev) => {
+          if (ev.type === "colab") dispatchEvent(ev);
+        }),
+      );
+    }
+    activeStreamCleanup = () => {
+      for (const fn of cleanups) fn();
     };
-    activeStreamCleanup = () => es.close();
     return;
   }
 

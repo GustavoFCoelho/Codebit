@@ -1,0 +1,1032 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Store } from "./store";
+import type { CryptoBox } from "./platform";
+import type {
+  AppEvent,
+  ColabBootResult,
+  ColabConfigPublic,
+  ColabGpuType,
+  ColabSessionInfo,
+  ColabState,
+  ColabUsageInfo,
+} from "../shared/types";
+
+interface StoredColabConfig {
+  id: string;
+  gpu: ColabGpuType;
+  highMem: boolean;
+  fallbackGpu: boolean;
+  repo: string;
+  branch: string;
+  tsHostname: string;
+  idleMinutes: number;
+}
+
+interface StoredColabSecrets {
+  vaultPassphrase?: string;
+  tsAuthKey?: string;
+  githubToken?: string;
+  rcloneConf?: string;
+}
+
+export interface ColabCommandSpec {
+  bin: string;
+  prefixArgs: string[];
+}
+
+export interface ColabRunOptions {
+  stdin?: string;
+  timeoutMs?: number;
+  abortOnAuthPrompt?: boolean;
+  onLine?: (line: string, stream: "stdout" | "stderr") => void;
+}
+
+export interface ColabRunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  needsAuth: boolean;
+  authUrl?: string;
+}
+
+export interface ColabRunner {
+  detect(): Promise<{ spec?: ColabCommandSpec; version?: string }>;
+  run(
+    spec: ColabCommandSpec,
+    args: string[],
+    opts?: ColabRunOptions,
+  ): Promise<ColabRunResult>;
+  spawnInteractive(spec: ColabCommandSpec, args: string[]): ChildProcess;
+}
+
+const DEFAULT_CONFIG: StoredColabConfig = {
+  id: "colab",
+  gpu: "G4",
+  highMem: false,
+  fallbackGpu: true,
+  repo: "https://github.com/GustavoFCoelho/Codebit.git",
+  branch: "main",
+  tsHostname: "codebit-colab",
+  idleMinutes: 25,
+};
+
+const AUTH_URL_RE = /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\S+/;
+const AUTH_PROMPT_RE = /Enter the authorization code|To authorize colab-cli/i;
+
+export function parseColabUsage(raw: string): ColabUsageInfo | undefined {
+  const bal = /Current balance:\s*([0-9]+(?:\.[0-9]+)?)/i.exec(raw);
+  const rate = /Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*\/hr/i.exec(raw);
+  const active = /Active assignments:\s*(\d+)/i.exec(raw);
+  if (!bal && !rate && !active) return undefined;
+  const currentBalance = bal ? Number(bal[1]) : 0;
+  const consumptionRateHourly = rate ? Number(rate[1]) : 0;
+  const assignmentsCount = active ? Number(active[1]) : 0;
+  const estimatedHoursLeft =
+    consumptionRateHourly > 0
+      ? Number((currentBalance / consumptionRateHourly).toFixed(2))
+      : undefined;
+  return {
+    currentBalance,
+    consumptionRateHourly,
+    assignmentsCount,
+    estimatedHoursLeft,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export function parseColabSessions(raw: string): ColabSessionInfo[] {
+  const list: ColabSessionInfo[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match =
+      /^\[([^\]]+)\]\s+(\S+)\s+\|\s+Hardware:\s*([^|]+)\|\s+Shape:\s*([^|]+)\|\s+Variant:\s*(.+)$/i.exec(
+        trimmed,
+      );
+    if (!match) continue;
+    list.push({
+      name: match[1].trim(),
+      endpoint: match[2].trim(),
+      hardware: match[3].trim(),
+      shape: match[4].trim(),
+      variant: match[5].trim(),
+    });
+  }
+  return list;
+}
+
+function candidateColabPaths(): string[] {
+  const candidates: string[] = [];
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA;
+    const localAppData = process.env.LOCALAPPDATA;
+    if (appData) {
+      const pyRoot = join(appData, "Python");
+      if (existsSync(pyRoot)) {
+        for (const entry of readdirSync(pyRoot)) {
+          const p = join(pyRoot, entry, "Scripts", "colab.exe");
+          if (existsSync(p)) candidates.push(p);
+        }
+      }
+    }
+    if (localAppData) {
+      const progPy = join(localAppData, "Programs", "Python");
+      if (existsSync(progPy)) {
+        for (const entry of readdirSync(progPy)) {
+          const p = join(progPy, entry, "Scripts", "colab.exe");
+          if (existsSync(p)) candidates.push(p);
+        }
+      }
+    }
+    candidates.push("colab.exe", "colab");
+  } else {
+    const localBin = join(homedir(), ".local", "bin", "colab");
+    if (existsSync(localBin)) candidates.push(localBin);
+    candidates.push("colab");
+  }
+  return [...new Set(candidates)];
+}
+
+function runSubprocess(
+  bin: string,
+  args: string[],
+  opts: ColabRunOptions = {},
+): Promise<ColabRunResult> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, {
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let outBuf = "";
+    let errBuf = "";
+    let needsAuth = false;
+    let authUrl: string | undefined;
+    let done = false;
+
+    const finish = (code: number) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (outBuf.trim()) opts.onLine?.(outBuf.trim(), "stdout");
+      if (errBuf.trim()) opts.onLine?.(errBuf.trim(), "stderr");
+      resolve({ code, stdout, stderr, needsAuth, authUrl });
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* Process already terminated. */
+      }
+      stderr += "\nTempo esgotado ao executar google-colab-cli.";
+      finish(124);
+    }, opts.timeoutMs ?? 60_000);
+
+    const inspectChunk = (chunk: string, stream: "stdout" | "stderr") => {
+      const urlMatch = AUTH_URL_RE.exec(chunk);
+      if (urlMatch) authUrl = urlMatch[0];
+      if (AUTH_PROMPT_RE.test(chunk) || AUTH_URL_RE.test(chunk)) {
+        needsAuth = true;
+        if (opts.abortOnAuthPrompt) {
+          try {
+            child.kill();
+          } catch {
+            /* Ignore kill race. */
+          }
+        }
+      }
+      if (stream === "stdout") {
+        stdout += chunk;
+        outBuf += chunk;
+        const lines = outBuf.split(/\r?\n/);
+        outBuf = lines.pop() ?? "";
+        for (const l of lines) {
+          if (l.trim()) opts.onLine?.(l, "stdout");
+        }
+      } else {
+        stderr += chunk;
+        errBuf += chunk;
+        const lines = errBuf.split(/\r?\n/);
+        errBuf = lines.pop() ?? "";
+        for (const l of lines) {
+          if (l.trim()) opts.onLine?.(l, "stderr");
+        }
+      }
+    };
+
+    child.stdout?.on("data", (d: Buffer) => inspectChunk(d.toString("utf8"), "stdout"));
+    child.stderr?.on("data", (d: Buffer) => inspectChunk(d.toString("utf8"), "stderr"));
+    child.on("error", (err) => {
+      stderr += err.message;
+      finish(1);
+    });
+    child.on("close", (code) => finish(code ?? 1));
+
+    if (opts.stdin !== undefined) {
+      child.stdin?.write(opts.stdin);
+    }
+    child.stdin?.end();
+  });
+}
+
+const defaultColabRunner: ColabRunner = {
+  async detect() {
+    for (const bin of candidateColabPaths()) {
+      const res = await runSubprocess(bin, ["--version"], { timeoutMs: 8000 });
+      if (res.code === 0) {
+        const version = (res.stdout || res.stderr).trim().split(/\r?\n/)[0];
+        return { spec: { bin, prefixArgs: [] }, version };
+      }
+    }
+    for (const py of process.platform === "win32"
+      ? ["py", "python", "python3"]
+      : ["python3", "python"]) {
+      const args = py === "py" ? ["-3", "-m", "colab_cli.cli"] : ["-m", "colab_cli.cli"];
+      const res = await runSubprocess(py, [...args, "--version"], {
+        timeoutMs: 8000,
+      });
+      if (res.code === 0) {
+        const version = (res.stdout || res.stderr).trim().split(/\r?\n/)[0];
+        return { spec: { bin: py, prefixArgs: args }, version };
+      }
+    }
+    return {};
+  },
+  run(spec, args, opts) {
+    return runSubprocess(spec.bin, [...spec.prefixArgs, ...args], opts);
+  },
+  spawnInteractive(spec, args) {
+    return spawn(spec.bin, [...spec.prefixArgs, ...args], {
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  },
+};
+
+export function buildColabBootstrapPython(params: {
+  repo: string;
+  branch: string;
+  tsHostname: string;
+  idleMinutes: number;
+  vaultPassphrase?: string;
+  tsAuthKey?: string;
+  githubToken?: string;
+  rcloneConf?: string;
+}): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      repo: params.repo,
+      branch: params.branch,
+      tsHostname: params.tsHostname,
+      idleMinutes: String(params.idleMinutes),
+      vaultPassphrase: params.vaultPassphrase || "",
+      tsAuthKey: params.tsAuthKey || "",
+      githubToken: params.githubToken || "",
+      rcloneConf: params.rcloneConf || "",
+    }),
+    "utf8",
+  ).toString("base64");
+
+  // Executed inside the remote Colab kernel via `colab exec -s codebit`.
+  // Secrets stay in memory/stdin only and are never printed to stdout.
+  return `
+import base64, json, os, shutil, subprocess, sys, time
+
+cfg = json.loads(base64.b64decode("${payload}").decode("utf-8"))
+
+def run_stream(cmd, env=None):
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
+    for line in p.stdout:
+        print(line, end="", flush=True)
+    rc = p.wait()
+    if rc != 0:
+        raise RuntimeError(f"Comando falhou ({rc}): {' '.join(cmd)}")
+
+rclone_conf = cfg.get("rcloneConf", "").strip()
+drive_dir = "/content/drive/MyDrive"
+if rclone_conf:
+    print("[codebit-boot] Montando Google Drive via rclone (zero popup)...", flush=True)
+    if not shutil.which("rclone"):
+        run_stream(["bash", "-lc", "curl -fsSL https://rclone.org/install.sh | bash >/dev/null"])
+    os.makedirs("/root/.config/rclone", exist_ok=True)
+    with open("/root/.config/rclone/rclone.conf", "w", encoding="utf-8") as f:
+        f.write(rclone_conf + "\\n")
+    os.chmod("/root/.config/rclone/rclone.conf", 0o600)
+    os.makedirs(drive_dir, exist_ok=True)
+    mounted = subprocess.run(["mountpoint", "-q", drive_dir]).returncode == 0
+    if not mounted:
+        subprocess.Popen([
+            "rclone", "mount", "gdrive:", drive_dir,
+            "--vfs-cache-mode", "writes",
+            "--vfs-cache-max-age", "1h",
+            "--dir-cache-time", "30s",
+            "--poll-interval", "15s",
+            "--allow-other",
+            "--daemon",
+        ])
+        for _ in range(40):
+            if subprocess.run(["mountpoint", "-q", drive_dir]).returncode == 0:
+                mounted = True
+                break
+            time.sleep(0.5)
+    if not mounted:
+        raise RuntimeError("Falha ao montar Google Drive via rclone. Verifique o RCLONE_CONF.")
+    print("[codebit-boot] Google Drive montado em /content/drive/MyDrive.", flush=True)
+else:
+    print("[codebit-boot] RCLONE_CONF não informado; usando pasta local /content/drive/MyDrive.", flush=True)
+    os.makedirs(drive_dir, exist_ok=True)
+
+env = os.environ.copy()
+env["CODEBIT_REPO"] = cfg["repo"]
+env["CODEBIT_BRANCH"] = cfg["branch"]
+env["CODEBIT_TS_HOSTNAME"] = cfg["tsHostname"]
+env["CODEBIT_IDLE_MINUTES"] = cfg["idleMinutes"]
+env["CODEBIT_DRIVE_CACHE"] = "1"
+env["CODEBIT_TOOLCHAIN_BG"] = "1"
+if cfg.get("vaultPassphrase"):
+    env["CODEBIT_VAULT_PASSPHRASE"] = cfg["vaultPassphrase"]
+if cfg.get("tsAuthKey"):
+    env["TS_AUTHKEY"] = cfg["tsAuthKey"]
+if cfg.get("githubToken"):
+    env["GITHUB_TOKEN"] = cfg["githubToken"]
+    askpass = "/tmp/codebit-git-askpass.sh"
+    with open(askpass, "w", encoding="utf-8") as f:
+        f.write("#!/usr/bin/env bash\\ncase \\"$1\\" in *Username*) echo x-access-token ;; *) echo \\"$GITHUB_TOKEN\\" ;; esac\\n")
+    os.chmod(askpass, 0o700)
+    env["GIT_ASKPASS"] = askpass
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
+print("[codebit-boot] Sincronizando repositório Codebit...", flush=True)
+if not os.path.exists("/content/codebit/.git"):
+    run_stream(["git", "clone", "--depth", "1", "--branch", cfg["branch"], cfg["repo"], "/content/codebit"], env=env)
+else:
+    run_stream(["git", "-C", "/content/codebit", "fetch", "--depth", "1", "origin", cfg["branch"]], env=env)
+    run_stream(["git", "-C", "/content/codebit", "reset", "--hard", f"origin/{cfg['branch']}"], env=env)
+
+print("[codebit-boot] Executando bootstrap.sh...", flush=True)
+run_stream(["bash", "/content/codebit/cloud/colab/bootstrap.sh"], env=env)
+
+ts_ip = subprocess.check_output(
+    ["bash", "-lc", "tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || true"],
+    text=True,
+).strip()
+token = ""
+token_path = "/tmp/codebit-data/server.token"
+if os.path.exists(token_path):
+    with open(token_path, "r", encoding="utf-8") as f:
+        token = f.read().strip()
+gpu_name = subprocess.check_output(
+    ["bash", "-lc", "nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1 || echo CPU"],
+    text=True,
+).strip()
+
+port = env.get("CODEBIT_SERVER_PORT", "4789")
+print(f"CODEBIT_READY_GPU={gpu_name}", flush=True)
+if ts_ip:
+    print(f"CODEBIT_READY_URL=http://{ts_ip}:{port}", flush=True)
+print(f"CODEBIT_READY_DNS=http://{cfg['tsHostname']}:{port}", flush=True)
+if token:
+    print(f"CODEBIT_READY_TOKEN={token}", flush=True)
+`.trim();
+}
+
+export class ColabService {
+  private spec?: ColabCommandSpec;
+  private cliVersion?: string;
+  private authenticated = false;
+  private authPendingUrl?: string;
+  private authChild?: ChildProcess;
+  private booting = false;
+  private bootPhase?: string;
+  private bootLog: string[] = [];
+  private lastError?: string;
+  private usage?: ColabUsageInfo;
+  private sessionStartBalance?: number;
+  private sessionStartedAt?: string;
+  private sessions: ColabSessionInfo[] = [];
+  private runner: ColabRunner;
+
+  constructor(
+    private deps: {
+      store: Store;
+      crypto: CryptoBox;
+      emit: (event: AppEvent) => void;
+      secretFallback?: (name: string) => string | undefined;
+      runner?: ColabRunner;
+    },
+  ) {
+    this.runner = deps.runner ?? defaultColabRunner;
+  }
+
+  private storedConfig(): StoredColabConfig {
+    try {
+      const saved = this.deps.store.get<StoredColabConfig>("colab-config", "colab");
+      return { ...DEFAULT_CONFIG, ...saved };
+    } catch {
+      return { ...DEFAULT_CONFIG };
+    }
+  }
+
+  private storedSecrets(): StoredColabSecrets {
+    const raw = this.deps.store.secret("colab-boot-secrets");
+    if (!raw) return {};
+    try {
+      return JSON.parse(this.deps.crypto.decrypt(raw)) as StoredColabSecrets;
+    } catch {
+      return {};
+    }
+  }
+
+  private resolveSecret(
+    key: keyof StoredColabSecrets,
+    secretNames: string[],
+  ): { value: string; source?: "colab" | "secrets" } {
+    const dedicated = this.storedSecrets()[key]?.trim();
+    if (dedicated) return { value: dedicated, source: "colab" };
+    for (const name of secretNames) {
+      const v = this.deps.secretFallback?.(name)?.trim();
+      if (v) return { value: v, source: "secrets" };
+    }
+    return { value: "" };
+  }
+
+  publicConfig(): ColabConfigPublic {
+    const cfg = this.storedConfig();
+    const vault = this.resolveSecret("vaultPassphrase", [
+      "CODEBIT_VAULT_PASSPHRASE",
+    ]);
+    const ts = this.resolveSecret("tsAuthKey", ["TS_AUTHKEY", "TSKEY_API_COLAB"]);
+    const gh = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]);
+    const rclone = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]);
+    return {
+      gpu: cfg.gpu,
+      highMem: cfg.highMem,
+      fallbackGpu: cfg.fallbackGpu,
+      repo: cfg.repo,
+      branch: cfg.branch,
+      tsHostname: cfg.tsHostname,
+      idleMinutes: cfg.idleMinutes,
+      hasVaultPassphrase: !!vault.value,
+      hasTsAuthKey: !!ts.value,
+      hasGithubToken: !!gh.value,
+      hasRcloneConf: !!rclone.value,
+      vaultPassphraseSource: vault.source,
+      tsAuthKeySource: ts.source,
+      githubTokenSource: gh.source,
+      rcloneConfSource: rclone.source,
+    };
+  }
+
+  state(): ColabState {
+    return {
+      cliInstalled: !!this.spec,
+      cliPath: this.spec
+        ? [this.spec.bin, ...this.spec.prefixArgs].join(" ")
+        : undefined,
+      cliVersion: this.cliVersion,
+      authenticated: this.authenticated,
+      authPendingUrl: this.authPendingUrl,
+      booting: this.booting,
+      bootPhase: this.bootPhase,
+      bootLog: [...this.bootLog],
+      lastError: this.lastError,
+      usage: this.usage ? { ...this.usage } : undefined,
+      sessionStartBalance: this.sessionStartBalance,
+      sessionStartedAt: this.sessionStartedAt,
+      sessions: [...this.sessions],
+      config: this.publicConfig(),
+    };
+  }
+
+  private broadcast() {
+    this.deps.emit({ type: "colab", state: this.state() });
+  }
+
+  private pushLog(line: string) {
+    // Never leak server tokens or secret assignments into logs.
+    if (
+      line.includes("CODEBIT_READY_TOKEN=") ||
+      /Token de acesso:/i.test(line)
+    ) {
+      return;
+    }
+    const clean = line.replace(/\r/g, "").trimEnd();
+    if (!clean) return;
+    this.bootLog.push(clean.slice(0, 260));
+    if (this.bootLog.length > 160) {
+      this.bootLog.splice(0, this.bootLog.length - 160);
+    }
+    this.broadcast();
+  }
+
+  async ensureCli(): Promise<ColabCommandSpec> {
+    if (this.spec) return this.spec;
+    const found = await this.runner.detect();
+    this.spec = found.spec;
+    this.cliVersion = found.version;
+    if (!this.spec) {
+      throw new Error(
+        "google-colab-cli não encontrado. Instale com: pip install google-colab-cli",
+      );
+    }
+    return this.spec;
+  }
+
+  async detect(): Promise<ColabState> {
+    const found = await this.runner.detect();
+    this.spec = found.spec;
+    this.cliVersion = found.version;
+    this.broadcast();
+    return this.state();
+  }
+
+  saveConfig(input: {
+    gpu?: ColabGpuType;
+    highMem?: boolean;
+    fallbackGpu?: boolean;
+    repo?: string;
+    branch?: string;
+    tsHostname?: string;
+    idleMinutes?: number;
+    vaultPassphrase?: string;
+    tsAuthKey?: string;
+    githubToken?: string;
+    rcloneConf?: string;
+    clearVaultPassphrase?: boolean;
+    clearTsAuthKey?: boolean;
+    clearGithubToken?: boolean;
+    clearRcloneConf?: boolean;
+  }): ColabState {
+    const cur = this.storedConfig();
+    const next: StoredColabConfig = {
+      id: "colab",
+      gpu: input.gpu ?? cur.gpu,
+      highMem: input.highMem ?? cur.highMem,
+      fallbackGpu: input.fallbackGpu ?? cur.fallbackGpu,
+      repo: input.repo?.trim() || cur.repo,
+      branch: input.branch?.trim() || cur.branch,
+      tsHostname: input.tsHostname?.trim() || cur.tsHostname,
+      idleMinutes:
+        input.idleMinutes !== undefined
+          ? Math.max(0, Math.min(240, Math.round(input.idleMinutes)))
+          : cur.idleMinutes,
+    };
+    this.deps.store.put("colab-config", next);
+
+    const secrets = this.storedSecrets();
+    let secretsChanged = false;
+    const applySecret = (
+      field: keyof StoredColabSecrets,
+      value?: string,
+      clear?: boolean,
+    ) => {
+      if (clear) {
+        delete secrets[field];
+        secretsChanged = true;
+      } else if (typeof value === "string" && value.trim()) {
+        secrets[field] = value.trim();
+        secretsChanged = true;
+      }
+    };
+    applySecret("vaultPassphrase", input.vaultPassphrase, input.clearVaultPassphrase);
+    applySecret("tsAuthKey", input.tsAuthKey, input.clearTsAuthKey);
+    applySecret("githubToken", input.githubToken, input.clearGithubToken);
+    applySecret("rcloneConf", input.rcloneConf, input.clearRcloneConf);
+
+    if (secretsChanged) {
+      this.deps.store.setSecret(
+        "colab-boot-secrets",
+        this.deps.crypto.encrypt(JSON.stringify(secrets)),
+      );
+    }
+    this.broadcast();
+    return this.state();
+  }
+
+  async refresh(): Promise<ColabState> {
+    try {
+      const spec = await this.ensureCli();
+      const prevAssignments = this.usage?.assignmentsCount ?? 0;
+      const usageRes = await this.runner.run(spec, ["--auth", "oauth2", "usage"], {
+        timeoutMs: 20_000,
+        abortOnAuthPrompt: true,
+      });
+      if (usageRes.needsAuth) {
+        this.authenticated = false;
+        this.lastError = undefined;
+        this.broadcast();
+        return this.state();
+      }
+      if (usageRes.code !== 0) {
+        this.lastError =
+          usageRes.stderr.trim() ||
+          usageRes.stdout.trim() ||
+          "Falha ao consultar Compute Units no Google Colab.";
+        this.broadcast();
+        return this.state();
+      }
+      const parsedUsage = parseColabUsage(usageRes.stdout + "\n" + usageRes.stderr);
+      if (parsedUsage) {
+        this.authenticated = true;
+        this.usage = parsedUsage;
+        this.lastError = undefined;
+        if (
+          parsedUsage.assignmentsCount > 0 &&
+          (this.sessionStartBalance === undefined || prevAssignments === 0)
+        ) {
+          this.sessionStartBalance = parsedUsage.currentBalance;
+          this.sessionStartedAt = new Date().toISOString();
+        } else if (parsedUsage.assignmentsCount === 0) {
+          this.sessionStartBalance = undefined;
+          this.sessionStartedAt = undefined;
+        }
+      }
+
+      const sessRes = await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "sessions"],
+        { timeoutMs: 20_000, abortOnAuthPrompt: true },
+      );
+      if (sessRes.code === 0) {
+        this.sessions = parseColabSessions(sessRes.stdout + "\n" + sessRes.stderr);
+      }
+    } catch (e) {
+      this.lastError = (e as Error).message;
+    }
+    this.broadcast();
+    return this.state();
+  }
+
+  async startAuth(): Promise<{ url?: string; alreadyAuthenticated: boolean }> {
+    const spec = await this.ensureCli();
+    this.cancelAuth();
+    this.lastError = undefined;
+
+    return new Promise((resolve, reject) => {
+      const child = this.runner.spawnInteractive(spec, [
+        "--auth",
+        "oauth2",
+        "usage",
+      ]);
+      this.authChild = child;
+      let combined = "";
+      let resolved = false;
+
+      const timer = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          this.cancelAuth();
+          reject(
+            new Error(
+              "Tempo esgotado aguardando URL de autenticação do Google Colab.",
+            ),
+          );
+        }
+      }, 20_000);
+
+      const handleChunk = (text: string) => {
+        combined += text;
+        const urlMatch = AUTH_URL_RE.exec(combined);
+        if (urlMatch && !resolved) {
+          resolved = true;
+          clearTimeout(timer);
+          this.authPendingUrl = urlMatch[0];
+          this.broadcast();
+          resolve({ url: this.authPendingUrl, alreadyAuthenticated: false });
+        }
+      };
+
+      child.stdout?.on("data", (d: Buffer) => handleChunk(d.toString("utf8")));
+      child.stderr?.on("data", (d: Buffer) => handleChunk(d.toString("utf8")));
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        this.authChild = undefined;
+        if (!resolved) {
+          resolved = true;
+          reject(err);
+        }
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (this.authChild === child) this.authChild = undefined;
+        if (!resolved) {
+          resolved = true;
+          const usage = parseColabUsage(combined);
+          if (code === 0 && usage) {
+            this.authenticated = true;
+            this.usage = usage;
+            this.authPendingUrl = undefined;
+            this.broadcast();
+            resolve({ alreadyAuthenticated: true });
+          } else {
+            reject(
+              new Error(
+                combined.trim() ||
+                  "Não foi possível iniciar o login do Google Colab.",
+              ),
+            );
+          }
+        }
+      });
+    });
+  }
+
+  async completeAuth(code: string): Promise<ColabState> {
+    const trimmed = code.trim();
+    if (!trimmed) throw new Error("Cole o código de autorização exibido pelo Google.");
+    const child = this.authChild;
+    if (!child || !child.stdin) {
+      throw new Error("Nenhum login em andamento. Clique em Conectar conta Google novamente.");
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let out = "";
+      const onData = (d: Buffer) => {
+        out += d.toString("utf8");
+      };
+      child.stdout?.on("data", onData);
+      child.stderr?.on("data", onData);
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* Ignore. */
+        }
+        reject(new Error("Tempo esgotado validando o código de autorização."));
+      }, 30_000);
+      child.once("close", (exitCode) => {
+        clearTimeout(timer);
+        this.authChild = undefined;
+        this.authPendingUrl = undefined;
+        if (exitCode === 0) {
+          this.authenticated = true;
+          const usage = parseColabUsage(out);
+          if (usage) this.usage = usage;
+          resolve();
+        } else {
+          reject(
+            new Error(
+              out.trim() ||
+                "Código de autorização recusado ou expirado. Tente novamente.",
+            ),
+          );
+        }
+      });
+      child.stdin!.write(trimmed + "\n");
+      child.stdin!.end();
+    });
+
+    return this.refresh();
+  }
+
+  cancelAuth(): ColabState {
+    if (this.authChild) {
+      try {
+        this.authChild.kill();
+      } catch {
+        /* Ignore. */
+      }
+      this.authChild = undefined;
+    }
+    this.authPendingUrl = undefined;
+    this.broadcast();
+    return this.state();
+  }
+
+  async startVm(opts?: {
+    gpu?: ColabGpuType;
+    highMem?: boolean;
+    fallbackGpu?: boolean;
+    sessionName?: string;
+  }): Promise<ColabBootResult> {
+    if (this.booting) {
+      throw new Error("Já existe um boot de VM Colab em andamento.");
+    }
+    const spec = await this.ensureCli();
+    const cfg = this.storedConfig();
+    const sessionName = opts?.sessionName?.trim() || "codebit";
+    const requestedGpu = opts?.gpu ?? cfg.gpu;
+    const highMem = opts?.highMem ?? cfg.highMem;
+    const allowFallback = opts?.fallbackGpu ?? cfg.fallbackGpu;
+
+    this.booting = true;
+    this.bootLog = [];
+    this.lastError = undefined;
+    this.bootPhase = "Consultando conta Google Colab…";
+    this.broadcast();
+
+    try {
+      // Snapshot CU balance before provisioning to measure session burn.
+      const preUsage = await this.runner.run(spec, ["--auth", "oauth2", "usage"], {
+        timeoutMs: 20_000,
+        abortOnAuthPrompt: true,
+      });
+      if (preUsage.needsAuth) {
+        this.authenticated = false;
+        throw new Error(
+          "Conta Google Colab não autenticada. Clique em Conectar conta Google primeiro.",
+        );
+      }
+      const parsedPre = parseColabUsage(preUsage.stdout + "\n" + preUsage.stderr);
+      if (parsedPre) {
+        this.authenticated = true;
+        this.usage = parsedPre;
+        this.sessionStartBalance = parsedPre.currentBalance;
+        this.sessionStartedAt = new Date().toISOString();
+      }
+
+      const gpuQueue: ColabGpuType[] = [requestedGpu];
+      if (allowFallback && requestedGpu === "G4") {
+        gpuQueue.push("L4", "T4");
+      } else if (allowFallback && requestedGpu === "A100") {
+        gpuQueue.push("L4", "T4");
+      } else if (allowFallback && requestedGpu === "L4") {
+        gpuQueue.push("T4");
+      }
+
+      let allocatedGpu: ColabGpuType | undefined;
+      let lastAllocError = "";
+
+      for (const candidate of gpuQueue) {
+        this.bootPhase =
+          candidate === "CPU"
+            ? "Provisionando VM Colab (CPU)…"
+            : `Provisionando VM Colab (${candidate})…`;
+        this.pushLog(`[codebit] Solicitando runtime ${candidate} (sessão '${sessionName}')…`);
+
+        const args = ["--auth", "oauth2", "new", "-s", sessionName];
+        if (candidate !== "CPU") args.push("--gpu", candidate);
+        if (highMem) args.push("--high-mem");
+
+        const res = await this.runner.run(spec, args, {
+          timeoutMs: 120_000,
+          abortOnAuthPrompt: true,
+          onLine: (line) => this.pushLog(line),
+        });
+        if (res.needsAuth) {
+          this.authenticated = false;
+          throw new Error("Sessão Google expirada. Autentique novamente.");
+        }
+        if (res.code === 0) {
+          allocatedGpu = candidate;
+          break;
+        }
+        lastAllocError = (res.stderr || res.stdout).trim();
+        this.pushLog(
+          `[codebit] ${candidate} indisponível (${lastAllocError.split(/\r?\n/)[0] || "sem capacidade"}).`,
+        );
+      }
+
+      if (!allocatedGpu) {
+        throw new Error(
+          lastAllocError ||
+            `Não foi possível alocar a VM Colab (${gpuQueue.join(" → ")}).`,
+        );
+      }
+
+      const vault = this.resolveSecret("vaultPassphrase", [
+        "CODEBIT_VAULT_PASSPHRASE",
+      ]).value;
+      const tsKey = this.resolveSecret("tsAuthKey", [
+        "TS_AUTHKEY",
+        "TSKEY_API_COLAB",
+      ]).value;
+      const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
+      const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+
+      if (!rcloneConf) {
+        this.bootPhase = "Montando Google Drive na VM…";
+        this.pushLog(
+          "[codebit] RCLONE_CONF não configurado; tentando drivemount oficial do colab-cli…",
+        );
+        await this.runner.run(
+          spec,
+          ["--auth", "oauth2", "drivemount", "-s", sessionName],
+          {
+            timeoutMs: 60_000,
+            abortOnAuthPrompt: true,
+            onLine: (l) => this.pushLog(l),
+          },
+        );
+      }
+
+      this.bootPhase = "Executando bootstrap.sh + Tailscale + codebit-server…";
+      this.broadcast();
+
+      const script = buildColabBootstrapPython({
+        repo: cfg.repo,
+        branch: cfg.branch,
+        tsHostname: cfg.tsHostname,
+        idleMinutes: cfg.idleMinutes,
+        vaultPassphrase: vault || undefined,
+        tsAuthKey: tsKey || undefined,
+        githubToken: ghToken || undefined,
+        rcloneConf: rcloneConf || undefined,
+      });
+
+      let readyUrl = "";
+      let readyDns = "";
+      let readyToken = "";
+      let readyGpu: string = allocatedGpu;
+
+      const execRes = await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "exec", "-s", sessionName],
+        {
+          stdin: script + "\n",
+          timeoutMs: 12 * 60_000,
+          abortOnAuthPrompt: true,
+          onLine: (line) => {
+            if (line.startsWith("CODEBIT_READY_URL=")) {
+              readyUrl = line.slice("CODEBIT_READY_URL=".length).trim();
+              this.pushLog(`[codebit] Servidor pronto em ${readyUrl}`);
+              return;
+            }
+            if (line.startsWith("CODEBIT_READY_DNS=")) {
+              readyDns = line.slice("CODEBIT_READY_DNS=".length).trim();
+              return;
+            }
+            if (line.startsWith("CODEBIT_READY_TOKEN=")) {
+              readyToken = line.slice("CODEBIT_READY_TOKEN=".length).trim();
+              this.pushLog("[codebit] Token de acesso recebido com segurança.");
+              return;
+            }
+            if (line.startsWith("CODEBIT_READY_GPU=")) {
+              readyGpu = line.slice("CODEBIT_READY_GPU=".length).trim() || allocatedGpu!;
+              return;
+            }
+            this.pushLog(line);
+          },
+        },
+      );
+
+      if (execRes.code !== 0) {
+        throw new Error(
+          execRes.stderr.trim() ||
+            "Falha ao executar bootstrap.sh na VM Colab. Veja o log acima.",
+        );
+      }
+
+      const finalUrl = readyUrl || readyDns;
+      if (!finalUrl || !readyToken) {
+        throw new Error(
+          "Bootstrap concluiu, mas não retornou URL Tailscale ou token. Verifique se TS_AUTHKEY está configurada.",
+        );
+      }
+
+      this.bootPhase = "VM pronta!";
+      await this.refresh();
+      return {
+        url: finalUrl,
+        dnsUrl: readyDns || undefined,
+        token: readyToken,
+        gpu: readyGpu,
+        sessionName,
+      };
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.pushLog(`[erro] ${this.lastError}`);
+      throw e;
+    } finally {
+      this.booting = false;
+      this.broadcast();
+    }
+  }
+
+  async stopVm(sessionName = "codebit"): Promise<ColabState> {
+    const spec = await this.ensureCli();
+    this.bootPhase = `Encerrando sessão '${sessionName}' no Colab…`;
+    this.pushLog(`[codebit] Encerrando VM Colab '${sessionName}'…`);
+    const res = await this.runner.run(
+      spec,
+      ["--auth", "oauth2", "stop", "-s", sessionName],
+      {
+        timeoutMs: 60_000,
+        abortOnAuthPrompt: true,
+        onLine: (l) => this.pushLog(l),
+      },
+    );
+    if (res.needsAuth) {
+      this.authenticated = false;
+      this.broadcast();
+      throw new Error("Sessão Google expirada. Autentique novamente.");
+    }
+    if (res.code !== 0) {
+      const msg = (res.stderr || res.stdout).trim();
+      if (!/No active session/i.test(msg)) {
+        this.lastError = msg || "Não foi possível encerrar a sessão Colab.";
+        this.broadcast();
+        throw new Error(this.lastError);
+      }
+    }
+    this.bootPhase = undefined;
+    return this.refresh();
+  }
+}

@@ -1,0 +1,1506 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import QRCode from "qrcode";
+import {
+  Activity,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  Copy,
+  Cpu,
+  ExternalLink,
+  Gauge,
+  HardDrive,
+  KeyRound,
+  LoaderCircle,
+  MemoryStick,
+  Play,
+  Power,
+  QrCode,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Terminal,
+  Trash2,
+  TriangleAlert,
+  Wifi,
+  Zap,
+} from "lucide-react";
+import {
+  api,
+  connectRemote,
+  disconnectRemote,
+  getRemoteConfig,
+  hasDesktopShell,
+  isRemoteConnected,
+  onAppEvent,
+} from "./api";
+import { tr, useLanguage } from "./i18n";
+import type {
+  ColabBootResult,
+  ColabGpuType,
+  ColabState,
+  MachineTelemetry,
+  MobileBridgeInfo,
+  RemoteServerInfo,
+} from "../shared/types";
+
+const GPU_OPTIONS: { id: ColabGpuType; label: string; hint: string }[] = [
+  { id: "G4", label: "G4 · RTX PRO 6000", hint: "96 GB VRAM" },
+  { id: "L4", label: "L4 · Ada", hint: "24 GB VRAM" },
+  { id: "A100", label: "A100 · Ampere", hint: "40–80 GB VRAM" },
+  { id: "H100", label: "H100 · Hopper", hint: "80 GB VRAM" },
+  { id: "T4", label: "T4 · Turing", hint: "16 GB VRAM" },
+  { id: "CPU", label: "CPU", hint: "Sem GPU" },
+];
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+function formatGiBFromMiB(mib: number): string {
+  return `${(mib / 1024).toFixed(1)} GiB`;
+}
+
+function formatDuration(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}min`;
+  return `${Math.max(1, m)} min`;
+}
+
+function formatHours(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return "0 min";
+  const totalMin = Math.round(hours * 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h >= 48) return `${Math.floor(h / 24)}d ${h % 24}h`;
+  if (h > 0) return `${h}h ${m}min`;
+  return `${m} min`;
+}
+
+function pct(used: number, total: number): number {
+  if (!total || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+}
+
+function meterTone(percent: number): string {
+  if (percent >= 88) return "high";
+  if (percent >= 68) return "mid";
+  return "";
+}
+
+function QrBox({ value, label }: { value: string; label: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (!value) {
+      setSrc("");
+      return;
+    }
+    void QRCode.toDataURL(value, {
+      width: 210,
+      margin: 1,
+      errorCorrectionLevel: "M",
+      color: { dark: "#111518", light: "#ffffff" },
+    })
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch(() => {
+        if (active) setSrc("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [value]);
+
+  if (!src) {
+    return (
+      <div className="qr-placeholder">
+        <QrCode size={32} />
+      </div>
+    );
+  }
+  return <img className="qr-image" src={src} alt={label} />;
+}
+
+export function CloudMonitor({
+  remoteActive,
+  remoteInfo,
+  colab,
+  onColabChange,
+  onConnected,
+  onOpenCloudModal,
+}: {
+  remoteActive: boolean;
+  remoteInfo?: RemoteServerInfo;
+  colab?: ColabState;
+  onColabChange: (next: ColabState) => void;
+  onConnected: () => void;
+  onOpenCloudModal: () => void;
+}) {
+  useLanguage();
+  const desktop = hasDesktopShell();
+  const [telemetry, setTelemetry] = useState<MachineTelemetry>();
+  const [telemetryError, setTelemetryError] = useState("");
+  const [bridge, setBridge] = useState<MobileBridgeInfo>();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  }>();
+  const [authCode, setAuthCode] = useState("");
+  const [selectedGpu, setSelectedGpu] = useState<ColabGpuType>(
+    colab?.config.gpu ?? "G4",
+  );
+  const [highMem, setHighMem] = useState<boolean>(
+    colab?.config.highMem ?? false,
+  );
+  const [fallbackGpu, setFallbackGpu] = useState<boolean>(
+    colab?.config.fallbackGpu ?? true,
+  );
+  const [showBootConfig, setShowBootConfig] = useState(false);
+  const [tsHostname, setTsHostname] = useState(
+    colab?.config.tsHostname ?? "codebit-colab",
+  );
+  const [idleMinutes, setIdleMinutes] = useState(
+    String(colab?.config.idleMinutes ?? 25),
+  );
+  const [branch, setBranch] = useState(colab?.config.branch ?? "main");
+  const [rcloneConf, setRcloneConf] = useState("");
+  const [tsAuthKey, setTsAuthKey] = useState("");
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [githubToken, setGithubToken] = useState("");
+  const [bootResult, setBootResult] = useState<ColabBootResult>();
+  const [copiedKey, setCopiedKey] = useState("");
+  const [qrTab, setQrTab] = useState<"vm" | "bridge">("vm");
+  const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (!colab) return;
+    setSelectedGpu(colab.config.gpu);
+    setHighMem(colab.config.highMem);
+    setFallbackGpu(colab.config.fallbackGpu);
+    setTsHostname(colab.config.tsHostname);
+    setIdleMinutes(String(colab.config.idleMinutes));
+    setBranch(colab.config.branch);
+  }, [
+    colab?.config.gpu,
+    colab?.config.highMem,
+    colab?.config.fallbackGpu,
+    colab?.config.tsHostname,
+    colab?.config.idleMinutes,
+    colab?.config.branch,
+  ]);
+
+  useEffect(() => {
+    if (logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [colab?.bootLog.length]);
+
+  const loadTelemetry = useCallback(async () => {
+    try {
+      const data = await api<MachineTelemetry>("server.telemetry");
+      setTelemetry(data);
+      setTelemetryError("");
+    } catch (e) {
+      setTelemetryError((e as Error).message);
+    }
+  }, []);
+
+  const loadBridge = useCallback(async () => {
+    try {
+      const info = await api<MobileBridgeInfo>("mobile.info");
+      setBridge(info);
+    } catch {
+      /* Ignore when not supported by headless server. */
+    }
+  }, []);
+
+  const refreshColab = useCallback(async () => {
+    setBusy("refresh");
+    setFeedback(undefined);
+    try {
+      const st = await api<ColabState>("colab.refresh");
+      onColabChange(st);
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }, [onColabChange]);
+
+  useEffect(() => {
+    void loadTelemetry();
+    void loadBridge();
+    void api<ColabState>("colab.state")
+      .then((st) => {
+        onColabChange(st);
+        if (st.cliInstalled) {
+          return api<ColabState>("colab.refresh").then(onColabChange);
+        }
+      })
+      .catch(() => {});
+
+    const teleTimer = setInterval(() => void loadTelemetry(), 4000);
+    const cuTimer = setInterval(() => {
+      void api<ColabState>("colab.refresh")
+        .then(onColabChange)
+        .catch(() => {});
+    }, 60_000);
+
+    const unsub = onAppEvent((ev) => {
+      if (ev.type === "colab") onColabChange(ev.state);
+    });
+
+    return () => {
+      clearInterval(teleTimer);
+      clearInterval(cuTimer);
+      unsub();
+    };
+  }, [loadTelemetry, loadBridge, onColabChange, remoteActive]);
+
+  const copyText = (key: string, value: string) => {
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((k) => (k === key ? "" : k)), 1800);
+    });
+  };
+
+  async function handleStartAuth() {
+    setBusy("auth");
+    setFeedback(undefined);
+    try {
+      const res = await api<{ url?: string; alreadyAuthenticated: boolean }>(
+        "colab.auth.start",
+      );
+      if (res.alreadyAuthenticated) {
+        const st = await api<ColabState>("colab.refresh");
+        onColabChange(st);
+        setFeedback({
+          kind: "ok",
+          text: tr("Conta Google Colab já autenticada."),
+        });
+      } else {
+        setFeedback({
+          kind: "ok",
+          text: tr(
+            "Autorize no navegador que foi aberto e cole o código abaixo.",
+          ),
+        });
+      }
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCompleteAuth() {
+    if (!authCode.trim()) return;
+    setBusy("auth-complete");
+    setFeedback(undefined);
+    try {
+      const st = await api<ColabState>("colab.auth.complete", {
+        code: authCode.trim(),
+      });
+      onColabChange(st);
+      setAuthCode("");
+      setFeedback({
+        kind: "ok",
+        text: tr("Conta Google Colab conectada com sucesso!"),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSaveBootConfig() {
+    setBusy("save-config");
+    setFeedback(undefined);
+    try {
+      const st = await api<ColabState>("colab.config.save", {
+        gpu: selectedGpu,
+        highMem,
+        fallbackGpu,
+        tsHostname: tsHostname.trim() || "codebit-colab",
+        idleMinutes: Number(idleMinutes) || 0,
+        branch: branch.trim() || "main",
+        ...(rcloneConf.trim() ? { rcloneConf: rcloneConf.trim() } : {}),
+        ...(tsAuthKey.trim() ? { tsAuthKey: tsAuthKey.trim() } : {}),
+        ...(vaultPassphrase.trim()
+          ? { vaultPassphrase: vaultPassphrase.trim() }
+          : {}),
+        ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {}),
+      });
+      onColabChange(st);
+      setRcloneConf("");
+      setTsAuthKey("");
+      setVaultPassphrase("");
+      setGithubToken("");
+      setFeedback({
+        kind: "ok",
+        text: tr("Configurações de boot da VM salvas com criptografia."),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleClearSecret(
+    field:
+      | "clearRcloneConf"
+      | "clearTsAuthKey"
+      | "clearVaultPassphrase"
+      | "clearGithubToken",
+  ) {
+    setBusy("save-config");
+    try {
+      const st = await api<ColabState>("colab.config.save", { [field]: true });
+      onColabChange(st);
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleStartVm() {
+    setBusy("start-vm");
+    setFeedback(undefined);
+    setBootResult(undefined);
+    try {
+      // Save chosen GPU preference first.
+      await api<ColabState>("colab.config.save", {
+        gpu: selectedGpu,
+        highMem,
+        fallbackGpu,
+      });
+      const res = await api<ColabBootResult>("colab.startVm", {
+        gpu: selectedGpu,
+        highMem,
+        fallbackGpu,
+      });
+      setBootResult(res);
+      if (desktop && res.url && res.token) {
+        connectRemote(res.url, res.token, `Colab ${res.gpu.split(" ")[0]}`);
+        onConnected();
+        setFeedback({
+          kind: "ok",
+          text: tr("VM {gpu} ligada e conectada automaticamente!", {
+            gpu: res.gpu,
+          }),
+        });
+      } else {
+        setFeedback({
+          kind: "ok",
+          text: tr(
+            "VM {gpu} ligada com sucesso! Abra o link direto da VM abaixo.",
+            { gpu: res.gpu },
+          ),
+        });
+      }
+      void loadTelemetry();
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleStopVm(sessionName = "codebit") {
+    if (
+      !window.confirm(
+        tr(
+          "Deseja salvar o backup no Google Drive e desligar a VM '{name}' agora? Isso encerra imediatamente o consumo de Compute Units.",
+          { name: sessionName },
+        ),
+      )
+    ) {
+      return;
+    }
+    setBusy(`stop-${sessionName}`);
+    setFeedback(undefined);
+    try {
+      if (remoteActive && remoteInfo?.canStopRemote && sessionName === "codebit") {
+        await api("server.stopRemote").catch(() => {});
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      const st = await api<ColabState>("colab.stopVm", { sessionName });
+      onColabChange(st);
+      if (desktop && remoteActive && sessionName === "codebit") {
+        disconnectRemote();
+        onConnected();
+      }
+      setFeedback({
+        kind: "ok",
+        text: tr("VM '{name}' encerrada no Google Colab.", {
+          name: sessionName,
+        }),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleToggleBridge() {
+    if (!bridge) return;
+    setBusy("bridge");
+    setFeedback(undefined);
+    try {
+      const next = await api<MobileBridgeInfo>("mobile.toggle", {
+        enabled: !bridge.enabled,
+      });
+      setBridge(next);
+      if (next.running) setQrTab("bridge");
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const remoteCfg = getRemoteConfig();
+  const vmMobileUrl = useMemo(() => {
+    if (bootResult?.url && bootResult?.token) {
+      return `${bootResult.url}/?token=${encodeURIComponent(bootResult.token)}`;
+    }
+    if (remoteCfg.url && remoteCfg.token) {
+      return `${remoteCfg.url}/?token=${encodeURIComponent(remoteCfg.token)}`;
+    }
+    return "";
+  }, [bootResult, remoteCfg.url, remoteCfg.token]);
+
+  const bridgeMobileUrl = useMemo(() => {
+    if (!bridge?.running || !bridge.token || !bridge.urls.length) return "";
+    return `${bridge.urls[0]}/?token=${encodeURIComponent(bridge.token)}`;
+  }, [bridge]);
+
+  const activeQrUrl = qrTab === "vm" ? vmMobileUrl : bridgeMobileUrl;
+
+  useEffect(() => {
+    if (qrTab === "vm" && !vmMobileUrl && bridgeMobileUrl) {
+      setQrTab("bridge");
+    } else if (qrTab === "bridge" && !bridgeMobileUrl && vmMobileUrl) {
+      setQrTab("vm");
+    }
+  }, [qrTab, vmMobileUrl, bridgeMobileUrl]);
+
+  const sessionBurned =
+    colab?.usage &&
+    colab.sessionStartBalance !== undefined &&
+    colab.usage.assignmentsCount > 0
+      ? Math.max(0, colab.sessionStartBalance - colab.usage.currentBalance)
+      : undefined;
+
+  const balanceTone =
+    colab?.usage && colab.usage.currentBalance < 20
+      ? "danger"
+      : colab?.usage && colab.usage.currentBalance < 60
+        ? "warn"
+        : "good";
+
+  const ramPct = telemetry
+    ? pct(telemetry.memUsedBytes, telemetry.memTotalBytes)
+    : 0;
+  const diskPct = telemetry
+    ? pct(telemetry.diskUsedBytes, telemetry.diskTotalBytes)
+    : 0;
+  const vramPct = telemetry?.gpu
+    ? pct(telemetry.gpu.memUsedMiB, telemetry.gpu.memTotalMiB)
+    : 0;
+
+  return (
+    <div className="cloud-monitor">
+      <div className="cm-head">
+        <div>
+          <h2>
+            <Cloud size={20} />
+            {tr("Nuvem, VM Colab & Celular")}
+          </h2>
+          <p>
+            {tr(
+              "Ligue ou desligue sua VM Colab em 1 clique, acompanhe Compute Units e GPU em tempo real e pareie o celular via PWA.",
+            )}
+          </p>
+        </div>
+        <div className="cm-head-actions">
+          <span
+            className={`cm-env-pill ${remoteActive ? "is-remote" : "is-local"}`}
+          >
+            <span className={`status-dot ${remoteActive ? "pulse" : ""}`} />
+            {remoteActive
+              ? tr("Conectado na VM · {host}", {
+                  host: remoteInfo?.hostname || remoteCfg.label || "Colab",
+                })
+              : tr("Workspace local")}
+          </span>
+          <button
+            type="button"
+            className="quiet compact"
+            disabled={busy === "refresh"}
+            onClick={() => {
+              void loadTelemetry();
+              void refreshColab();
+            }}
+          >
+            <RefreshCw
+              size={14}
+              className={busy === "refresh" ? "spin" : ""}
+            />
+            {tr("Atualizar")}
+          </button>
+          {desktop && (
+            <button
+              type="button"
+              className="quiet compact"
+              onClick={onOpenCloudModal}
+            >
+              <SlidersHorizontal size={14} />
+              {tr("Conexão manual")}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div className={`cm-banner ${feedback.kind}`}>
+          {feedback.kind === "ok" ? (
+            <CheckCircle2 size={15} />
+          ) : (
+            <TriangleAlert size={15} />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* SECTION 1: COLAB VM 1-CLICK + COMPUTE UNITS */}
+      <section className="cm-card">
+        <div className="cm-card-head">
+          <div className="cm-card-title">
+            <Zap size={17} />
+            <h3>{tr("Google Colab · Compute Units & Controle da VM")}</h3>
+          </div>
+          {colab?.cliInstalled && (
+            <span className="cm-muted-badge">
+              {colab.cliVersion || "google-colab-cli"}
+            </span>
+          )}
+        </div>
+
+        {/* Compute Units KPI Strip */}
+        {colab?.authenticated && colab.usage && (
+          <div className="cm-cu-grid">
+            <div className={`cm-kpi ${balanceTone}`}>
+              <span className="cm-kpi-label">{tr("Compute Units disponíveis")}</span>
+              <strong className="cm-kpi-value">
+                {colab.usage.currentBalance.toFixed(2)} <small>CU</small>
+              </strong>
+              <span className="cm-kpi-sub">
+                {tr("Atualizado às {time}", {
+                  time: new Date(colab.usage.checkedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })}
+              </span>
+            </div>
+
+            <div className="cm-kpi">
+              <span className="cm-kpi-label">{tr("Consumo atual")}</span>
+              <strong className="cm-kpi-value">
+                {colab.usage.consumptionRateHourly.toFixed(2)}{" "}
+                <small>CU/h</small>
+              </strong>
+              <span className="cm-kpi-sub">
+                {colab.usage.consumptionRateHourly > 0
+                  ? tr("Cobrança ativa no Colab")
+                  : tr("Nenhuma GPU cobrando")}
+              </span>
+            </div>
+
+            <div className="cm-kpi">
+              <span className="cm-kpi-label">{tr("Autonomia estimada")}</span>
+              <strong className="cm-kpi-value">
+                {colab.usage.estimatedHoursLeft !== undefined
+                  ? formatHours(colab.usage.estimatedHoursLeft)
+                  : "—"}
+              </strong>
+              <span className="cm-kpi-sub">
+                {sessionBurned !== undefined
+                  ? tr("Sessão atual: ~{cu} CU", {
+                      cu: sessionBurned.toFixed(2),
+                    })
+                  : tr("Sem gasto ativo")}
+              </span>
+            </div>
+
+            <div
+              className={`cm-kpi ${colab.usage.assignmentsCount > 1 ? "warn" : ""}`}
+            >
+              <span className="cm-kpi-label">{tr("VMs ativas na conta")}</span>
+              <strong className="cm-kpi-value">
+                {colab.usage.assignmentsCount}
+              </strong>
+              <span className="cm-kpi-sub">
+                {colab.usage.assignmentsCount > 1
+                  ? tr("Atenção: mais de 1 VM aberta")
+                  : colab.usage.assignmentsCount === 1
+                    ? tr("1 runtime alocado")
+                    : tr("Tudo desligado")}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* CLI Missing or Unauthenticated */}
+        {!colab?.cliInstalled ? (
+          <div className="cm-callout">
+            <TriangleAlert size={16} />
+            <div>
+              <strong>{tr("Controle direto da VM disponível no PC Desktop")}</strong>
+              <p>
+                {tr(
+                  "Para ligar/desligar a VM e ler Compute Units direto do celular, conecte-se pela Ponte Mobile do seu PC ou instale google-colab-cli no host.",
+                )}
+              </p>
+            </div>
+          </div>
+        ) : !colab.authenticated ? (
+          <div className="cm-auth-box">
+            <div className="cm-auth-info">
+              <KeyRound size={18} />
+              <div>
+                <strong>{tr("Conecte sua conta Google Colab (1 vez)")}</strong>
+                <p>
+                  {tr(
+                    "Usa o google-colab-cli oficial com OAuth2 salvo no Cofre de Credenciais do Windows para consultar Compute Units e ligar sua VM G4 em 1 clique.",
+                  )}
+                </p>
+              </div>
+            </div>
+            {!colab.authPendingUrl ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy === "auth"}
+                onClick={() => void handleStartAuth()}
+              >
+                {busy === "auth" ? (
+                  <LoaderCircle size={15} className="spin" />
+                ) : (
+                  <ShieldCheck size={15} />
+                )}
+                {tr("Conectar conta Google Colab")}
+              </button>
+            ) : (
+              <div className="cm-auth-step">
+                <div className="cm-auth-link-row">
+                  <button
+                    type="button"
+                    className="quiet compact"
+                    onClick={() =>
+                      void api("external.open", { url: colab.authPendingUrl })
+                    }
+                  >
+                    <ExternalLink size={14} />
+                    {tr("Abrir página de login Google")}
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet compact"
+                    onClick={() => copyText("oauth", colab.authPendingUrl!)}
+                  >
+                    {copiedKey === "oauth" ? (
+                      <Check size={14} />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                    {tr("Copiar link")}
+                  </button>
+                </div>
+                <div className="cm-auth-code-row">
+                  <input
+                    type="text"
+                    value={authCode}
+                    onChange={(e) => setAuthCode(e.target.value)}
+                    placeholder={tr(
+                      "Cole aqui o código de autorização gerado pelo Google…",
+                    )}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleCompleteAuth();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy === "auth-complete" || !authCode.trim()}
+                    onClick={() => void handleCompleteAuth()}
+                  >
+                    {busy === "auth-complete" ? (
+                      <LoaderCircle size={14} className="spin" />
+                    ) : (
+                      <Check size={14} />
+                    )}
+                    {tr("Confirmar código")}
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet"
+                    onClick={() =>
+                      void api<ColabState>("colab.auth.cancel").then(
+                        onColabChange,
+                      )
+                    }
+                  >
+                    {tr("Cancelar")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Authenticated: 1-Click Start / Stop Controls */
+          <div className="cm-vm-controls">
+            <div className="cm-gpu-picker">
+              {GPU_OPTIONS.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  disabled={colab.booting}
+                  className={`cm-gpu-chip ${selectedGpu === g.id ? "selected" : ""}`}
+                  onClick={() => setSelectedGpu(g.id)}
+                >
+                  <strong>{g.label}</strong>
+                  <span>{g.hint}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="cm-vm-action-bar">
+              <label className="cm-check">
+                <input
+                  type="checkbox"
+                  checked={fallbackGpu}
+                  disabled={colab.booting}
+                  onChange={(e) => setFallbackGpu(e.target.checked)}
+                />
+                <span>{tr("Fallback automático (G4 → L4 → T4)")}</span>
+              </label>
+              <label className="cm-check">
+                <input
+                  type="checkbox"
+                  checked={highMem}
+                  disabled={colab.booting}
+                  onChange={(e) => setHighMem(e.target.checked)}
+                />
+                <span>{tr("High-RAM")}</span>
+              </label>
+
+              <div className="cm-vm-buttons">
+                <button
+                  type="button"
+                  className="primary cm-boot-btn"
+                  disabled={colab.booting || busy === "start-vm"}
+                  onClick={() => void handleStartVm()}
+                >
+                  {colab.booting || busy === "start-vm" ? (
+                    <LoaderCircle size={16} className="spin" />
+                  ) : (
+                    <Play size={16} />
+                  )}
+                  {colab.booting
+                    ? colab.bootPhase || tr("Ligando VM…")
+                    : tr("Ligar VM ({gpu})", { gpu: selectedGpu })}
+                </button>
+
+                {(remoteActive ||
+                  (colab.usage?.assignmentsCount ?? 0) > 0 ||
+                  colab.sessions.length > 0) && (
+                  <button
+                    type="button"
+                    className="quiet danger-text"
+                    disabled={colab.booting || busy !== null}
+                    onClick={() => void handleStopVm("codebit")}
+                  >
+                    <Power size={15} />
+                    {tr("Desligar VM")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {bootResult && !desktop && (
+              <div className="cm-ready-card">
+                <Sparkles size={16} />
+                <div>
+                  <strong>
+                    {tr("VM {gpu} pronta no Tailscale!", {
+                      gpu: bootResult.gpu,
+                    })}
+                  </strong>
+                  <span>{bootResult.url}</span>
+                </div>
+                <a
+                  className="primary cm-open-vm-link"
+                  href={`${bootResult.url}/?token=${encodeURIComponent(bootResult.token)}`}
+                >
+                  <ExternalLink size={14} />
+                  {tr("Abrir VM agora")}
+                </a>
+              </div>
+            )}
+
+            {/* Active Colab sessions list (catches orphaned VMs!) */}
+            {colab.sessions.length > 0 && (
+              <div className="cm-sessions">
+                <div className="cm-subhead">
+                  {tr("Sessões ativas na sua conta Google Colab")}
+                </div>
+                {colab.sessions.map((s) => (
+                  <div className="cm-session-row" key={s.endpoint}>
+                    <div className="cm-session-info">
+                      <span className="status-dot pulse" />
+                      <strong>{s.name}</strong>
+                      <span className="badge">{s.hardware}</span>
+                      <span className="cm-muted">{s.shape}</span>
+                      <code className="cm-endpoint">{s.endpoint}</code>
+                    </div>
+                    <button
+                      type="button"
+                      className="quiet compact danger-text"
+                      disabled={busy === `stop-${s.name}`}
+                      onClick={() => void handleStopVm(s.name)}
+                    >
+                      {busy === `stop-${s.name}` ? (
+                        <LoaderCircle size={13} className="spin" />
+                      ) : (
+                        <Power size={13} />
+                      )}
+                      {tr("Encerrar")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Live boot log */}
+            {colab.bootLog.length > 0 && (
+              <div className="cm-log-wrap">
+                <div className="cm-subhead">
+                  <Terminal size={13} />
+                  {tr("Log de inicialização da VM")}
+                </div>
+                <pre className="cm-log" ref={logRef}>
+                  {colab.bootLog.join("\n")}
+                </pre>
+              </div>
+            )}
+
+            {/* Boot Secrets & Settings Accordion */}
+            <div className="cm-accordion">
+              <button
+                type="button"
+                className="cm-accordion-toggle"
+                onClick={() => setShowBootConfig((v) => !v)}
+              >
+                {showBootConfig ? (
+                  <ChevronDown size={15} />
+                ) : (
+                  <ChevronRight size={15} />
+                )}
+                <span>{tr("Segredos e opções de boot automático")}</span>
+                <span className="cm-secret-badges">
+                  <span
+                    className={`cm-mini-badge ${colab.config.hasRcloneConf ? "ok" : ""}`}
+                  >
+                    Drive rclone
+                  </span>
+                  <span
+                    className={`cm-mini-badge ${colab.config.hasTsAuthKey ? "ok" : ""}`}
+                  >
+                    Tailscale
+                  </span>
+                  <span
+                    className={`cm-mini-badge ${colab.config.hasVaultPassphrase ? "ok" : ""}`}
+                  >
+                    Vault CLIs
+                  </span>
+                </span>
+              </button>
+
+              {showBootConfig && (
+                <div className="cm-boot-form">
+                  <p className="cm-help">
+                    {tr(
+                      "Estes valores ficam cifrados no cofre local do Codebit (nunca exibidos em logs) e são injetados na VM quando você clica em Ligar VM.",
+                    )}
+                  </p>
+                  <div className="cm-form-grid">
+                    <label className="cm-field">
+                      <span>{tr("Hostname Tailscale")}</span>
+                      <input
+                        type="text"
+                        value={tsHostname}
+                        onChange={(e) => setTsHostname(e.target.value)}
+                        placeholder="codebit-colab"
+                      />
+                    </label>
+                    <label className="cm-field">
+                      <span>{tr("Auto-stop ociosidade (min, 0 = desliga)")}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={240}
+                        value={idleMinutes}
+                        onChange={(e) => setIdleMinutes(e.target.value)}
+                      />
+                    </label>
+                    <label className="cm-field">
+                      <span>{tr("Branch do Codebit")}</span>
+                      <input
+                        type="text"
+                        value={branch}
+                        onChange={(e) => setBranch(e.target.value)}
+                        placeholder="main"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="cm-secret-row">
+                    <label className="cm-field">
+                      <span>
+                        TS_AUTHKEY{" "}
+                        {colab.config.hasTsAuthKey && (
+                          <em className="cm-ok-tag">
+                            {colab.config.tsAuthKeySource === "secrets"
+                              ? tr("Via Secrets")
+                              : tr("Configurado")}
+                          </em>
+                        )}
+                      </span>
+                      <input
+                        type="password"
+                        value={tsAuthKey}
+                        onChange={(e) => setTsAuthKey(e.target.value)}
+                        placeholder={
+                          colab.config.hasTsAuthKey
+                            ? tr("Salvo · preencha apenas para substituir")
+                            : "tskey-auth-..."
+                        }
+                      />
+                    </label>
+                    {colab.config.tsAuthKeySource === "colab" && (
+                      <button
+                        type="button"
+                        className="icon danger-icon"
+                        title={tr("Limpar segredo salvo")}
+                        onClick={() => void handleClearSecret("clearTsAuthKey")}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="cm-secret-row">
+                    <label className="cm-field">
+                      <span>
+                        CODEBIT_VAULT_PASSPHRASE{" "}
+                        {colab.config.hasVaultPassphrase && (
+                          <em className="cm-ok-tag">
+                            {colab.config.vaultPassphraseSource === "secrets"
+                              ? tr("Via Secrets")
+                              : tr("Configurado")}
+                          </em>
+                        )}
+                      </span>
+                      <input
+                        type="password"
+                        value={vaultPassphrase}
+                        onChange={(e) => setVaultPassphrase(e.target.value)}
+                        placeholder={
+                          colab.config.hasVaultPassphrase
+                            ? tr("Salvo · preencha apenas para substituir")
+                            : tr("Senha do cofre cli-auth.tar.gz.enc")
+                        }
+                      />
+                    </label>
+                    {colab.config.vaultPassphraseSource === "colab" && (
+                      <button
+                        type="button"
+                        className="icon danger-icon"
+                        title={tr("Limpar segredo salvo")}
+                        onClick={() =>
+                          void handleClearSecret("clearVaultPassphrase")
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="cm-secret-row">
+                    <label className="cm-field">
+                      <span>
+                        GITHUB_TOKEN ({tr("opcional")})
+                        {colab.config.hasGithubToken && (
+                          <em className="cm-ok-tag">
+                            {colab.config.githubTokenSource === "secrets"
+                              ? tr("Via Secrets")
+                              : tr("Configurado")}
+                          </em>
+                        )}
+                      </span>
+                      <input
+                        type="password"
+                        value={githubToken}
+                        onChange={(e) => setGithubToken(e.target.value)}
+                        placeholder={
+                          colab.config.hasGithubToken
+                            ? tr("Salvo · preencha apenas para substituir")
+                            : "ghp_..."
+                        }
+                      />
+                    </label>
+                    {colab.config.githubTokenSource === "colab" && (
+                      <button
+                        type="button"
+                        className="icon danger-icon"
+                        title={tr("Limpar segredo salvo")}
+                        onClick={() =>
+                          void handleClearSecret("clearGithubToken")
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="cm-secret-row">
+                    <label className="cm-field">
+                      <span>
+                        RCLONE_CONF ({tr("montagem do Drive sem popup")})
+                        {colab.config.hasRcloneConf && (
+                          <em className="cm-ok-tag">
+                            {colab.config.rcloneConfSource === "secrets"
+                              ? tr("Via Secrets")
+                              : tr("Configurado")}
+                          </em>
+                        )}
+                      </span>
+                      <textarea
+                        rows={3}
+                        value={rcloneConf}
+                        onChange={(e) => setRcloneConf(e.target.value)}
+                        placeholder={
+                          colab.config.hasRcloneConf
+                            ? tr("Salvo · cole novamente apenas para atualizar")
+                            : "[gdrive]\ntype = drive\n..."
+                        }
+                      />
+                    </label>
+                    {colab.config.rcloneConfSource === "colab" && (
+                      <button
+                        type="button"
+                        className="icon danger-icon"
+                        title={tr("Limpar segredo salvo")}
+                        onClick={() =>
+                          void handleClearSecret("clearRcloneConf")
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="cm-form-footer">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy === "save-config"}
+                      onClick={() => void handleSaveBootConfig()}
+                    >
+                      {busy === "save-config" && (
+                        <LoaderCircle size={14} className="spin" />
+                      )}
+                      {tr("Salvar configuração de boot")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* SECTION 2: LIVE MACHINE OBSERVABILITY */}
+      <section className="cm-card">
+        <div className="cm-card-head">
+          <div className="cm-card-title">
+            <Activity size={17} />
+            <h3>
+              {tr("Observabilidade da Máquina")}{" "}
+              {telemetry && (
+                <span className="cm-muted-badge">
+                  {telemetry.host} · {telemetry.platform}/{telemetry.arch}
+                </span>
+              )}
+            </h3>
+          </div>
+          {telemetry && (
+            <span className="cm-muted">
+              {tr("Ligada há {uptime}", {
+                uptime: formatDuration(telemetry.uptimeSec),
+              })}{" "}
+              · {tr("{count} tarefas ativas", { count: telemetry.activeTasks })}
+            </span>
+          )}
+        </div>
+
+        {telemetryError && (
+          <div className="cm-banner error">
+            <TriangleAlert size={14} />
+            <span>{telemetryError}</span>
+          </div>
+        )}
+
+        {telemetry ? (
+          <div className="cm-metrics-grid">
+            {/* GPU */}
+            <div className="cm-metric-box cm-gpu-box">
+              <div className="cm-metric-top">
+                <span>
+                  <Gauge size={14} /> GPU
+                </span>
+                <strong>
+                  {telemetry.gpu ? telemetry.gpu.name : tr("Sem GPU NVIDIA")}
+                </strong>
+              </div>
+              {telemetry.gpu ? (
+                <>
+                  <div className="cm-bar-row">
+                    <span>{tr("Uso GPU")}</span>
+                    <span>{telemetry.gpu.utilPct}%</span>
+                  </div>
+                  <div className="cm-bar">
+                    <div
+                      className={`cm-bar-fill ${meterTone(telemetry.gpu.utilPct)}`}
+                      style={{ width: `${telemetry.gpu.utilPct}%` }}
+                    />
+                  </div>
+                  <div className="cm-bar-row">
+                    <span>VRAM</span>
+                    <span>
+                      {formatGiBFromMiB(telemetry.gpu.memUsedMiB)} /{" "}
+                      {formatGiBFromMiB(telemetry.gpu.memTotalMiB)} ({vramPct}%)
+                    </span>
+                  </div>
+                  <div className="cm-bar">
+                    <div
+                      className={`cm-bar-fill ${meterTone(vramPct)}`}
+                      style={{ width: `${vramPct}%` }}
+                    />
+                  </div>
+                  <div className="cm-gpu-pills">
+                    {telemetry.gpu.tempC !== undefined && (
+                      <span className="badge">{telemetry.gpu.tempC}°C</span>
+                    )}
+                    {telemetry.gpu.powerW !== undefined && (
+                      <span className="badge">
+                        {telemetry.gpu.powerW}W
+                        {telemetry.gpu.powerLimitW
+                          ? ` / ${telemetry.gpu.powerLimitW}W`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="cm-muted-note">
+                  {tr(
+                    "Conecte-se à VM Colab G4 ou a um host com GPU NVIDIA para ver VRAM, temperatura e potência.",
+                  )}
+                </p>
+              )}
+            </div>
+
+            {/* RAM */}
+            <div className="cm-metric-box">
+              <div className="cm-metric-top">
+                <span>
+                  <MemoryStick size={14} /> RAM
+                </span>
+                <strong>{ramPct}%</strong>
+              </div>
+              <div className="cm-bar">
+                <div
+                  className={`cm-bar-fill ${meterTone(ramPct)}`}
+                  style={{ width: `${ramPct}%` }}
+                />
+              </div>
+              <div className="cm-metric-foot">
+                <span>
+                  {formatBytes(telemetry.memUsedBytes)} /{" "}
+                  {formatBytes(telemetry.memTotalBytes)}
+                </span>
+                <span>
+                  {tr("{free} livres", {
+                    free: formatBytes(telemetry.memFreeBytes),
+                  })}
+                </span>
+              </div>
+            </div>
+
+            {/* CPU */}
+            <div className="cm-metric-box">
+              <div className="cm-metric-top">
+                <span>
+                  <Cpu size={14} /> CPU
+                </span>
+                <strong>
+                  {tr("{cores} núcleos", { cores: telemetry.cpuCores })}
+                </strong>
+              </div>
+              <div className="cm-metric-sub">
+                {telemetry.cpuModel || telemetry.arch}
+              </div>
+              <div className="cm-metric-foot">
+                <span>
+                  {tr("Carga (1m): {load}", { load: telemetry.loadAvg1m })}
+                </span>
+                <span>
+                  {telemetry.ephemeralVm ? tr("VM Efêmera") : tr("Host Local")}
+                </span>
+              </div>
+            </div>
+
+            {/* Disk & Scratch */}
+            <div className="cm-metric-box">
+              <div className="cm-metric-top">
+                <span>
+                  <HardDrive size={14} /> {tr("Disco SSD")}
+                </span>
+                <strong>{diskPct}%</strong>
+              </div>
+              <div className="cm-bar">
+                <div
+                  className={`cm-bar-fill ${meterTone(diskPct)}`}
+                  style={{ width: `${diskPct}%` }}
+                />
+              </div>
+              <div className="cm-metric-foot">
+                <span>
+                  {tr("{free} livres de {total}", {
+                    free: formatBytes(telemetry.diskFreeBytes),
+                    total: formatBytes(telemetry.diskTotalBytes),
+                  })}
+                </span>
+                {telemetry.scratchBytes !== undefined && (
+                  <span>
+                    Scratch: {formatBytes(telemetry.scratchBytes)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Toolchain Status */}
+            {telemetry.toolchainStatus !== "unknown" && (
+              <div className="cm-metric-box cm-toolchain-box">
+                <div className="cm-metric-top">
+                  <span>
+                    <Server size={14} /> {tr("Toolchain (perfil all)")}
+                  </span>
+                  <span
+                    className={`badge ${telemetry.toolchainStatus === "ready" ? "success" : ""}`}
+                  >
+                    {telemetry.toolchainStatus === "ready"
+                      ? tr("Pronta")
+                      : tr("Em segundo plano")}
+                  </span>
+                </div>
+                {telemetry.toolchainDetail && (
+                  <p className="cm-muted-note">{telemetry.toolchainDetail}</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="cm-loading">
+            <LoaderCircle size={16} className="spin" />
+            {tr("Coletando telemetria da máquina…")}
+          </div>
+        )}
+      </section>
+
+      {/* SECTION 3: MOBILE PWA & QR PAIRING */}
+      <section className="cm-card">
+        <div className="cm-card-head">
+          <div className="cm-card-title">
+            <Smartphone size={17} />
+            <h3>{tr("Acesso pelo Celular (PWA + Tailscale)")}</h3>
+          </div>
+          {desktop && bridge && (
+            <button
+              type="button"
+              className={`quiet compact ${bridge.running ? "toggled" : ""}`}
+              disabled={busy === "bridge"}
+              onClick={() => void handleToggleBridge()}
+            >
+              {busy === "bridge" ? (
+                <LoaderCircle size={14} className="spin" />
+              ) : (
+                <Wifi size={14} />
+              )}
+              {bridge.running
+                ? tr("Ponte do PC ligada (:{port})", { port: bridge.port })
+                : tr("Ligar Ponte Mobile no PC")}
+            </button>
+          )}
+        </div>
+
+        <div className="cm-mobile-grid">
+          <div className="cm-mobile-info">
+            <p className="cm-help">
+              {tr(
+                "Abra o Codebit no celular pelo app Tailscale e instale na tela inicial como PWA. Você tem dois modos:",
+              )}
+            </p>
+            <div className="cm-mobile-tabs">
+              <button
+                type="button"
+                className={`cm-tab-btn ${qrTab === "vm" ? "active" : ""}`}
+                onClick={() => setQrTab("vm")}
+              >
+                <Cloud size={14} />
+                {tr("VM Colab direto")}
+              </button>
+              <button
+                type="button"
+                className={`cm-tab-btn ${qrTab === "bridge" ? "active" : ""}`}
+                onClick={() => setQrTab("bridge")}
+              >
+                <Smartphone size={14} />
+                {tr("Ponte do PC (ligar VM pelo celular)")}
+              </button>
+            </div>
+
+            {qrTab === "vm" ? (
+              <p className="cm-mode-desc">
+                {tr(
+                  "Conecta o celular direto no codebit-server da VM Colab pela VPN Tailscale. Funciona mesmo com o PC Windows desligado.",
+                )}
+              </p>
+            ) : (
+              <p className="cm-mode-desc">
+                {tr(
+                  "Conecta o celular ao Codebit Desktop no seu PC pela Tailscale/Wi-Fi. Ideal para consultar Compute Units e apertar Ligar VM (G4) pelo celular quando a VM estiver desligada.",
+                )}
+              </p>
+            )}
+
+            {bridge?.error && qrTab === "bridge" && (
+              <div className="cm-banner error">
+                <TriangleAlert size={14} />
+                <span>{bridge.error}</span>
+              </div>
+            )}
+
+            {activeQrUrl ? (
+              <div className="cm-pair-actions">
+                <code className="cm-url-preview">
+                  {activeQrUrl.replace(/\?token=.+$/, "?token=••••••••")}
+                </code>
+                <button
+                  type="button"
+                  className="quiet compact"
+                  onClick={() => copyText("mobile-url", activeQrUrl)}
+                >
+                  {copiedKey === "mobile-url" ? (
+                    <Check size={14} />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                  {copiedKey === "mobile-url"
+                    ? tr("Copiado")
+                    : tr("Copiar link com token")}
+                </button>
+              </div>
+            ) : (
+              <div className="cm-callout">
+                <Smartphone size={16} />
+                <div>
+                  {qrTab === "vm"
+                    ? tr(
+                        "Ligue ou conecte-se à VM Colab para gerar o QR Code de acesso direto.",
+                      )
+                    : tr(
+                        "Clique em “Ligar Ponte Mobile no PC” acima para gerar o QR Code do seu computador.",
+                      )}
+                </div>
+              </div>
+            )}
+
+            <ol className="cm-steps">
+              <li>
+                {tr(
+                  "Ative o app Tailscale no celular com a mesma conta do PC/Colab.",
+                )}
+              </li>
+              <li>
+                {tr(
+                  "Escaneie o QR Code ao lado — o token fica salvo automaticamente no celular e é removido da barra de endereço.",
+                )}
+              </li>
+              <li>
+                {tr(
+                  "No Chrome (Android) toque em “Instalar app”; no Safari (iPhone) toque em Compartilhar → “Adicionar à Tela de Início”.",
+                )}
+              </li>
+            </ol>
+          </div>
+
+          <div className="cm-qr-panel">
+            {activeQrUrl ? (
+              <>
+                <QrBox
+                  value={activeQrUrl}
+                  label={tr("QR Code de pareamento mobile do Codebit")}
+                />
+                <span className="cm-qr-caption">
+                  {qrTab === "vm"
+                    ? tr("Escaneie para abrir a VM Colab")
+                    : tr("Escaneie para abrir a Ponte do PC")}
+                </span>
+              </>
+            ) : (
+              <div className="qr-placeholder">
+                <QrCode size={42} />
+                <span>{tr("QR Code indisponível")}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

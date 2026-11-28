@@ -768,7 +768,106 @@ export type AppEvent =
   | { type: "quick-removed"; id: string }
   | { type: "browser"; state: BrowserState }
   | { type: "browser-frame"; data: string; width: number; height: number; at: number }
-  | { type: "studio-refresh" };
+  | { type: "studio-refresh" }
+  | { type: "colab"; state: ColabState };
+export type ColabGpuType = "G4" | "L4" | "A100" | "T4" | "H100" | "CPU";
+export interface MachineGpuTelemetry {
+  name: string;
+  utilPct: number;
+  memUsedMiB: number;
+  memTotalMiB: number;
+  tempC?: number;
+  powerW?: number;
+  powerLimitW?: number;
+}
+export interface MachineTelemetry {
+  host: string;
+  platform: string;
+  arch: string;
+  ephemeralVm: boolean;
+  uptimeSec: number;
+  cpuCores: number;
+  cpuModel?: string;
+  loadAvg1m: number;
+  memTotalBytes: number;
+  memUsedBytes: number;
+  memFreeBytes: number;
+  diskPath: string;
+  diskTotalBytes: number;
+  diskUsedBytes: number;
+  diskFreeBytes: number;
+  scratchBytes?: number;
+  deliverablesCount?: number;
+  activeTasks: number;
+  toolchainStatus: "ready" | "running" | "unknown";
+  toolchainDetail?: string;
+  gpu?: MachineGpuTelemetry;
+  collectedAt: string;
+}
+export interface ColabUsageInfo {
+  currentBalance: number;
+  consumptionRateHourly: number;
+  assignmentsCount: number;
+  estimatedHoursLeft?: number;
+  checkedAt: string;
+}
+export interface ColabSessionInfo {
+  name: string;
+  endpoint: string;
+  hardware: string;
+  shape: string;
+  variant: string;
+}
+export interface ColabConfigPublic {
+  gpu: ColabGpuType;
+  highMem: boolean;
+  fallbackGpu: boolean;
+  repo: string;
+  branch: string;
+  tsHostname: string;
+  idleMinutes: number;
+  hasVaultPassphrase: boolean;
+  hasTsAuthKey: boolean;
+  hasGithubToken: boolean;
+  hasRcloneConf: boolean;
+  vaultPassphraseSource?: "colab" | "secrets";
+  tsAuthKeySource?: "colab" | "secrets";
+  githubTokenSource?: "colab" | "secrets";
+  rcloneConfSource?: "colab" | "secrets";
+}
+export interface ColabState {
+  cliInstalled: boolean;
+  cliPath?: string;
+  cliVersion?: string;
+  authenticated: boolean;
+  authPendingUrl?: string;
+  booting: boolean;
+  bootPhase?: string;
+  bootLog: string[];
+  lastError?: string;
+  usage?: ColabUsageInfo;
+  sessionStartBalance?: number;
+  sessionStartedAt?: string;
+  sessions: ColabSessionInfo[];
+  config: ColabConfigPublic;
+}
+export interface ColabBootResult {
+  url: string;
+  dnsUrl?: string;
+  token: string;
+  gpu: string;
+  sessionName: string;
+}
+export interface MobileBridgeInfo {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  token?: string;
+  tailscaleIp?: string;
+  lanIp?: string;
+  urls: string[];
+  error?: string;
+}
 export interface BrowserTabInfo {
   id: string;
   title: string;

@@ -65,6 +65,7 @@ import {
   Power,
   SlidersHorizontal,
   Box,
+  Menu,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -75,6 +76,7 @@ import type {
   AgentInfo,
   Artifact,
   BoardCard,
+  ColabState,
   Entry,
   ImageDocument,
   ImageModel,
@@ -98,6 +100,7 @@ import {
 import {
   api,
   artifactUrl,
+  clearWebToken,
   connectRemote,
   disconnectRemote,
   fileName,
@@ -105,13 +108,16 @@ import {
   getRemoteConfig,
   hasDesktopShell,
   isRemoteConnected,
+  needsWebToken,
   onAppEvent,
   onConnectionChange,
   probeRemoteHealth,
   readBase64,
+  saveWebToken,
   testRemoteConnection,
 } from "./api";
 import { CloudConnectModal, RemoteFolderModal } from "./CloudConnect";
+import { CloudMonitor } from "./CloudMonitor";
 import {
   ActivityIcon,
   AgentMark,
@@ -181,6 +187,7 @@ export default function App() {
     | "skill-tester"
     | "browser"
     | "studio"
+    | "cloud"
   >("workspace");
   const [testerSkillId, setTesterSkillId] = useState<string>();
   const viewRef = useRef(view);
@@ -235,7 +242,15 @@ export default function App() {
   const [worktree, setWorktree] = useState(false);
   const [summary, setSummary] = useState("");
   const [showArchived, setShowArchived] = useState(false);
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 820 : true,
+  );
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [colabState, setColabState] = useState<ColabState>();
+  const [webAuthRequired, setWebAuthRequired] = useState(() => needsWebToken());
+  const [webAuthToken, setWebAuthToken] = useState("");
+  const [webAuthBusy, setWebAuthBusy] = useState(false);
+  const [webAuthError, setWebAuthError] = useState("");
   const [tab, setTab] = useState("Alterações");
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
   // How the model list is doing; a new attempt bumps retry.
@@ -304,12 +319,17 @@ export default function App() {
       try {
         return await work();
       } catch (e) {
-        setError(
-          (e as Error).message.replace(
-            /^Error invoking remote method '[^']+': (?:Error: )?/,
-            "",
-          ),
+        const msg = (e as Error).message.replace(
+          /^Error invoking remote method '[^']+': (?:Error: )?/,
+          "",
         );
+        if (!hasDesktopShell() && /Token de acesso inválido/i.test(msg)) {
+          clearWebToken();
+          setWebAuthRequired(true);
+          setWebAuthError(msg);
+          return;
+        }
+        setError(msg);
       }
     },
     [],
@@ -443,10 +463,12 @@ export default function App() {
       setTask(undefined);
       setEntries([]);
       setArtifacts([]);
+      setWebAuthRequired(needsWebToken());
       syncRemoteInfo();
-      void run(refresh);
+      if (!needsWebToken()) void run(refresh);
     });
     const offEvents = onAppEvent((event) => {
+      if (event.type === "colab") setColabState(event.state);
       if (event.type === "refresh") void run(refresh);
       // A new plan opens in the side panel of the task on screen.
       if (event.type === "plan" && event.taskId === selectedRef.current) {
@@ -477,7 +499,25 @@ export default function App() {
           setImageProgress(event.message);
       }
     });
+    void api<ColabState>("colab.state")
+      .then((st) => {
+        setColabState(st);
+        if (st.cliInstalled) {
+          return api<ColabState>("colab.refresh").then(setColabState);
+        }
+      })
+      .catch(() => {});
+    const cuPoll = setInterval(() => {
+      void api<ColabState>("colab.state")
+        .then((st) => {
+          if (st.cliInstalled && st.authenticated) {
+            return api<ColabState>("colab.refresh").then(setColabState);
+          }
+        })
+        .catch(() => {});
+    }, 120_000);
     return () => {
+      clearInterval(cuPoll);
       offConn();
       offEvents();
     };
@@ -565,6 +605,12 @@ export default function App() {
     setCloudBusy(true);
     try {
       await api("server.stopRemote");
+      if (colabState?.authenticated) {
+        await new Promise((r) => setTimeout(r, 2000));
+        await api<ColabState>("colab.stopVm", { sessionName: "codebit" })
+          .then(setColabState)
+          .catch(() => {});
+      }
       if (hasDesktopShell()) {
         setTimeout(() => {
           disconnectRemote();
@@ -612,7 +658,12 @@ export default function App() {
   const openTask = useStable((id: string) => {
     setSelected(id);
     setView("workspace");
+    setMobileNavOpen(false);
   });
+  // Close mobile sidebar drawer when changing view.
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [view]);
   function startRename(t: Task) {
     setRenameId(t.id);
     setTitle(t.title);
@@ -1189,6 +1240,65 @@ export default function App() {
     setModal(null);
     await refresh();
   }
+  if (webAuthRequired) {
+    return (
+      <div className="mobile-login-gate">
+        <div className="mobile-login-card">
+          <div className="mobile-login-brand">
+            <CodebitMark size={30} />
+            <h1>Codebit</h1>
+          </div>
+          <p>
+            {tr(
+              "Informe o token de acesso do servidor Codebit (ou escaneie o QR Code na aba Nuvem & VM do PC).",
+            )}
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!webAuthToken.trim() || webAuthBusy) return;
+              setWebAuthBusy(true);
+              setWebAuthError("");
+              void testRemoteConnection(
+                window.location.origin,
+                webAuthToken.trim(),
+              )
+                .then(() => {
+                  saveWebToken(webAuthToken.trim());
+                  setWebAuthRequired(false);
+                  setWebAuthToken("");
+                })
+                .catch((err: Error) => setWebAuthError(err.message))
+                .finally(() => setWebAuthBusy(false));
+            }}
+          >
+            <input
+              type="password"
+              autoFocus
+              value={webAuthToken}
+              onChange={(e) => setWebAuthToken(e.target.value)}
+              placeholder={tr("Token de acesso (Bearer)")}
+            />
+            {webAuthError && (
+              <div className="cloud-feedback error">{webAuthError}</div>
+            )}
+            <button
+              type="submit"
+              className="primary"
+              disabled={webAuthBusy || !webAuthToken.trim()}
+            >
+              {webAuthBusy ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <Cloud size={15} />
+              )}
+              {tr("Conectar")}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className="app-shell"
@@ -1227,7 +1337,13 @@ export default function App() {
         }
       }}
     >
-      <aside className="sidebar">
+      {mobileNavOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className={`sidebar ${mobileNavOpen ? "mobile-open" : ""}`}>
         <div className="brand">
           <CodebitMark size={24} />
           <span>Codebit</span>
@@ -1302,6 +1418,20 @@ export default function App() {
         >
           <Clapperboard size={17} />
           {tr("Estúdio de Vídeo")}
+        </button>
+        <button
+          className={`board-link ${view === "cloud" ? "active-link" : ""}`}
+          onClick={() => setView("cloud")}
+        >
+          <Cloud size={17} />
+          {tr("Nuvem & VM")}
+          {colabState?.booting ? (
+            <LoaderCircle size={13} className="spin" />
+          ) : colabState?.usage ? (
+            <span className="badge">
+              {colabState.usage.currentBalance.toFixed(0)} CU
+            </span>
+          ) : null}
         </button>
         <button
           className={`board-link ${view === "browser" ? "active-link" : ""}`}
@@ -1688,6 +1818,14 @@ export default function App() {
       </aside>
       <main className="main-shell">
         <header className="titlebar">
+          <button
+            type="button"
+            className="icon mobile-menu-btn"
+            aria-label={tr("Abrir menu")}
+            onClick={() => setMobileNavOpen((v) => !v)}
+          >
+            <Menu size={18} />
+          </button>
           <div className="title-context">
             {view === "workspace" && task ? (
               <>
@@ -1807,35 +1945,63 @@ export default function App() {
                         ? tr("Estúdio de Vídeo (Quadro)")
                         : view === "browser"
                           ? tr("Navegador interno")
-                          : view === "workspace"
-                            ? tr("Seu próximo projeto começa aqui")
-                            : tr("Configurações")}
+                          : view === "cloud"
+                            ? tr("Nuvem, VM Colab & Celular")
+                            : view === "workspace"
+                              ? tr("Seu próximo projeto começa aqui")
+                              : tr("Configurações")}
               </span>
             )}
           </div>
           <div className="title-actions">
-            {remoteActive && (
+            {(remoteActive || colabState?.usage || colabState?.booting) && (
               <div className="cloud-title-group">
                 <button
                   type="button"
                   className="cloud-title-pill"
                   title={
-                    remoteInfo?.gpu
-                      ? `${remoteInfo.hostname} · ${remoteInfo.gpu}`
-                      : tr("Nuvem · VM Colab / Tailscale")
+                    colabState?.usage
+                      ? tr(
+                          "Abrir Nuvem & VM · {cu} CU disponíveis ({rate} CU/h)",
+                          {
+                            cu: colabState.usage.currentBalance.toFixed(1),
+                            rate: colabState.usage.consumptionRateHourly.toFixed(
+                              1,
+                            ),
+                          },
+                        )
+                      : remoteInfo?.gpu
+                        ? `${remoteInfo.hostname} · ${remoteInfo.gpu}`
+                        : tr("Nuvem · VM Colab / Tailscale")
                   }
-                  onClick={() => setCloudModal(true)}
+                  onClick={() => setView("cloud")}
                 >
-                  <Cloud size={12} />
+                  {colabState?.booting ? (
+                    <LoaderCircle size={12} className="spin" />
+                  ) : (
+                    <Cloud size={12} />
+                  )}
                   <span>
-                    {remoteInfo?.gpu
-                      ? remoteInfo.gpu.split("·")[0].trim()
-                      : getRemoteConfig().label ||
-                        remoteInfo?.hostname ||
-                        "Nuvem"}
+                    {[
+                      remoteActive
+                        ? remoteInfo?.gpu
+                          ? remoteInfo.gpu.split("·")[0].trim()
+                          : getRemoteConfig().label ||
+                            remoteInfo?.hostname ||
+                            tr("Nuvem")
+                        : null,
+                      colabState?.usage
+                        ? `${colabState.usage.currentBalance.toFixed(1)} CU${colabState.usage.consumptionRateHourly > 0 ? ` · ${colabState.usage.consumptionRateHourly.toFixed(1)}/h` : ""}`
+                        : null,
+                      colabState?.booting && !colabState?.usage
+                        ? tr("Ligando VM…")
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </button>
-                {remoteInfo?.canStopRemote && (
+                {remoteActive && remoteInfo?.canStopRemote && (
                   <button
                     type="button"
                     className="icon cloud-stop-btn"
@@ -2044,6 +2210,15 @@ export default function App() {
           <div className="browser-view-shell">
             <BrowserPane run={run} />
           </div>
+        ) : view === "cloud" ? (
+          <CloudMonitor
+            remoteActive={remoteActive}
+            remoteInfo={remoteInfo}
+            colab={colabState}
+            onColabChange={setColabState}
+            onConnected={() => void run(refresh)}
+            onOpenCloudModal={() => setCloudModal(true)}
+          />
         ) : view !== "workspace" ? (
           <SettingsView
             snapshot={snapshot}

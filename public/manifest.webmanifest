@@ -1,0 +1,19 @@
+{
+  "name": "Codebit Cloud",
+  "short_name": "Codebit",
+  "description": "Workspace multiagente com controle de VM Colab G4, observabilidade e Estúdio de Vídeo",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111518",
+  "theme_color": "#111518",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
