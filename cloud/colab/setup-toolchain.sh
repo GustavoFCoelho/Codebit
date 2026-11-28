@@ -242,6 +242,28 @@ PY
   done
 fi
 
+# Cache de wheels pré-compilados do TRELLIS.2 para Blackwell sm_120 (evita recompilar CUDA)
+if [ ! -d "$ASSETS_DST/trellis2-sm120/wheels" ]; then
+  for cdir in "$DRIVE_ROOT/cache/trellis2-sm120" "$DRIVE_ROOT/deliverables/trellis2-sm120"; do
+    if [ -d "$cdir/wheels" ]; then
+      mkdir -p "$ASSETS_DST/trellis2-sm120"
+      cp -ru "$cdir/." "$ASSETS_DST/trellis2-sm120/" 2>/dev/null || true
+      echo "Cache TRELLIS.2 sm_120 restaurado de $cdir."
+      break
+    fi
+  done
+fi
+if [ ! -d "$ASSETS_DST/trellis2-sm120/wheels" ]; then
+  for ctar in "$DRIVE_ROOT/cache/trellis2-sm120-wheels.tar.gz" "$DRIVE_ROOT/deliverables/trellis2-sm120-wheels.tar.gz"; do
+    if [ -f "$ctar" ]; then
+      mkdir -p "$ASSETS_DST/trellis2-sm120"
+      tar -xzf "$ctar" -C "$ASSETS_DST/trellis2-sm120" 2>/dev/null || true
+      echo "Cache TRELLIS.2 sm_120 extraído de $ctar."
+      break
+    fi
+  done
+fi
+
 chown -R "$RUN_USER:$RUN_USER" "$ASSETS_DST" "$RUN_HOME/.config" 2>/dev/null || true
 chmod -R a+rX /opt/blender /opt/blockbench /opt/jdks /opt/dotnet /opt/er-venv /opt/ms-playwright 2>/dev/null || true
 echo "Toolchain 2A pronta!"

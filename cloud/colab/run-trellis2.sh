@@ -30,8 +30,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-TRELLIS_DIR="${CODEBIT_TRELLIS_DIR:-/opt/trellis2}"
-TRELLIS_VENV="${CODEBIT_TRELLIS_VENV:-/opt/trellis2-venv}"
+TRELLIS_DIR="${CODEBIT_TRELLIS_DIR:-/tmp/codebit-trellis2}"
+TRELLIS_VENV="${CODEBIT_TRELLIS_VENV:-/tmp/codebit-trellis2-venv}"
+ASSETS_DIR="${CODEBIT_ASSETS_DIR:-/content/assets}"
 export HF_HOME="${HF_HOME:-/tmp/hf-cache}"
 export TORCH_HOME="${TORCH_HOME:-/tmp/torch-cache}"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
@@ -40,28 +41,46 @@ export OPENCV_IO_ENABLE_OPENEXR="1"
 mkdir -p "$HF_HOME" "$TORCH_HOME" "$(dirname "$OUTPUT_GLB")"
 
 if [ ! -d "$TRELLIS_DIR/.git" ]; then
-  echo "[TRELLIS.2] Primeira execução: clonando microsoft/TRELLIS.2 no SSD efêmero..."
+  echo "[TRELLIS.2] Primeira execução: clonando microsoft/TRELLIS.2 no SSD efêmero ($TRELLIS_DIR)..."
   git clone --depth 1 --recursive https://github.com/microsoft/TRELLIS.2.git "$TRELLIS_DIR"
 fi
 
 if [ ! -x "$TRELLIS_VENV/bin/pip" ]; then
   rm -rf "$TRELLIS_VENV"
-  echo "[TRELLIS.2] Criando ambiente Python/CUDA em $TRELLIS_VENV..."
-  if ! python3 -m venv "$TRELLIS_VENV" 2>/dev/null; then
+  echo "[TRELLIS.2] Criando ambiente Python/CUDA (reaproveitando PyTorch nativo do Colab) em $TRELLIS_VENV..."
+  if ! python3 -m venv --system-site-packages "$TRELLIS_VENV" 2>/dev/null; then
     rm -rf "$TRELLIS_VENV"
-    python3 -m venv --without-pip "$TRELLIS_VENV"
+    python3 -m venv --system-site-packages --without-pip "$TRELLIS_VENV"
     curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip-trellis.py
     "$TRELLIS_VENV/bin/python" /tmp/get-pip-trellis.py -q
     rm -f /tmp/get-pip-trellis.py
   fi
   "$TRELLIS_VENV/bin/pip" install -q --upgrade pip
-  "$TRELLIS_VENV/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cu124
   if [ -f "$TRELLIS_DIR/requirements.txt" ]; then
-    "$TRELLIS_VENV/bin/pip" install -q -r "$TRELLIS_DIR/requirements.txt"
+    "$TRELLIS_VENV/bin/pip" install -q -r "$TRELLIS_DIR/requirements.txt" || true
   fi
-  if [ -f "$TRELLIS_DIR/setup.sh" ]; then
+  # Reaproveita wheels pré-compilados para Blackwell sm_120 se disponíveis no cache/entregas (evita recompilar CUDA!)
+  WHEEL_DIR=""
+  for cand in \
+    "$ASSETS_DIR/trellis2-sm120/wheels" \
+    "$ASSETS_DIR/trellis2-sm120/trellis2-sm120/wheels" \
+    "/tmp/codebit-deliverables/trellis2-sm120/wheels"; do
+    if [ -d "$cand" ] && ls "$cand"/*.whl >/dev/null 2>&1; then
+      WHEEL_DIR="$cand"
+      break
+    fi
+  done
+  if [ -n "$WHEEL_DIR" ]; then
+    echo "[TRELLIS.2] Instalando wheels pré-compilados sm_120 de $WHEEL_DIR (modo rápido)..."
+    "$TRELLIS_VENV/bin/pip" install -q --no-deps --force-reinstall "$WHEEL_DIR"/*.whl
+    "$TRELLIS_VENV/bin/pip" install -q imageio imageio-ffmpeg easydict rembg onnxruntime trimesh xatlas pyvista pymeshfix igraph transformers huggingface_hub || true
+  elif [ -f "$TRELLIS_DIR/setup.sh" ]; then
     (cd "$TRELLIS_DIR" && PATH="$TRELLIS_VENV/bin:$PATH" bash setup.sh --basic --xformers --flash-attn --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast) || true
   fi
+fi
+
+if [ -z "${HF_TOKEN:-}" ] && [ -z "${HUGGING_FACE_HUB_TOKEN:-}" ]; then
+  echo "[TRELLIS.2] Aviso: HF_TOKEN não definido. O backbone facebook/dinov3-vitl16-pretrain-lvd1689m exige licença aceita + HF_TOKEN em Configurações -> Secrets." >&2
 fi
 
 echo "[TRELLIS.2] Gerando malha 3D PBR a partir de $INPUT_IMG -> $OUTPUT_GLB (faces=$FACES, tex=${TEX_SIZE}px)..."
