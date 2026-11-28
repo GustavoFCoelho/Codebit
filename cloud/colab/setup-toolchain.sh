@@ -181,8 +181,26 @@ if [ -d "$ASSETS_SRC" ]; then
   done
 
   # Se existir pacote zip completo criado por pack-local-assets.ps1, descompacta no SSD local
+  # Usa Python normalizando "\" -> "/" (Compress-Archive do Windows gera separadores "\" e faz unzip sair com rc=1)
   if [ -f "$ASSETS_SRC/codebit-cloud-assets.zip" ] && [ ! -f "$ASSETS_DST/.unpacked" ]; then
-    unzip -qo "$ASSETS_SRC/codebit-cloud-assets.zip" -d "$ASSETS_DST"
+    echo "Descompactando codebit-cloud-assets.zip em $ASSETS_DST..."
+    python3 - "$ASSETS_SRC/codebit-cloud-assets.zip" "$ASSETS_DST" <<'PY'
+import os, sys, zipfile
+from pathlib import Path
+
+zip_path, dst_root = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+with zipfile.ZipFile(zip_path, "r") as zf:
+    for info in zf.infolist():
+        rel = info.filename.replace("\\", "/").lstrip("/")
+        if not rel or rel.endswith("/"):
+            continue
+        target = (dst_root / rel).resolve()
+        if dst_root != target and dst_root not in target.parents:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as out:
+            out.write(src.read())
+PY
     date -Iseconds >"$ASSETS_DST/.unpacked"
   fi
 
