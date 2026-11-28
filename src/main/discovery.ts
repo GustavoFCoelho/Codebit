@@ -108,6 +108,7 @@ function candidates(agent: AgentId, override?: string) {
     roots.push(
       "/usr/local/bin",
       "/usr/bin",
+      "/tools/node/bin",
       "/opt/conda/bin",
       join(homedir(), ".npm-global", "bin"),
       join(homedir(), ".bun", "bin"),
