@@ -53,6 +53,17 @@ class ColabStore(context: Context) {
             .apply()
     }
 
+    fun savePendingCodeVerifier(verifier: String) {
+        prefs.edit().putString("oauth_code_verifier", verifier).apply()
+    }
+
+    fun loadPendingCodeVerifier(): String =
+        prefs.getString("oauth_code_verifier", "") ?: ""
+
+    fun clearPendingCodeVerifier() {
+        prefs.edit().remove("oauth_code_verifier").apply()
+    }
+
     fun loadConfig(): ColabBootConfig {
         return ColabBootConfig(
             gpu = prefs.getString("gpu", "G4") ?: "G4",

@@ -14,6 +14,8 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -73,13 +75,32 @@ class ColabClient(private val store: ColabStore) {
 
     fun isAuthenticated(): Boolean = store.loadTokens() != null
 
+    private fun randomUrlSafe(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun pkceChallengeS256(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
     fun buildAuthorizeUrl(): String {
         require(hasOAuthClientConfig()) { "Configuração OAuth do Colab não embutida neste build." }
+        val verifier = randomUrlSafe(48)
+        val challenge = pkceChallengeS256(verifier)
+        val state = randomUrlSafe(24)
+        store.savePendingCodeVerifier(verifier)
         return Uri.parse("https://accounts.google.com/o/oauth2/auth").buildUpon()
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("client_id", BuildConfig.COLAB_OAUTH_CLIENT_ID)
             .appendQueryParameter("redirect_uri", redirectUri)
             .appendQueryParameter("scope", scopes)
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("access_type", "offline")
             .appendQueryParameter("prompt", "consent")
             .appendQueryParameter("token_usage", "remote")
@@ -88,16 +109,19 @@ class ColabClient(private val store: ColabStore) {
     }
 
     fun exchangeAuthCode(code: String): ColabOAuthTokens {
-        val body = FormBody.Builder()
+        val verifier = store.loadPendingCodeVerifier()
+        val form = FormBody.Builder()
             .add("code", code.trim())
             .add("client_id", BuildConfig.COLAB_OAUTH_CLIENT_ID)
             .add("client_secret", BuildConfig.COLAB_OAUTH_CLIENT_SECRET)
             .add("redirect_uri", redirectUri)
             .add("grant_type", "authorization_code")
-            .build()
+        if (verifier.isNotBlank()) {
+            form.add("code_verifier", verifier)
+        }
         val req = Request.Builder()
             .url("https://oauth2.googleapis.com/token")
-            .post(body)
+            .post(form.build())
             .build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string() ?: ""
@@ -114,6 +138,7 @@ class ColabClient(private val store: ColabStore) {
                 expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
             )
             store.saveTokens(tokens)
+            store.clearPendingCodeVerifier()
             return tokens
         }
     }
