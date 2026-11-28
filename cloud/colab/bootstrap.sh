@@ -2,12 +2,17 @@
 set -euo pipefail
 umask 022
 
-# Codebit Cloud — Bootstrap para VM Google Colab G4 (RTX PRO 6000 Blackwell 96 GB)
+# Codebit Cloud — Bootstrap rápido para VM Google Colab G4 (RTX PRO 6000 Blackwell 96 GB)
 # Sobe Node 22+, Claude Code CLI, Codex CLI, Antigravity CLI (agy), Tailscale
-# e o codebit-server rodando sob usuário não-root (codebit) com persistência
-# segura no Google Drive.
+# e o codebit-server (usuário não-root `codebit`) com cache persistente no Google Drive.
+# A toolchain pesada (Chromium, Blender, Blockbench, JDKs, .NET, Wine, er-venv)
+# roda em segundo plano com perfil `all` após o servidor já estar acessível.
 
 DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
+CACHE_DIR="${CODEBIT_CACHE_DIR:-$DRIVE_ROOT/cache/colab-v1}"
+USE_DRIVE_CACHE="${CODEBIT_DRIVE_CACHE:-1}"
+TOOLCHAIN_BG="${CODEBIT_TOOLCHAIN_BG:-1}"
+UPDATE_CLIS="${CODEBIT_UPDATE_CLIS:-0}"
 CODEBIT_REPO="${CODEBIT_REPO:-https://github.com/GustavoFCoelho/Codebit.git}"
 CODEBIT_BRANCH="${CODEBIT_BRANCH:-main}"
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
@@ -22,8 +27,46 @@ VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
 RUN_USER="codebit"
 RUN_HOME="/home/$RUN_USER"
 
-mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} \
+mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} "$CACHE_DIR" \
   "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
+
+# Helpers de empacotamento rápido (zstd multi-thread com fallback para gzip) e escrita atômica no Drive
+pack_cache() {
+  local src_dir="$1"
+  local rel_path="$2"
+  local dst_file="$3"
+  [ "$USE_DRIVE_CACHE" = "1" ] || return 0
+  local tmp_local="/tmp/codebit-cache-$$-$(basename "$dst_file")"
+  local tmp_drive="${dst_file}.tmp.$$"
+  if command -v zstd >/dev/null 2>&1; then
+    tar -C "$src_dir" -I "zstd -T0 -3" -cf "$tmp_local" "$rel_path"
+  else
+    tar -C "$src_dir" -czf "$tmp_local" "$rel_path"
+  fi
+  cp -f "$tmp_local" "$tmp_drive"
+  mv -f "$tmp_drive" "$dst_file"
+  rm -f "$tmp_local"
+}
+
+unpack_cache() {
+  local src_file="$1"
+  local dst_dir="$2"
+  [ -f "$src_file" ] || return 1
+  mkdir -p "$dst_dir"
+  if [[ "$src_file" == *.zst ]] && command -v zstd >/dev/null 2>&1; then
+    tar -C "$dst_dir" -I "zstd -T0 -d" -xf "$src_file"
+  else
+    tar -C "$dst_dir" -xzf "$src_file"
+  fi
+}
+
+cache_ext() {
+  if command -v zstd >/dev/null 2>&1; then
+    echo "tar.zst"
+  else
+    echo "tar.gz"
+  fi
+}
 
 # Cria usuário não-root (Claude Code bloqueia --dangerously-skip-permissions como root)
 if ! id -u "$RUN_USER" >/dev/null 2>&1; then
@@ -40,8 +83,14 @@ nproc && free -h | sed -n '1,2p'
 
 echo "=== [2/7] Dependências base e Node.js 22+ ==="
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq curl git jq tmux ffmpeg sqlite3 openssl sudo ca-certificates >/dev/null
+MISSING_BASE=()
+for cmd in curl git jq tmux ffmpeg sqlite3 openssl sudo zstd; do
+  command -v "$cmd" >/dev/null 2>&1 || MISSING_BASE+=("$cmd")
+done
+if [ "${#MISSING_BASE[@]}" -gt 0 ]; then
+  apt-get update -qq
+  apt-get install -y -qq curl git jq tmux ffmpeg sqlite3 openssl sudo ca-certificates zstd >/dev/null
+fi
 
 NEED_NODE=1
 if command -v node >/dev/null 2>&1; then
@@ -53,25 +102,87 @@ fi
 if [ "$NEED_NODE" -eq 1 ]; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null
+  NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 fi
 echo "Node: $(node -v) | npm: $(npm -v)"
 
-echo "=== [3/7] Instalando CLIs (Claude Code, Codex e Antigravity) ==="
-export PATH="$RUN_HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
-npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex >/dev/null
+EXT="$(cache_ext)"
 
-if ! command -v agy >/dev/null 2>&1; then
-  if [ -x "$DRIVE_ROOT/cache/agy/bin/agy" ]; then
-    ln -sf "$DRIVE_ROOT/cache/agy/bin/agy" /usr/local/bin/agy
-  elif [ -n "${CODEBIT_AGY_INSTALL_CMD:-}" ]; then
-    eval "$CODEBIT_AGY_INSTALL_CMD"
-  else
-    echo "Instalando Antigravity CLI (agy) oficial..."
-    su -s /bin/bash "$RUN_USER" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' || \
-      echo "[Aviso] Falha ao instalar agy automaticamente."
+echo "=== [3/7] CLIs (Claude Code, Codex e Antigravity) com cache no Drive ==="
+export PATH="$RUN_HOME/.local/bin:/opt/codebit-clis/node_modules/.bin:/root/.local/bin:/usr/local/bin:$PATH"
+CLI_CACHE="$CACHE_DIR/npm-clis-node${NODE_MAJOR}.${EXT}"
+CLI_CACHE_FALLBACK="$CACHE_DIR/npm-clis-node${NODE_MAJOR}.tar.gz"
+if [ "$UPDATE_CLIS" = "1" ] || ! command -v claude >/dev/null 2>&1 || ! command -v codex >/dev/null 2>&1; then
+  RESTORED_CLIS=0
+  if [ "$UPDATE_CLIS" != "1" ] && [ "$USE_DRIVE_CACHE" = "1" ]; then
+    for cand in "$CLI_CACHE" "$CLI_CACHE_FALLBACK"; do
+      if [ -f "$cand" ]; then
+        echo "Restaurando Claude Code e Codex do cache no Drive..."
+        rm -rf /opt/codebit-clis
+        if unpack_cache "$cand" /opt 2>/dev/null && [ -x /opt/codebit-clis/node_modules/.bin/claude ] && [ -x /opt/codebit-clis/node_modules/.bin/codex ]; then
+          ln -sf /opt/codebit-clis/node_modules/.bin/claude /usr/local/bin/claude
+          ln -sf /opt/codebit-clis/node_modules/.bin/codex /usr/local/bin/codex
+          chmod -R a+rX /opt/codebit-clis 2>/dev/null || true
+          RESTORED_CLIS=1
+          break
+        fi
+      fi
+    done
+  fi
+  if [ "$RESTORED_CLIS" -ne 1 ]; then
+    echo "Instalando Claude Code e Codex CLI via npm..."
+    mkdir -p /opt/codebit-clis
+    npm install --prefix /opt/codebit-clis --no-audit --no-fund @anthropic-ai/claude-code @openai/codex >/dev/null
+    ln -sf /opt/codebit-clis/node_modules/.bin/claude /usr/local/bin/claude
+    ln -sf /opt/codebit-clis/node_modules/.bin/codex /usr/local/bin/codex
+    chmod -R a+rX /opt/codebit-clis 2>/dev/null || true
+    if [ "$USE_DRIVE_CACHE" = "1" ]; then
+      (pack_cache /opt codebit-clis "$CLI_CACHE" || true) </dev/null >/tmp/codebit-cli-cache.log 2>&1 &
+    fi
   fi
 fi
-# Garante que agy instalado em /root/.local/bin ou /home/codebit/.local/bin fique acessível globalmente
+
+AGY_CACHE="$CACHE_DIR/agy-cli.${EXT}"
+if [ "$UPDATE_CLIS" = "1" ] || ! command -v agy >/dev/null 2>&1; then
+  RESTORED_AGY=0
+  if [ "$UPDATE_CLIS" != "1" ] && [ "$USE_DRIVE_CACHE" = "1" ] && [ -f "$AGY_CACHE" ]; then
+    echo "Restaurando Antigravity CLI (agy) do cache no Drive..."
+    if unpack_cache "$AGY_CACHE" "$RUN_HOME" 2>/dev/null && [ -x "$RUN_HOME/.local/bin/agy" ]; then
+      ln -sf "$RUN_HOME/.local/bin/agy" /usr/local/bin/agy
+      chown -R "$RUN_USER:$RUN_USER" "$RUN_HOME/.local" 2>/dev/null || true
+      if sudo -u "$RUN_USER" -H /usr/local/bin/agy --version >/dev/null 2>&1; then
+        RESTORED_AGY=1
+      fi
+    fi
+  fi
+  if [ "$RESTORED_AGY" -ne 1 ]; then
+    if [ -x "$DRIVE_ROOT/cache/agy/bin/agy" ] && [ "$UPDATE_CLIS" != "1" ]; then
+      ln -sf "$DRIVE_ROOT/cache/agy/bin/agy" /usr/local/bin/agy
+    elif [ -n "${CODEBIT_AGY_INSTALL_CMD:-}" ]; then
+      eval "$CODEBIT_AGY_INSTALL_CMD"
+    else
+      echo "Instalando Antigravity CLI (agy) oficial..."
+      su -s /bin/bash "$RUN_USER" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' || \
+        echo "[Aviso] Falha ao instalar agy automaticamente."
+    fi
+    if [ -x "$RUN_HOME/.local/bin/agy" ] && [ "$USE_DRIVE_CACHE" = "1" ]; then
+      (
+        AGY_ITEMS=(".local/bin")
+        for extra in .local/share/antigravity .local/share/agy .local/lib/antigravity .local/lib/agy; do
+          [ -e "$RUN_HOME/$extra" ] && AGY_ITEMS+=("$extra")
+        done
+        tmp_agy="/tmp/codebit-agy-$$.${EXT}"
+        if command -v zstd >/dev/null 2>&1; then
+          tar -C "$RUN_HOME" -I "zstd -T0 -3" -cf "$tmp_agy" "${AGY_ITEMS[@]}"
+        else
+          tar -C "$RUN_HOME" -czf "$tmp_agy" "${AGY_ITEMS[@]}"
+        fi
+        cp -f "$tmp_agy" "${AGY_CACHE}.tmp" && mv -f "${AGY_CACHE}.tmp" "$AGY_CACHE"
+        rm -f "$tmp_agy"
+      ) </dev/null >/tmp/codebit-agy-cache.log 2>&1 &
+    fi
+  fi
+fi
 if [ ! -e /usr/local/bin/agy ]; then
   if [ -x "$RUN_HOME/.local/bin/agy" ]; then
     ln -sf "$RUN_HOME/.local/bin/agy" /usr/local/bin/agy
@@ -91,7 +202,6 @@ for bin in claude codex agy; do
 done
 
 echo "=== [4/7] Restaurando credenciais dos CLIs para $RUN_HOME ==="
-# Guarda a senha em RAM (/run, root-only chmod 600) para stop.sh atualizar tokens renovados
 if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
   (
     umask 077
@@ -113,7 +223,6 @@ else
   echo "Nenhum cofre salvo ainda. Após autenticar os CLIs, rode a Célula 2 (save-auth.sh)."
 fi
 
-# Migra logins já feitos na sessão atual em /root para /home/codebit sem precisar relogar
 for rel in .claude .claude.json .codex .gemini .config/agy .config/antigravity; do
   if [ -e "/root/$rel" ] && [ ! -e "$RUN_HOME/$rel" ]; then
     mkdir -p "$(dirname "$RUN_HOME/$rel")"
@@ -123,7 +232,7 @@ for rel in .claude .claude.json .codex .gemini .config/agy .config/antigravity; 
 done
 chown -R "$RUN_USER:$RUN_USER" "$RUN_HOME"
 
-echo "=== [5/7] Clonando/atualizando Codebit e compilando servidor ==="
+echo "=== [5/7] Atualizando Codebit e restaurando build do cache ==="
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   ASKPASS="/tmp/codebit-git-askpass.sh"
   cat >"$ASKPASS" <<'EOF'
@@ -149,24 +258,61 @@ fi
 cd "$APP_DIR"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-LOCK_HASH="$(sha256sum package-lock.json 2>/dev/null | awk '{print $1}' || echo none)"
-INSTALLED_HASH="$(cat node_modules/.codebit-lock.sha256 2>/dev/null || echo '')"
-if [ ! -d node_modules ] || [ "$LOCK_HASH" != "$INSTALLED_HASH" ]; then
-  echo "Instalando dependências Node (sem baixar binário do Electron)..."
-  npm ci --no-audit --no-fund --loglevel=warn
-  printf '%s' "$LOCK_HASH" >node_modules/.codebit-lock.sha256
+
+COMMIT_SHA="$(git rev-parse --short=12 HEAD 2>/dev/null || echo dev)"
+LOCK_HASH="$(sha256sum package-lock.json 2>/dev/null | awk '{print substr($1,1,12)}' || echo none)"
+NM_KEY="node${NODE_MAJOR}-${LOCK_HASH}"
+NM_CACHE="$CACHE_DIR/node-modules-${NM_KEY}.${EXT}"
+DIST_CACHE="$CACHE_DIR/dist-${COMMIT_SHA}.${EXT}"
+
+INSTALLED_NM_KEY="$(cat node_modules/.codebit-lock.key 2>/dev/null || echo '')"
+NEED_SAVE_NM=0
+if [ ! -d node_modules ] || [ "$INSTALLED_NM_KEY" != "$NM_KEY" ]; then
+  RESTORED_NM=0
+  if [ "$USE_DRIVE_CACHE" = "1" ] && [ -f "$NM_CACHE" ]; then
+    echo "Restaurando node_modules ($NM_KEY) do cache no Drive..."
+    rm -rf node_modules
+    if unpack_cache "$NM_CACHE" "$APP_DIR" 2>/dev/null && [ -d "$APP_DIR/node_modules" ]; then
+      printf '%s' "$NM_KEY" >node_modules/.codebit-lock.key
+      RESTORED_NM=1
+    fi
+  fi
+  if [ "$RESTORED_NM" -ne 1 ]; then
+    echo "Instalando dependências Node (sem baixar binário do Electron)..."
+    npm ci --no-audit --no-fund --loglevel=warn
+    printf '%s' "$NM_KEY" >node_modules/.codebit-lock.key
+    NEED_SAVE_NM=1
+  fi
 fi
-echo "Compilando codebit-server e interface web..."
-npm run build --loglevel=warn
-# Garante leitura/execução pelo usuário não-root codebit mesmo se uma execução anterior usou umask restritiva
+
+BUILT_SHA="$(cat dist/.codebit-commit 2>/dev/null || echo '')"
+NEED_WEB_BUILD_BG=0
+if [ ! -f dist/server/index.cjs ] || [ "$BUILT_SHA" != "$COMMIT_SHA" ]; then
+  RESTORED_DIST=0
+  if [ "$USE_DRIVE_CACHE" = "1" ] && [ -f "$DIST_CACHE" ]; then
+    echo "Restaurando dist/ pré-compilado ($COMMIT_SHA) do cache no Drive (zero rebuild)..."
+    rm -rf dist
+    if unpack_cache "$DIST_CACHE" "$APP_DIR" 2>/dev/null && [ -f "$APP_DIR/dist/server/index.cjs" ]; then
+      printf '%s' "$COMMIT_SHA" >dist/.codebit-commit
+      RESTORED_DIST=1
+    fi
+  fi
+  if [ "$RESTORED_DIST" -ne 1 ]; then
+    echo "Compilando codebit-server rápido (~2s) para commit $COMMIT_SHA..."
+    npm run build:server --loglevel=warn
+    printf '%s' "$COMMIT_SHA" >dist/.codebit-commit
+    NEED_WEB_BUILD_BG=1
+  fi
+fi
+
 chmod a+rx "$APP_DIR"
 chmod -R a+rX "$APP_DIR/dist" "$APP_DIR/node_modules" "$APP_DIR/cloud" 2>/dev/null || true
 
-# Workspace local efêmero (SSD NVMe) + staging de entregas (sincronizado ao Drive pelo sync-drive.sh)
+# Workspace local efêmero (SSD NVMe) + staging de entregas
 ln -sfn "$DELIVERABLES_STAGE" "$WORKSPACE_DIR/deliverables"
 ln -sfn "$DELIVERABLES_STAGE" /content/deliverables
 
-# Restaurar estado leve do Codebit (Drive -> SSD local, apenas se ainda não existir localmente)
+# Restaurar estado leve do Codebit (Drive -> SSD local)
 if [ ! -f "$LOCAL_DATA/codebit.sqlite" ] && [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
   cp -f "$DRIVE_ROOT/data/codebit.sqlite" "$LOCAL_DATA/codebit.sqlite"
 fi
@@ -181,29 +327,16 @@ if [ -d "$DRIVE_ROOT/data/skills" ]; then
   cp -ru "$DRIVE_ROOT/data/skills/." "$LOCAL_DATA/skills/" 2>/dev/null || true
 fi
 
-chown -R "$RUN_USER:$RUN_USER" "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
-
 # Wrapper para permitir que o usuário codebit acione o stop.sh (que escreve no Drive como root)
 cat >/usr/local/bin/codebit-stop <<EOF
 #!/usr/bin/env bash
 exec sudo -n bash "$APP_DIR/cloud/colab/stop.sh"
 EOF
 chmod 755 /usr/local/bin/codebit-stop
-
-echo "=== [6/7] Toolchain 2A (Blender 5.2, Blockbench, JDK 25/21/17, Elden Ring, TRELLIS.2) ==="
-if [ "${CODEBIT_SKIP_TOOLCHAIN:-0}" != "1" ]; then
-  bash "$APP_DIR/cloud/colab/setup-toolchain.sh"
-fi
 ln -sf "$APP_DIR/cloud/colab/run-trellis2.sh" /usr/local/bin/run-trellis2.sh
 chmod +x "$APP_DIR/cloud/colab/run-trellis2.sh"
 
-# Registra Higgsfield MCP oficial (OAuth Streamable-HTTP) no Claude Code (best-effort)
-if command -v claude >/dev/null 2>&1; then
-  sudo -u "$RUN_USER" -H env HOME="$RUN_HOME" PATH="$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
-    claude mcp add --transport http higgsfield https://mcp.higgsfield.ai/mcp >/dev/null 2>&1 || true
-fi
-
-echo "=== [7/8] Configurando Tailscale (VPN privada) ==="
+echo "=== [6/7] Configurando Tailscale (VPN privada) ==="
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
 fi
@@ -233,7 +366,7 @@ fi
 TS_IP="$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || echo "")"
 echo "Tailscale IPv4: ${TS_IP:-aguardando login}"
 
-echo "=== [8/8] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
+echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
 rm -f /tmp/codebit-stop-requested
 if [ -f /tmp/codebit-server.pid ]; then
   kill "$(cat /tmp/codebit-server.pid)" 2>/dev/null || true
@@ -244,7 +377,6 @@ for _ in $(seq 1 20); do
   sleep 0.25
 done
 
-# Ajusta dono DEPOIS de parar o servidor antigo (evita arquivos -wal/-shm presos em root)
 chown -R "$RUN_USER:$RUN_USER" "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
 touch /tmp/codebit-server.log
 chown "$RUN_USER:$RUN_USER" /tmp/codebit-server.log
@@ -255,16 +387,15 @@ JAVA_HOME_25="/opt/jdks/jdk-25"
 JAVA_HOME_21="/opt/jdks/jdk-21"
 JAVA_HOME_17="/opt/jdks/jdk-17"
 DEFAULT_JAVA_HOME="$JAVA_HOME_25"
-[ ! -x "$DEFAULT_JAVA_HOME/bin/java" ] && DEFAULT_JAVA_HOME="$JAVA_HOME_21"
-FULL_PATH="$RUN_HOME/.local/bin:$NPM_GLOBAL_BIN:/tools/node/bin:$DEFAULT_JAVA_HOME/bin:/opt/dotnet:/opt/blender:/opt/er-venv/bin:/usr/local/bin:/usr/bin:/bin"
+FULL_PATH="$RUN_HOME/.local/bin:/opt/codebit-clis/node_modules/.bin:$NPM_GLOBAL_BIN:/tools/node/bin:$DEFAULT_JAVA_HOME/bin:/opt/dotnet:/opt/blender:/opt/er-venv/bin:/usr/local/bin:/usr/bin:/bin"
 GRADLE_JDKS="/opt/jdks/jdk-25,/opt/jdks/jdk-21,/opt/jdks/jdk-17"
 ASSETS_DIR="/content/assets"
 BODYREF_PATH="$ASSETS_DIR/Bodyref/corpo_padrao_feminino_v003.blend"
 
-if ! grep -q "CODEBIT_PATH_INIT_V2" "$RUN_HOME/.bashrc" 2>/dev/null; then
+if ! grep -q "CODEBIT_PATH_INIT_V3" "$RUN_HOME/.bashrc" 2>/dev/null; then
   cat >>"$RUN_HOME/.bashrc" <<EOF
 
-# CODEBIT_PATH_INIT_V2
+# CODEBIT_PATH_INIT_V3
 export PATH="$FULL_PATH:\$PATH"
 export JAVA_HOME="$DEFAULT_JAVA_HOME"
 export JAVA_HOME_25="$JAVA_HOME_25"
@@ -325,16 +456,92 @@ fi
 
 # Registra Higgsfield MCP oficial no banco SQLite do Codebit (idempotente)
 sudo -u "$RUN_USER" -H "$NODE_BIN" "$APP_DIR/cloud/colab/register-mcp.mjs" "$LOCAL_DATA" || true
+if command -v claude >/dev/null 2>&1; then
+  sudo -u "$RUN_USER" -H env HOME="$RUN_HOME" PATH="$FULL_PATH" \
+    claude mcp add --transport http higgsfield https://mcp.higgsfield.ai/mcp >/dev/null 2>&1 || true
+fi
 
 # Persiste master.key e server.token recém-criados no Drive
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
 
-# Sync periódico a cada 5 minutos + watchdog de ociosidade (roda como root para acessar Drive)
+# Sync periódico a cada 5 minutos + watchdog de ociosidade
 if [ -f /tmp/codebit-watchdog.pid ]; then
   kill "$(cat /tmp/codebit-watchdog.pid)" 2>/dev/null || true
 fi
 nohup bash "$APP_DIR/cloud/colab/watchdog.sh" "$IDLE_MINUTES" >/tmp/codebit-watchdog.log 2>&1 &
 echo $! >/tmp/codebit-watchdog.pid
+
+# Atualiza caches do Codebit (node_modules + interface web + dist) em segundo plano sem bloquear o boot
+if [ "$NEED_SAVE_NM" -eq 1 ] || [ "$NEED_WEB_BUILD_BG" -eq 1 ]; then
+  nohup env \
+    APP_DIR="$APP_DIR" \
+    CACHE_DIR="$CACHE_DIR" \
+    USE_DRIVE_CACHE="$USE_DRIVE_CACHE" \
+    NEED_SAVE_NM="$NEED_SAVE_NM" \
+    NEED_WEB_BUILD_BG="$NEED_WEB_BUILD_BG" \
+    COMMIT_SHA="$COMMIT_SHA" \
+    NM_CACHE="$NM_CACHE" \
+    DIST_CACHE="$DIST_CACHE" \
+    EXT="$EXT" \
+    bash -c '
+      set -euo pipefail
+      cd "$APP_DIR"
+      if [ "$NEED_WEB_BUILD_BG" = "1" ]; then
+        node scripts/build.mjs >/tmp/codebit-webbuild.log 2>&1 || true
+        printf "%s" "$COMMIT_SHA" >dist/.codebit-commit
+        chmod -R a+rX dist 2>/dev/null || true
+      fi
+      if [ "$USE_DRIVE_CACHE" = "1" ]; then
+        if [ "$NEED_SAVE_NM" = "1" ]; then
+          tmp_nm="/tmp/codebit-nm-$$.${EXT}"
+          if command -v zstd >/dev/null 2>&1; then
+            tar -C "$APP_DIR" -I "zstd -T0 -3" -cf "$tmp_nm" node_modules
+          else
+            tar -C "$APP_DIR" -czf "$tmp_nm" node_modules
+          fi
+          cp -f "$tmp_nm" "${NM_CACHE}.tmp" && mv -f "${NM_CACHE}.tmp" "$NM_CACHE"
+          rm -f "$tmp_nm"
+          find "$CACHE_DIR" -maxdepth 1 -name "node-modules-*.tar.*" ! -name "$(basename "$NM_CACHE")" -delete 2>/dev/null || true
+        fi
+        if [ "$NEED_WEB_BUILD_BG" = "1" ] && [ -f dist/server/index.cjs ]; then
+          tmp_dist="/tmp/codebit-dist-$$.${EXT}"
+          if command -v zstd >/dev/null 2>&1; then
+            tar -C "$APP_DIR" -I "zstd -T0 -3" -cf "$tmp_dist" dist
+          else
+            tar -C "$APP_DIR" -czf "$tmp_dist" dist
+          fi
+          cp -f "$tmp_dist" "${DIST_CACHE}.tmp" && mv -f "${DIST_CACHE}.tmp" "$DIST_CACHE"
+          rm -f "$tmp_dist"
+          find "$CACHE_DIR" -maxdepth 1 -name "dist-*.tar.*" ! -name "$(basename "$DIST_CACHE")" -delete 2>/dev/null || true
+        fi
+      fi
+    ' </dev/null >/tmp/codebit-cache-save.log 2>&1 &
+fi
+
+# Toolchain completa (all) rodando em segundo plano (ou síncrona se CODEBIT_TOOLCHAIN_BG=0)
+TOOLCHAIN_STATUS="já pronta"
+if [ "${CODEBIT_SKIP_TOOLCHAIN:-0}" != "1" ]; then
+  if [ -f /tmp/codebit-toolchain.pid ] && kill -0 "$(cat /tmp/codebit-toolchain.pid)" 2>/dev/null; then
+    TOOLCHAIN_STATUS="em andamento em segundo plano (tail -f /tmp/codebit-toolchain.log)"
+  elif [ ! -f /tmp/codebit-toolchain.done ]; then
+    if [ "$TOOLCHAIN_BG" = "1" ]; then
+      nohup env \
+        CODEBIT_DRIVE_ROOT="$DRIVE_ROOT" \
+        CODEBIT_CACHE_DIR="$CACHE_DIR" \
+        CODEBIT_DRIVE_CACHE="$USE_DRIVE_CACHE" \
+        CODEBIT_APP_DIR="$APP_DIR" \
+        CODEBIT_DATA_DIR="$LOCAL_DATA" \
+        CODEBIT_RUN_USER="$RUN_USER" \
+        bash "$APP_DIR/cloud/colab/setup-toolchain.sh" \
+        </dev/null >/tmp/codebit-toolchain.log 2>&1 &
+      echo $! >/tmp/codebit-toolchain.pid
+      TOOLCHAIN_STATUS="restaurando em segundo plano (perfil all · log: /tmp/codebit-toolchain.log)"
+    else
+      bash "$APP_DIR/cloud/colab/setup-toolchain.sh"
+      TOOLCHAIN_STATUS="pronta"
+    fi
+  fi
+fi
 
 TOKEN="$(cat "$LOCAL_DATA/server.token")"
 echo ""
@@ -343,5 +550,6 @@ echo " Codebit Server ativo na VM Colab (usuário não-root: $RUN_USER)!"
 echo " URL Tailscale (IP):   http://${TS_IP:-<IP_TAILSCALE>}:${SERVER_PORT}"
 echo " URL Tailscale (DNS):  http://${TS_HOSTNAME}:${SERVER_PORT}"
 echo " Token de acesso:      ${TOKEN}"
-echo " Logs:                 /tmp/codebit-server.log"
+echo " Toolchain (all):      ${TOOLCHAIN_STATUS}"
+echo " Logs servidor:        /tmp/codebit-server.log"
 echo "================================================================"

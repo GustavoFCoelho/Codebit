@@ -6,10 +6,14 @@ set -euo pipefail
 
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
 
-echo "[stop] Encerrando watchdog e codebit-server..."
+echo "[stop] Encerrando watchdog, toolchain em segundo plano e codebit-server..."
 if [ -f /tmp/codebit-watchdog.pid ]; then
   kill "$(cat /tmp/codebit-watchdog.pid)" 2>/dev/null || true
   rm -f /tmp/codebit-watchdog.pid
+fi
+if [ -f /tmp/codebit-toolchain.pid ]; then
+  kill "$(cat /tmp/codebit-toolchain.pid)" 2>/dev/null || true
+  rm -f /tmp/codebit-toolchain.pid
 fi
 
 if [ -f /tmp/codebit-server.pid ]; then
