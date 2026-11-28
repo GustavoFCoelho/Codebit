@@ -387,17 +387,42 @@ export function CloudMonitor({
     }
   }
 
+  async function flushPendingBootConfig() {
+    const hasPendingSecrets =
+      !!rcloneConf.trim() ||
+      !!tsAuthKey.trim() ||
+      !!vaultPassphrase.trim() ||
+      !!githubToken.trim();
+    const st = await api<ColabState>("colab.config.save", {
+      gpu: selectedGpu,
+      highMem,
+      fallbackGpu,
+      tsHostname: tsHostname.trim() || "codebit-colab",
+      idleMinutes: Number(idleMinutes) || 0,
+      branch: branch.trim() || "main",
+      ...(rcloneConf.trim() ? { rcloneConf: rcloneConf.trim() } : {}),
+      ...(tsAuthKey.trim() ? { tsAuthKey: tsAuthKey.trim() } : {}),
+      ...(vaultPassphrase.trim()
+        ? { vaultPassphrase: vaultPassphrase.trim() }
+        : {}),
+      ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {}),
+    });
+    onColabChange(st);
+    if (hasPendingSecrets) {
+      setRcloneConf("");
+      setTsAuthKey("");
+      setVaultPassphrase("");
+      setGithubToken("");
+    }
+    return st;
+  }
+
   async function handleStartVm() {
     setBusy("start-vm");
     setFeedback(undefined);
     setBootResult(undefined);
     try {
-      // Save chosen GPU preference first.
-      await api<ColabState>("colab.config.save", {
-        gpu: selectedGpu,
-        highMem,
-        fallbackGpu,
-      });
+      await flushPendingBootConfig();
       const res = await api<ColabBootResult>("colab.startVm", {
         gpu: selectedGpu,
         highMem,
@@ -435,6 +460,7 @@ export function CloudMonitor({
     setFeedback(undefined);
     setBootResult(undefined);
     try {
+      await flushPendingBootConfig();
       const res = await api<ColabBootResult>("colab.restartService", {
         sessionName,
       });
@@ -875,6 +901,26 @@ export function CloudMonitor({
         ) : (
           /* Authenticated: 1-Click Start / Stop Controls */
           <div className="cm-vm-controls">
+            {!colab.config.hasRcloneConf && (
+              <div className="cm-callout">
+                <TriangleAlert size={16} />
+                <div style={{ flex: 1 }}>
+                  <strong>{tr("RCLONE_CONF ainda não salvo no Codebit")}</strong>
+                  <p>
+                    {tr(
+                      "Sem o RCLONE_CONF salvo aqui, o Google Drive não é montado na VM (e os dados salvos no Drive não aparecem). Cole seu RCLONE_CONF nos segredos de boot abaixo.",
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="quiet compact"
+                  onClick={() => setShowBootConfig(true)}
+                >
+                  {tr("Configurar agora")}
+                </button>
+              </div>
+            )}
             <div className="cm-gpu-picker">
               {GPU_OPTIONS.map((g) => (
                 <button

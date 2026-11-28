@@ -1046,18 +1046,8 @@ export class ColabService {
     const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
 
     if (!rcloneConf) {
-      this.bootPhase = "Montando Google Drive na VM…";
       this.pushLog(
-        "[codebit] RCLONE_CONF não configurado; tentando drivemount oficial do colab-cli…",
-      );
-      await this.runner.run(
-        spec,
-        ["--auth", "oauth2", "drivemount", "-s", sessionName],
-        {
-          timeoutMs: 60_000,
-          abortOnAuthPrompt: true,
-          onLine: (l) => this.pushLog(l),
-        },
+        "[aviso] RCLONE_CONF não está salvo em Nuvem & VM → Segredos de boot. Google Drive não será montado (evitando popup no navegador).",
       );
     }
 

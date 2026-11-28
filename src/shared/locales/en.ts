@@ -1236,4 +1236,9 @@ export const en: Record<string, string> = {
   "Re-executa montagem do Drive, git pull e bootstrap.sh na VM já ligada sem perder a GPU":
     "Re-runs Drive mount, git pull and bootstrap.sh on the running VM without losing the GPU",
   "Reiniciar serviço (manter VM)": "Restart service (keep VM)",
+  "RCLONE_CONF ainda não salvo no Codebit":
+    "RCLONE_CONF not saved in Codebit yet",
+  "Sem o RCLONE_CONF salvo aqui, o Google Drive não é montado na VM (e os dados salvos no Drive não aparecem). Cole seu RCLONE_CONF nos segredos de boot abaixo.":
+    "Without RCLONE_CONF saved here, Google Drive is not mounted on the VM (and data saved on Drive will not appear). Paste your RCLONE_CONF in boot secrets below.",
+  "Configurar agora": "Configure now",
 };

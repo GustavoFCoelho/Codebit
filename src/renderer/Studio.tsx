@@ -55,6 +55,7 @@ import {
   api,
   isRemoteConnected,
   onAppEvent,
+  onConnectionChange,
   studioMediaUrl,
   studioSeriesMediaUrl,
 } from "./api";
@@ -157,6 +158,7 @@ export function StudioView({
   // Config-only import & auto-publish state
   const configFileRef = useRef<HTMLInputElement>(null);
   const [studioNotice, setStudioNotice] = useState("");
+  const [studioError, setStudioError] = useState("");
   const [testingAccountId, setTestingAccountId] = useState("");
   const [publishingEp, setPublishingEp] = useState(false);
   const [pubAccountId, setPubAccountId] = useState("");
@@ -168,10 +170,19 @@ export function StudioView({
 
   useEffect(() => {
     void run(refreshStudio);
-    const off = onAppEvent((ev) => {
+    const offEvent = onAppEvent((ev) => {
       if (ev.type === "studio-refresh") void refreshStudio().catch(() => {});
     });
-    return off;
+    const offConn = onConnectionChange(() => {
+      setChannelId("");
+      setSeriesId("");
+      setSelectedEpId("");
+      void run(refreshStudio);
+    });
+    return () => {
+      offEvent();
+      offConn();
+    };
   }, []);
 
   const channels = state?.channels ?? [];
@@ -440,29 +451,39 @@ export function StudioView({
   async function handleImportConfigFile(
     e: React.ChangeEvent<HTMLInputElement>,
   ) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+    const input = e.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-    const json = await file.text();
-    const res = await run(() =>
-      api<{
+    setStudioError("");
+    try {
+      const json = await file.text();
+      const res = await api<{
         channelsImported: number;
         accountsImported: number;
         linkedChannels: number;
-      }>("studio.config.import", { json }),
-    );
-    if (res) {
-      setStudioNotice(
-        tr(
-          "Configuração importada: {channels} canais e {accounts} contas conectadas ({linked} vinculadas).",
-          {
-            channels: res.channelsImported,
-            accounts: res.accountsImported,
-            linked: res.linkedChannels,
-          },
+      }>("studio.config.import", { json });
+      if (res) {
+        setStudioNotice(
+          tr(
+            "Configuração importada: {channels} canais e {accounts} contas conectadas ({linked} vinculadas).",
+            {
+              channels: res.channelsImported,
+              accounts: res.accountsImported,
+              linked: res.linkedChannels,
+            },
+          ),
+        );
+        await refreshStudio();
+      }
+    } catch (err) {
+      setStudioError(
+        (err as Error).message.replace(
+          /^Error invoking remote method '[^']+': (?:Error: )?/,
+          "",
         ),
       );
-      await refreshStudio();
+    } finally {
+      input.value = "";
     }
   }
 
@@ -726,6 +747,20 @@ export function StudioView({
         </div>
       </div>
 
+      {studioError && (
+        <div className="studio-notice" role="alert" style={{ borderColor: "rgba(239,68,68,0.45)", color: "#fca5a5" }}>
+          <AlertTriangle size={14} />
+          <span>{studioError}</span>
+          <button
+            type="button"
+            className="icon"
+            title={tr("Fechar aviso")}
+            onClick={() => setStudioError("")}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
       {studioNotice && (
         <div className="studio-notice" role="status">
           <CheckCircle2 size={14} />
