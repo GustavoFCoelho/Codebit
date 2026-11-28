@@ -19,7 +19,7 @@ if (-not $rcloneExe) {
     Invoke-WebRequest -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" -OutFile $zipPath
     Expand-Archive -Path $zipPath -DestinationPath $cacheDir -Force
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-    $candidate = Get-ChildItem -Path $cacheDir -Filter "rclone.exe" -Recurse | Select-Object -First 1
+    $candidate = Get-ChildItem -Path $cacheDir -Filter "rclone.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $candidate) { throw "Nao foi possivel localizar rclone.exe apos o download." }
     $rcloneExe = $candidate.FullName
   }
@@ -30,9 +30,33 @@ Write-Host "O navegador do Windows vai abrir agora para voce autorizar o Google 
 Write-Host "Apos concluir o login no navegador, volte para esta janela."
 Write-Host ""
 
-$rawOut = (& $rcloneExe authorize "drive" 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) {
-  throw "rclone authorize falhou (codigo $LASTEXITCODE)."
+# Usa arquivo de config vazio temporario e captura stdout/stderr via .NET Process
+# (evita o falso erro NativeCommandError do Windows PowerShell 5.1 quando rclone escreve NOTICE no stderr)
+$tmpConf = Join-Path $env:TEMP ("rclone-empty-" + [guid]::NewGuid().ToString("N") + ".conf")
+Set-Content -LiteralPath $tmpConf -Value "" -Encoding ASCII
+
+try {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $rcloneExe
+  $psi.Arguments = "authorize `"drive`" --config `"$tmpConf`""
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+  $stderrTask = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit()
+
+  $rawOut = $stdoutTask.Result + "`n" + $stderrTask.Result
+  $exitCode = $proc.ExitCode
+} finally {
+  Remove-Item -LiteralPath $tmpConf -Force -ErrorAction SilentlyContinue
+}
+
+if ($exitCode -ne 0) {
+  throw "rclone authorize falhou (codigo $exitCode)."
 }
 
 # Extrai apenas o JSON do token entre ---> e <--- sem imprimir no console
