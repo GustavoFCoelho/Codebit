@@ -209,35 +209,49 @@ echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog 
 rm -f /tmp/codebit-stop-requested
 if [ -f /tmp/codebit-server.pid ]; then
   kill "$(cat /tmp/codebit-server.pid)" 2>/dev/null || true
-  sleep 1
 fi
 pkill -f "dist/server/index.cjs" 2>/dev/null || true
+for _ in $(seq 1 20); do
+  pgrep -f "dist/server/index.cjs" >/dev/null 2>&1 || break
+  sleep 0.25
+done
 
+# Ajusta dono DEPOIS de parar o servidor antigo (evita arquivos -wal/-shm presos em root)
+chown -R "$RUN_USER:$RUN_USER" "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
 touch /tmp/codebit-server.log
 chown "$RUN_USER:$RUN_USER" /tmp/codebit-server.log
 
-nohup su -s /bin/bash "$RUN_USER" -c "
-  export HOME='$RUN_HOME'
-  export USER='$RUN_USER'
-  export PATH='$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin'
-  export CODEBIT_DATA_DIR='$LOCAL_DATA'
-  export CODEBIT_WORKSPACE_DIR='$WORKSPACE_DIR'
-  export CODEBIT_EPHEMERAL_VM='1'
-  export CODEBIT_SCRATCH_ROOT='$SCRATCH_ROOT'
-  export CODEBIT_DELIVERABLES_DIR='$DELIVERABLES_STAGE'
-  export CODEBIT_SERVER_HOST='127.0.0.1'
-  export CODEBIT_SERVER_PORT='$SERVER_PORT'
-  export CODEBIT_STOP_SCRIPT='/usr/local/bin/codebit-stop'
-  exec node '$APP_DIR/dist/server/index.cjs'
-" >/tmp/codebit-server.log 2>&1 &
+NODE_BIN="$(command -v node)"
+nohup sudo -u "$RUN_USER" -H env \
+  HOME="$RUN_HOME" \
+  USER="$RUN_USER" \
+  PATH="$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+  CODEBIT_DATA_DIR="$LOCAL_DATA" \
+  CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR" \
+  CODEBIT_EPHEMERAL_VM="1" \
+  CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT" \
+  CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \
+  CODEBIT_SERVER_HOST="127.0.0.1" \
+  CODEBIT_SERVER_PORT="$SERVER_PORT" \
+  CODEBIT_STOP_SCRIPT="/usr/local/bin/codebit-stop" \
+  "$NODE_BIN" "$APP_DIR/dist/server/index.cjs" \
+  >/tmp/codebit-server.log 2>&1 &
 echo $! >/tmp/codebit-server.pid
 
+SERVER_OK=0
 for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:${SERVER_PORT}/api/health" >/dev/null 2>&1; then
+    SERVER_OK=1
     break
   fi
   sleep 0.5
 done
+
+if [ "$SERVER_OK" -ne 1 ]; then
+  echo "ERRO: codebit-server não respondeu na porta ${SERVER_PORT}. Log:" >&2
+  cat /tmp/codebit-server.log >&2 || true
+  exit 1
+fi
 
 # Persiste master.key e server.token recém-criados no Drive
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
