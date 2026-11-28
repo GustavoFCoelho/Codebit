@@ -196,6 +196,29 @@ async function remoteCall<T>(
   return payload.result as T;
 }
 
+export async function probeRemoteHealth(
+  url: string,
+  timeoutMs = 2500,
+): Promise<boolean> {
+  const cleanUrl = normalizeUrl(url);
+  if (!/^https?:\/\//i.test(cleanUrl)) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${cleanUrl}/api/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return !!data?.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function testRemoteConnection(
   url: string,
   token: string,

@@ -693,12 +693,76 @@
   border-color: rgba(98, 198, 139, 0.35);
   background: rgba(98, 198, 139, 0.1);
 }
+.cloud-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 6px;
+}
+.cloud-switch {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+}
+.cloud-switch-opt {
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  gap: 5px;
+  border: 1px solid transparent;
+}
+.cloud-switch-opt:not(:disabled):hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cloud-switch-opt.active {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.cloud-switch-opt.active.is-remote {
+  background: var(--green-bg);
+  color: var(--green-text);
+  border-color: var(--green-border);
+}
+.cloud-switch-opt .status-dot.online {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+.cloud-config-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--sunken);
+}
+.cloud-config-btn:hover {
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+.cloud-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+  -webkit-app-region: no-drag;
+}
 .cloud-title-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  margin-right: 6px;
   border-radius: 999px;
   border: 1px solid rgba(98, 198, 139, 0.4);
   background: rgba(98, 198, 139, 0.12);
@@ -710,6 +774,18 @@
 }
 .cloud-title-pill:hover {
   background: rgba(98, 198, 139, 0.2);
+}
+.cloud-stop-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.cloud-stop-btn:not(:disabled):hover {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.15);
 }
 .cloud-modal {
   width: min(520px, 92vw);

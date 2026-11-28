@@ -61,6 +61,9 @@ import {
   Cloud,
   Globe,
   Clapperboard,
+  Monitor,
+  Power,
+  SlidersHorizontal,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -93,13 +96,18 @@ import {
 import {
   api,
   artifactUrl,
+  connectRemote,
+  disconnectRemote,
   fileName,
   fileUrl,
   getRemoteConfig,
+  hasDesktopShell,
   isRemoteConnected,
   onAppEvent,
   onConnectionChange,
+  probeRemoteHealth,
   readBase64,
+  testRemoteConnection,
 } from "./api";
 import { CloudConnectModal, RemoteFolderModal } from "./CloudConnect";
 import {
@@ -250,6 +258,8 @@ export default function App() {
   const [remoteFolderModal, setRemoteFolderModal] = useState(false);
   const [remoteActive, setRemoteActive] = useState(() => isRemoteConnected());
   const [remoteInfo, setRemoteInfo] = useState<RemoteServerInfo>();
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [remoteReachable, setRemoteReachable] = useState(false);
   // The quick chat panel; its messages live in QuickChat.tsx.
   const [chatOpen, setChatOpen] = useState(false);
   const quickChat = quickChatStatus(useQuickChat());
@@ -485,6 +495,79 @@ export default function App() {
     localStorage.setItem("codebit.task", selected);
     void run(refresh);
   }, [selected]);
+  useEffect(() => {
+    if (remoteActive) {
+      setRemoteReachable(true);
+      return;
+    }
+    const check = () => {
+      const cfg = getRemoteConfig();
+      if (!cfg.url || !cfg.token) {
+        setRemoteReachable(false);
+        return;
+      }
+      void probeRemoteHealth(cfg.url, 2200).then(setRemoteReachable);
+    };
+    check();
+    const timer = setInterval(check, 25_000);
+    return () => clearInterval(timer);
+  }, [remoteActive, cloudModal]);
+
+  async function quickSwitchCloud(toCloud: boolean) {
+    if (cloudBusy) return;
+    if (!toCloud) {
+      if (!remoteActive || !hasDesktopShell()) return;
+      disconnectRemote();
+      return;
+    }
+    if (remoteActive) return;
+    const cfg = getRemoteConfig();
+    if (!cfg.url || !cfg.token) {
+      setCloudModal(true);
+      return;
+    }
+    setCloudBusy(true);
+    try {
+      const info = await testRemoteConnection(cfg.url, cfg.token);
+      connectRemote(cfg.url, cfg.token, cfg.label || info.hostname);
+    } catch {
+      setRemoteReachable(false);
+      setError(
+        tr(
+          "VM {label} não respondeu. Ligue a VM no Colab ou clique na engrenagem para ajustar o endereço.",
+          { label: cfg.label || "Nuvem" },
+        ),
+      );
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
+  async function quickStopRemoteVm() {
+    if (cloudBusy || !remoteActive) return;
+    if (
+      !window.confirm(
+        tr(
+          "Deseja salvar o backup no Google Drive e desligar a VM Colab agora? Isso encerra o consumo de Compute Units.",
+        ),
+      )
+    )
+      return;
+    setCloudBusy(true);
+    try {
+      await api("server.stopRemote");
+      if (hasDesktopShell()) {
+        setTimeout(() => {
+          disconnectRemote();
+        }, 1200);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
   // Each view loads its own data when it opens.
   useEffect(() => {
     void run(refresh);
@@ -1402,25 +1485,91 @@ export default function App() {
               )}
             </div>
           )}
+          {(() => {
+            const cfg = getRemoteConfig();
+            const hasSavedRemote = !!(cfg.url && cfg.token);
+            const cloudLabel =
+              cfg.label || remoteInfo?.hostname || tr("Nuvem");
+            return (
+              <div className="cloud-quick-bar">
+                {hasDesktopShell() && (
+                  <div
+                    className="cloud-switch"
+                    role="group"
+                    aria-label={tr("Alternar entre Workspace local e VM na nuvem (Tailscale)")}
+                  >
+                    <button
+                      type="button"
+                      className={`cloud-switch-opt ${!remoteActive ? "active" : ""}`}
+                      aria-pressed={!remoteActive}
+                      disabled={cloudBusy}
+                      title={tr("Seu workspace local")}
+                      onClick={() => void quickSwitchCloud(false)}
+                    >
+                      <Monitor size={12} />
+                      <span>{tr("Local")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`cloud-switch-opt ${remoteActive ? "active is-remote" : ""}`}
+                      aria-pressed={remoteActive}
+                      disabled={cloudBusy}
+                      title={
+                        hasSavedRemote
+                          ? remoteActive
+                            ? tr("Nuvem · {label}", { label: cloudLabel })
+                            : tr("Conectar direto a {label} em 1 clique", {
+                                label: cloudLabel,
+                              })
+                          : tr("Configurar VM na nuvem (Tailscale)")
+                      }
+                      onClick={() => void quickSwitchCloud(true)}
+                    >
+                      {cloudBusy ? (
+                        <LoaderCircle size={12} className="spin" />
+                      ) : (
+                        <span
+                          className={`status-dot ${
+                            remoteActive
+                              ? "pulse"
+                              : remoteReachable
+                                ? "online"
+                                : "muted-dot"
+                          }`}
+                        />
+                      )}
+                      <span className="truncate">
+                        {hasSavedRemote ? cloudLabel : tr("Nuvem")}
+                      </span>
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="icon cloud-config-btn"
+                  title={tr("Configurar conexão da Nuvem (endereço e token)")}
+                  aria-label={tr("Configurar conexão da Nuvem (endereço e token)")}
+                  onClick={() => setCloudModal(true)}
+                >
+                  <SlidersHorizontal size={13} />
+                </button>
+              </div>
+            );
+          })()}
           <div className="sidebar-footer">
-            <button
-              type="button"
-              className={`cloud-status-btn ${remoteActive ? "is-remote" : ""}`}
-              title={tr(
-                "Alternar entre Workspace local e VM na nuvem (Tailscale)",
-              )}
-              onClick={() => setCloudModal(true)}
-            >
+            <span className="local-label">
               <span className={`status-dot ${remoteActive ? "pulse" : ""}`} />
-              {remoteActive
-                ? tr("Nuvem · {label}", {
-                    label:
-                      getRemoteConfig().label ||
-                      remoteInfo?.hostname ||
-                      "VM",
-                  })
-                : tr("Seu workspace local")}
-            </button>
+              <span className="truncate">
+                {remoteActive
+                  ? tr("Nuvem · {label}", {
+                      label:
+                        getRemoteConfig().label ||
+                        remoteInfo?.hostname ||
+                        "VM",
+                    })
+                  : tr("Seu workspace local")}
+              </span>
+            </span>
             <button
               className={`icon ${showArchived ? "active-link" : ""}`}
               title={
@@ -1582,25 +1731,39 @@ export default function App() {
           </div>
           <div className="title-actions">
             {remoteActive && (
-              <button
-                type="button"
-                className="cloud-title-pill"
-                title={
-                  remoteInfo?.gpu
-                    ? `${remoteInfo.hostname} · ${remoteInfo.gpu}`
-                    : tr("Nuvem · VM Colab / Tailscale")
-                }
-                onClick={() => setCloudModal(true)}
-              >
-                <Cloud size={12} />
-                <span>
-                  {remoteInfo?.gpu
-                    ? remoteInfo.gpu.split("·")[0].trim()
-                    : getRemoteConfig().label ||
-                      remoteInfo?.hostname ||
-                      "Nuvem"}
-                </span>
-              </button>
+              <div className="cloud-title-group">
+                <button
+                  type="button"
+                  className="cloud-title-pill"
+                  title={
+                    remoteInfo?.gpu
+                      ? `${remoteInfo.hostname} · ${remoteInfo.gpu}`
+                      : tr("Nuvem · VM Colab / Tailscale")
+                  }
+                  onClick={() => setCloudModal(true)}
+                >
+                  <Cloud size={12} />
+                  <span>
+                    {remoteInfo?.gpu
+                      ? remoteInfo.gpu.split("·")[0].trim()
+                      : getRemoteConfig().label ||
+                        remoteInfo?.hostname ||
+                        "Nuvem"}
+                  </span>
+                </button>
+                {remoteInfo?.canStopRemote && (
+                  <button
+                    type="button"
+                    className="icon cloud-stop-btn"
+                    disabled={cloudBusy}
+                    title={tr("Desligar VM (stop.sh)")}
+                    aria-label={tr("Desligar VM (stop.sh)")}
+                    onClick={() => void quickStopRemoteVm()}
+                  >
+                    <Power size={13} />
+                  </button>
+                )}
+              </div>
             )}
             {task && view === "workspace" && (
               <>

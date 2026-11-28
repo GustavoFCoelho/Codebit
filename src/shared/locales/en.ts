@@ -995,4 +995,12 @@ export const en: Record<string, string> = {
   "Caminho da pasta do Quadro no servidor":
     "Quadro workspace path on the server",
   Importar: "Import",
+  "VM {label} não respondeu. Ligue a VM no Colab ou clique na engrenagem para ajustar o endereço.":
+    "VM {label} did not respond. Start the VM in Colab or click the settings icon to edit the address.",
+  Nuvem: "Cloud",
+  "Conectar direto a {label} em 1 clique":
+    "Connect directly to {label} in 1 click",
+  "Configurar VM na nuvem (Tailscale)": "Configure cloud VM (Tailscale)",
+  "Configurar conexão da Nuvem (endereço e token)":
+    "Configure Cloud connection (address and token)",
 };
