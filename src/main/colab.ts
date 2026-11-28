@@ -337,7 +337,7 @@ export function buildColabBootstrapPython(params: {
   // Executed inside the remote Colab kernel via `colab exec -s codebit`.
   // Secrets stay in memory/stdin only and are never printed to stdout.
   return `
-import base64, json, os, shutil, subprocess, sys, time
+import base64, json, os, re, shutil, subprocess, sys, time
 
 cfg = json.loads(base64.b64decode("${payload}").decode("utf-8"))
 
@@ -350,38 +350,53 @@ def run_stream(cmd, env=None):
         raise RuntimeError(f"Comando falhou ({rc}): {' '.join(cmd)}")
 
 rclone_conf = cfg.get("rcloneConf", "").strip()
-drive_dir = "/content/drive/MyDrive"
-if rclone_conf:
+drive_root = "/content/drive/MyDrive/CodebitCloud"
+already_mounted = (
+    subprocess.run(["mountpoint", "-q", drive_root], check=False).returncode == 0
+    or subprocess.run(["mountpoint", "-q", "/content/drive"], check=False).returncode == 0
+)
+if not already_mounted and rclone_conf:
     print("[codebit-boot] Montando Google Drive via rclone (zero popup)...", flush=True)
-    if not shutil.which("rclone"):
-        run_stream(["bash", "-lc", "curl -fsSL https://rclone.org/install.sh | bash >/dev/null"])
-    os.makedirs("/root/.config/rclone", exist_ok=True)
-    with open("/root/.config/rclone/rclone.conf", "w", encoding="utf-8") as f:
+    m = re.search(r"^\\[([^\\]]+)\\]", rclone_conf, re.M)
+    remote_name = m.group(1).strip() if m else "gdrive"
+    conf_path = "/run/codebit-rclone.conf"
+    with open(conf_path, "w", encoding="utf-8") as f:
         f.write(rclone_conf + "\\n")
-    os.chmod("/root/.config/rclone/rclone.conf", 0o600)
-    os.makedirs(drive_dir, exist_ok=True)
-    mounted = subprocess.run(["mountpoint", "-q", drive_dir]).returncode == 0
-    if not mounted:
-        subprocess.Popen([
-            "rclone", "mount", "gdrive:", drive_dir,
-            "--vfs-cache-mode", "writes",
-            "--vfs-cache-max-age", "1h",
-            "--dir-cache-time", "30s",
-            "--poll-interval", "15s",
-            "--allow-other",
-            "--daemon",
-        ])
-        for _ in range(40):
-            if subprocess.run(["mountpoint", "-q", drive_dir]).returncode == 0:
-                mounted = True
-                break
-            time.sleep(0.5)
+    os.chmod(conf_path, 0o600)
+    if not shutil.which("rclone"):
+        run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null 2>&1 || (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1)"])
+    os.makedirs(drive_root, exist_ok=True)
+    subprocess.run(["bash", "-lc", 'grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null || echo user_allow_other >> /etc/fuse.conf'], check=False)
+    subprocess.run(["rclone", "mkdir", f"{remote_name}:CodebitCloud", "--config", conf_path], check=False)
+    mount_cmd = [
+        "rclone", "mount", f"{remote_name}:CodebitCloud", drive_root,
+        "--config", conf_path,
+        "--vfs-cache-mode", "writes",
+        "--vfs-write-back", "1s",
+        "--vfs-cache-max-age", "10m",
+        "--dir-cache-time", "30s",
+        "--poll-interval", "15s",
+        "--allow-other",
+        "--daemon",
+    ]
+    rc_mnt = subprocess.run(mount_cmd, capture_output=True, text=True, check=False)
+    if rc_mnt.returncode != 0:
+        mount_cmd = [a for a in mount_cmd if a != "--allow-other"]
+        subprocess.run(mount_cmd, check=False)
+    mounted = False
+    for _ in range(30):
+        if subprocess.run(["mountpoint", "-q", drive_root], check=False).returncode == 0:
+            mounted = True
+            break
+        time.sleep(0.5)
     if not mounted:
         raise RuntimeError("Falha ao montar Google Drive via rclone. Verifique o RCLONE_CONF.")
-    print("[codebit-boot] Google Drive montado em /content/drive/MyDrive.", flush=True)
+    print(f"[codebit-boot] Google Drive montado em {drive_root} ({remote_name}:CodebitCloud).", flush=True)
+elif already_mounted:
+    print("[codebit-boot] Google Drive já está montado.", flush=True)
 else:
-    print("[codebit-boot] RCLONE_CONF não informado; usando pasta local /content/drive/MyDrive.", flush=True)
-    os.makedirs(drive_dir, exist_ok=True)
+    print("[codebit-boot] RCLONE_CONF não informado; usando pasta local /content/drive/MyDrive/CodebitCloud.", flush=True)
+    os.makedirs(drive_root, exist_ok=True)
 
 env = os.environ.copy()
 env["CODEBIT_REPO"] = cfg["repo"]
@@ -916,11 +931,14 @@ export class ColabService {
         this.sessionStartedAt = new Date().toISOString();
       }
 
+      // Fallback ordered by highest GPU VRAM first.
       const gpuQueue: ColabGpuType[] = [requestedGpu];
       if (allowFallback && requestedGpu === "G4") {
-        gpuQueue.push("L4", "T4");
+        gpuQueue.push("A100", "H100", "L4", "T4");
       } else if (allowFallback && requestedGpu === "A100") {
-        gpuQueue.push("L4", "T4");
+        gpuQueue.push("H100", "G4", "L4", "T4");
+      } else if (allowFallback && requestedGpu === "H100") {
+        gpuQueue.push("G4", "A100", "L4", "T4");
       } else if (allowFallback && requestedGpu === "L4") {
         gpuQueue.push("T4");
       }
@@ -937,7 +955,9 @@ export class ColabService {
 
         const args = ["--auth", "oauth2", "new", "-s", sessionName];
         if (candidate !== "CPU") args.push("--gpu", candidate);
-        if (highMem) args.push("--high-mem");
+        if (highMem || (allowFallback && candidate === "A100")) {
+          args.push("--high-mem");
+        }
 
         const res = await this.runner.run(spec, args, {
           timeoutMs: 120_000,

@@ -160,7 +160,7 @@ describe("ColabService (hermetic)", () => {
           };
         }
         if (args.includes("new")) {
-          // Simulate G4 capacity failure followed by L4 success.
+          // Simulate G4 capacity failure followed by A100 (highest VRAM fallback) success.
           if (args.includes("G4")) {
             return {
               code: 1,
@@ -169,11 +169,11 @@ describe("ColabService (hermetic)", () => {
               needsAuth: false,
             };
           }
-          opts?.onLine?.("Allocated L4 runtime", "stdout");
+          opts?.onLine?.("Allocated A100 runtime", "stdout");
           return { code: 0, stdout: "ok", stderr: "", needsAuth: false };
         }
         if (args.includes("exec")) {
-          opts?.onLine?.("CODEBIT_READY_GPU=NVIDIA L4", "stdout");
+          opts?.onLine?.("CODEBIT_READY_GPU=NVIDIA A100-SXM4-80GB", "stdout");
           opts?.onLine?.("CODEBIT_READY_URL=http://100.88.1.2:4789", "stdout");
           opts?.onLine?.("CODEBIT_READY_TOKEN=secret-boot-token-999", "stdout");
           return { code: 0, stdout: "", stderr: "", needsAuth: false };
@@ -211,7 +211,10 @@ describe("ColabService (hermetic)", () => {
     const boot = await service.startVm({ gpu: "G4", fallbackGpu: true });
     expect(boot.url).toBe("http://100.88.1.2:4789");
     expect(boot.token).toBe("secret-boot-token-999");
-    expect(boot.gpu).toBe("NVIDIA L4");
+    expect(boot.gpu).toBe("NVIDIA A100-SXM4-80GB");
+    expect(
+      calls.some((a) => a.includes("new") && a.includes("A100") && a.includes("--high-mem")),
+    ).toBe(true);
 
     // Ensure token was never leaked into bootLog.
     const stAfter = service.state();

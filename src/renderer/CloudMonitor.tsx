@@ -863,7 +863,7 @@ export function CloudMonitor({
                   disabled={colab.booting}
                   onChange={(e) => setFallbackGpu(e.target.checked)}
                 />
-                <span>{tr("Fallback automático (G4 → L4 → T4)")}</span>
+                <span>{tr("Fallback por VRAM (G4 → A100 → H100 → L4 → T4)")}</span>
               </label>
               <label className="cm-check">
                 <input

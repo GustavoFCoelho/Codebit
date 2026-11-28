@@ -1140,7 +1140,8 @@ export const en: Record<string, string> = {
     "Authorize in the browser window that opened and paste the code below.",
   "Conta Google Colab conectada com sucesso!":
     "Google Colab account connected successfully!",
-  "Fallback automático (G4 → L4 → T4)": "Auto fallback (G4 → L4 → T4)",
+  "Fallback por VRAM (G4 → A100 → H100 → L4 → T4)":
+    "VRAM-priority fallback (G4 → A100 → H100 → L4 → T4)",
   "High-RAM": "High-RAM",
   "Ligar VM ({gpu})": "Start VM ({gpu})",
   "Desligar VM": "Stop VM",
