@@ -133,9 +133,9 @@ class ColabClient(private val store: ColabStore) {
                         .get()
                         .build()
                     dohHttp.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) continue
-                        val raw = resp.body?.string() ?: continue
-                        val ans = JSONObject(raw).optJSONArray("Answer") ?: continue
+                        if (!resp.isSuccessful) return@use
+                        val raw = resp.body?.string() ?: return@use
+                        val ans = JSONObject(raw).optJSONArray("Answer") ?: return@use
                         val out = mutableListOf<InetAddress>()
                         for (i in 0 until ans.length()) {
                             val item = ans.getJSONObject(i)
@@ -313,14 +313,16 @@ class ColabClient(private val store: ColabStore) {
                 builder.get()
             }
             try {
-                http.newCall(builder.build()).execute().use { resp ->
+                val result: Pair<Int, String>? = http.newCall(builder.build()).execute().use { resp ->
                     val body = resp.body?.string() ?: ""
                     if (resp.code in setOf(502, 503, 504) && attempt < 3) {
-                        Thread.sleep(attempt * 1200L)
-                        continue
+                        null
+                    } else {
+                        resp.code to stripXssi(body)
                     }
-                    return resp.code to stripXssi(body)
                 }
+                if (result != null) return result
+                Thread.sleep(attempt * 1200L)
             } catch (e: IOException) {
                 lastIo = e
                 if (attempt < 3) {
