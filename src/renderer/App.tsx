@@ -1373,100 +1373,142 @@ export default function App() {
           />
           <kbd>Ctrl K</kbd>
         </label>
-        <button
-          className={`board-link ${view === "board" ? "active-link" : ""}`}
-          onClick={() => setView("board")}
-        >
-          <LayoutGrid size={17} />
-          {tr("Multitarefa")}
-          {(() => {
-            const running = snapshot?.tasks.filter(
-              (t) =>
-                t.boardAt &&
-                ["running", "waiting", "queued"].includes(t.status),
-            ).length;
-            return running ? (
-              <span className="badge success">{running}</span>
-            ) : null;
-          })()}
-        </button>
-        <button
-          className={`board-link ${view === "gaming" ? "active-link" : ""}`}
-          onClick={() => setView("gaming")}
-        >
-          <Gamepad2 size={17} />
-          Gaming Bench
-        </button>
-        <button
-          className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
-          onClick={() => setView("skill-tester")}
-        >
-          <FlaskConical size={17} />
-          Skill Tester
-          {(() => {
-            const pending = (snapshot?.skillTests ?? []).filter(
-              (t) => t.outcome === "pending",
-            ).length;
-            return pending ? (
-              <span className="badge">{pending}</span>
-            ) : null;
-          })()}
-        </button>
-        <button
-          className={`board-link ${view === "studio" ? "active-link" : ""}`}
-          onClick={() => setView("studio")}
-        >
-          <Clapperboard size={17} />
-          {tr("Estúdio de Vídeo")}
-        </button>
-        <button
-          className={`board-link ${view === "cloud" ? "active-link" : ""}`}
-          onClick={() => setView("cloud")}
-        >
-          <Cloud size={17} />
-          {tr("Nuvem & VM")}
-          {colabState?.booting ? (
-            <LoaderCircle size={13} className="spin" />
-          ) : colabState?.usage ? (
-            <span className="badge">
-              {colabState.usage.currentBalance.toFixed(0)} CU
-            </span>
-          ) : null}
-        </button>
-        <button
-          className={`board-link ${view === "browser" ? "active-link" : ""}`}
-          onClick={() => setView("browser")}
-        >
-          <Globe size={17} />
-          {tr("Navegador")}
-        </button>
-        <button
-          className={`board-link ${mediaDoc || mediaPickerOpen ? "active-link" : ""}`}
-          title={tr("Carregador de Vídeo e 3D")}
-          onClick={() => setMediaPickerOpen(true)}
-        >
-          <Box size={17} />
-          {tr("Vídeo & 3D")}
-        </button>
-        <button
-          className={`board-link ${chatOpen ? "active-link" : ""}`}
-          title={tr("Perguntas e execuções rápidas, sem histórico (Ctrl+J)")}
-          onClick={toggleChat}
-        >
-          <Zap size={17} />
-          {tr("Chat rápido")}
-          {quickChat && (
-            <span
-              className={`status-dot ${quickChat === "waiting" ? "amber" : ""}`}
-              title={
-                quickChat === "waiting"
-                  ? tr("Aguardando você")
-                  : tr("Respondendo")
-              }
-            />
-          )}
-          <kbd>Ctrl J</kbd>
-        </button>
+        {(() => {
+          const toolsOpen = !collapsed.includes("tools");
+          const activeToolLabel =
+            view === "board"
+              ? tr("Multitarefa")
+              : view === "gaming"
+                ? "Gaming Bench"
+                : view === "skill-tester"
+                  ? "Skill Tester"
+                  : view === "studio"
+                    ? tr("Estúdio de Vídeo")
+                    : view === "cloud"
+                      ? tr("Nuvem & VM")
+                      : view === "browser"
+                        ? tr("Navegador")
+                        : mediaDoc || mediaPickerOpen
+                          ? tr("Vídeo & 3D")
+                          : chatOpen
+                            ? tr("Chat rápido")
+                            : "";
+          return (
+            <div className="sidebar-tools">
+              <SectionLabel
+                label={tr("FERRAMENTAS")}
+                open={toolsOpen}
+                onToggle={() => toggleSection("tools")}
+              >
+                {!toolsOpen && activeToolLabel && (
+                  <span className="sidebar-tools-active truncate">
+                    {activeToolLabel}
+                  </span>
+                )}
+              </SectionLabel>
+              {toolsOpen && (
+                <div className="sidebar-tools-list">
+                  <button
+                    className={`board-link ${view === "board" ? "active-link" : ""}`}
+                    onClick={() => setView("board")}
+                  >
+                    <LayoutGrid size={16} />
+                    {tr("Multitarefa")}
+                    {(() => {
+                      const running = snapshot?.tasks.filter(
+                        (t) =>
+                          t.boardAt &&
+                          ["running", "waiting", "queued"].includes(t.status),
+                      ).length;
+                      return running ? (
+                        <span className="badge success">{running}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                  <button
+                    className={`board-link ${view === "gaming" ? "active-link" : ""}`}
+                    onClick={() => setView("gaming")}
+                  >
+                    <Gamepad2 size={16} />
+                    Gaming Bench
+                  </button>
+                  <button
+                    className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
+                    onClick={() => setView("skill-tester")}
+                  >
+                    <FlaskConical size={16} />
+                    Skill Tester
+                    {(() => {
+                      const pending = (snapshot?.skillTests ?? []).filter(
+                        (t) => t.outcome === "pending",
+                      ).length;
+                      return pending ? (
+                        <span className="badge">{pending}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                  <button
+                    className={`board-link ${view === "studio" ? "active-link" : ""}`}
+                    onClick={() => setView("studio")}
+                  >
+                    <Clapperboard size={16} />
+                    {tr("Estúdio de Vídeo")}
+                  </button>
+                  <button
+                    className={`board-link ${view === "cloud" ? "active-link" : ""}`}
+                    onClick={() => setView("cloud")}
+                  >
+                    <Cloud size={16} />
+                    {tr("Nuvem & VM")}
+                    {colabState?.booting ? (
+                      <LoaderCircle size={13} className="spin" />
+                    ) : colabState?.usage ? (
+                      <span className="badge">
+                        {colabState.usage.currentBalance.toFixed(0)} CU
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    className={`board-link ${view === "browser" ? "active-link" : ""}`}
+                    onClick={() => setView("browser")}
+                  >
+                    <Globe size={16} />
+                    {tr("Navegador")}
+                  </button>
+                  <button
+                    className={`board-link ${mediaDoc || mediaPickerOpen ? "active-link" : ""}`}
+                    title={tr("Carregador de Vídeo e 3D")}
+                    onClick={() => setMediaPickerOpen(true)}
+                  >
+                    <Box size={16} />
+                    {tr("Vídeo & 3D")}
+                  </button>
+                  <button
+                    className={`board-link ${chatOpen ? "active-link" : ""}`}
+                    title={tr(
+                      "Perguntas e execuções rápidas, sem histórico (Ctrl+J)",
+                    )}
+                    onClick={toggleChat}
+                  >
+                    <Zap size={16} />
+                    {tr("Chat rápido")}
+                    {quickChat && (
+                      <span
+                        className={`status-dot ${quickChat === "waiting" ? "amber" : ""}`}
+                        title={
+                          quickChat === "waiting"
+                            ? tr("Aguardando você")
+                            : tr("Respondendo")
+                        }
+                      />
+                    )}
+                    <kbd>Ctrl J</kbd>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <nav className="project-list">
           {showArchived && (
             <div className="archived-note" role="status">

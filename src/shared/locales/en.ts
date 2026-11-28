@@ -1217,4 +1217,5 @@ export const en: Record<string, string> = {
   "Escaneie para abrir a VM Colab": "Scan to open the Colab VM",
   "Escaneie para abrir a Ponte do PC": "Scan to open the PC Bridge",
   "QR Code indisponível": "QR Code unavailable",
+  FERRAMENTAS: "TOOLS",
 };
