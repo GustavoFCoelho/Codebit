@@ -93,10 +93,14 @@ else
 fi
 
 cd "$APP_DIR"
+export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 if [ ! -d node_modules ]; then
-  npm ci --no-audit --no-fund >/dev/null
+  echo "Instalando dependências Node (sem baixar binário do Electron)..."
+  npm ci --no-audit --no-fund --loglevel=warn
 fi
-npm run build >/dev/null
+echo "Compilando codebit-server e interface web..."
+npm run build --loglevel=warn
 
 # Workspace local efêmero (SSD NVMe) + atalho exclusivo para entregas finais no Drive
 ln -sfn "$DELIVERABLES_DIR" "$WORKSPACE_DIR/deliverables"
