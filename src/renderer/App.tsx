@@ -1412,7 +1412,7 @@ export default function App() {
                     className={`board-link ${view === "board" ? "active-link" : ""}`}
                     onClick={() => setView("board")}
                   >
-                    <LayoutGrid size={16} />
+                    <LayoutGrid size={17} />
                     {tr("Multitarefa")}
                     {(() => {
                       const running = snapshot?.tasks.filter(
@@ -1429,14 +1429,14 @@ export default function App() {
                     className={`board-link ${view === "gaming" ? "active-link" : ""}`}
                     onClick={() => setView("gaming")}
                   >
-                    <Gamepad2 size={16} />
+                    <Gamepad2 size={17} />
                     Gaming Bench
                   </button>
                   <button
                     className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
                     onClick={() => setView("skill-tester")}
                   >
-                    <FlaskConical size={16} />
+                    <FlaskConical size={17} />
                     Skill Tester
                     {(() => {
                       const pending = (snapshot?.skillTests ?? []).filter(
@@ -1451,14 +1451,14 @@ export default function App() {
                     className={`board-link ${view === "studio" ? "active-link" : ""}`}
                     onClick={() => setView("studio")}
                   >
-                    <Clapperboard size={16} />
+                    <Clapperboard size={17} />
                     {tr("Estúdio de Vídeo")}
                   </button>
                   <button
                     className={`board-link ${view === "cloud" ? "active-link" : ""}`}
                     onClick={() => setView("cloud")}
                   >
-                    <Cloud size={16} />
+                    <Cloud size={17} />
                     {tr("Nuvem & VM")}
                     {colabState?.booting ? (
                       <LoaderCircle size={13} className="spin" />
@@ -1472,7 +1472,7 @@ export default function App() {
                     className={`board-link ${view === "browser" ? "active-link" : ""}`}
                     onClick={() => setView("browser")}
                   >
-                    <Globe size={16} />
+                    <Globe size={17} />
                     {tr("Navegador")}
                   </button>
                   <button
@@ -1480,7 +1480,7 @@ export default function App() {
                     title={tr("Carregador de Vídeo e 3D")}
                     onClick={() => setMediaPickerOpen(true)}
                   >
-                    <Box size={16} />
+                    <Box size={17} />
                     {tr("Vídeo & 3D")}
                   </button>
                   <button
@@ -1490,7 +1490,7 @@ export default function App() {
                     )}
                     onClick={toggleChat}
                   >
-                    <Zap size={16} />
+                    <Zap size={17} />
                     {tr("Chat rápido")}
                     {quickChat && (
                       <span
