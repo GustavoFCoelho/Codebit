@@ -150,10 +150,19 @@ if [ ! -x /opt/dotnet/dotnet ]; then
   rm -f /tmp/dotnet-install.sh
 fi
 ln -sf /opt/dotnet/dotnet /usr/local/bin/dotnet
-echo ".NET: $(/opt/dotnet/dotnet --version 2>/dev/null || echo ok)"
+echo ".NET: $(DOTNET_ROOT=/opt/dotnet /opt/dotnet/dotnet --version 2>/dev/null || echo ok)"
 
-if [ ! -x /opt/er-venv/bin/python ]; then
-  python3 -m venv /opt/er-venv
+if [ ! -x /opt/er-venv/bin/pip ]; then
+  rm -rf /opt/er-venv
+  PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+  apt-get install -y -qq "python${PY_VER}-venv" >/dev/null 2>&1 || true
+  if ! python3 -m venv /opt/er-venv 2>/dev/null; then
+    rm -rf /opt/er-venv
+    python3 -m venv --without-pip /opt/er-venv
+    curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+    /opt/er-venv/bin/python /tmp/get-pip.py -q
+    rm -f /tmp/get-pip.py
+  fi
   /opt/er-venv/bin/pip install -q --upgrade pip
   /opt/er-venv/bin/pip install -q \
     numpy pillow scipy trimesh imageio opencv-python-headless yt-dlp soulstruct || \

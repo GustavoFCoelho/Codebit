@@ -44,9 +44,16 @@ if [ ! -d "$TRELLIS_DIR/.git" ]; then
   git clone --depth 1 --recursive https://github.com/microsoft/TRELLIS.2.git "$TRELLIS_DIR"
 fi
 
-if [ ! -x "$TRELLIS_VENV/bin/python" ]; then
+if [ ! -x "$TRELLIS_VENV/bin/pip" ]; then
+  rm -rf "$TRELLIS_VENV"
   echo "[TRELLIS.2] Criando ambiente Python/CUDA em $TRELLIS_VENV..."
-  python3 -m venv "$TRELLIS_VENV"
+  if ! python3 -m venv "$TRELLIS_VENV" 2>/dev/null; then
+    rm -rf "$TRELLIS_VENV"
+    python3 -m venv --without-pip "$TRELLIS_VENV"
+    curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip-trellis.py
+    "$TRELLIS_VENV/bin/python" /tmp/get-pip-trellis.py -q
+    rm -f /tmp/get-pip-trellis.py
+  fi
   "$TRELLIS_VENV/bin/pip" install -q --upgrade pip
   "$TRELLIS_VENV/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cu124
   if [ -f "$TRELLIS_DIR/requirements.txt" ]; then
