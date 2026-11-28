@@ -504,7 +504,7 @@ export class ColabService {
     const vault = this.resolveSecret("vaultPassphrase", [
       "CODEBIT_VAULT_PASSPHRASE",
     ]);
-    const ts = this.resolveSecret("tsAuthKey", ["TS_AUTHKEY", "TSKEY_API_COLAB"]);
+    const ts = this.resolveTailscaleAuthKey();
     const gh = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]);
     const rclone = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]);
     return {
@@ -524,6 +524,21 @@ export class ColabService {
       githubTokenSource: gh.source,
       rcloneConfSource: rclone.source,
     };
+  }
+
+  private resolveTailscaleAuthKey(): {
+    value: string;
+    source?: "colab" | "secrets";
+  } {
+    const dedicated = this.storedSecrets().tsAuthKey?.trim();
+    if (dedicated) return { value: dedicated, source: "colab" };
+    for (const name of ["TS_AUTHKEY", "COLAB_TAILSCALE"]) {
+      const v = this.deps.secretFallback?.(name)?.trim();
+      if (v && !v.startsWith("tskey-api-")) {
+        return { value: v, source: "secrets" };
+      }
+    }
+    return { value: "" };
   }
 
   state(): ColabState {
@@ -559,7 +574,10 @@ export class ColabService {
     ) {
       return;
     }
-    const clean = line.replace(/\r/g, "").trimEnd();
+    const clean = line
+      .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
+      .replace(/\r/g, "")
+      .trimEnd();
     if (!clean) return;
     this.bootLog.push(clean.slice(0, 260));
     if (this.bootLog.length > 160) {
@@ -950,10 +968,12 @@ export class ColabService {
       const vault = this.resolveSecret("vaultPassphrase", [
         "CODEBIT_VAULT_PASSPHRASE",
       ]).value;
-      const tsKey = this.resolveSecret("tsAuthKey", [
-        "TS_AUTHKEY",
-        "TSKEY_API_COLAB",
-      ]).value;
+      const tsKey = this.resolveTailscaleAuthKey().value;
+      if (tsKey.startsWith("tskey-api-")) {
+        throw new Error(
+          "A chave configurada em TS_AUTHKEY é uma API key (tskey-api-...), mas o Tailscale precisa de uma Auth Key (tskey-auth-...).",
+        );
+      }
       const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
       const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
 
@@ -991,6 +1011,7 @@ export class ColabService {
       let readyDns = "";
       let readyToken = "";
       let readyGpu: string = allocatedGpu;
+      let kernelError = "";
 
       const execRes = await this.runner.run(
         spec,
@@ -1000,32 +1021,42 @@ export class ColabService {
           timeoutMs: 12 * 60_000,
           abortOnAuthPrompt: true,
           onLine: (line) => {
-            if (line.startsWith("CODEBIT_READY_URL=")) {
-              readyUrl = line.slice("CODEBIT_READY_URL=".length).trim();
+            const plain = line.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+            if (plain.startsWith("CODEBIT_READY_URL=")) {
+              readyUrl = plain.slice("CODEBIT_READY_URL=".length).trim();
               this.pushLog(`[codebit] Servidor pronto em ${readyUrl}`);
               return;
             }
-            if (line.startsWith("CODEBIT_READY_DNS=")) {
-              readyDns = line.slice("CODEBIT_READY_DNS=".length).trim();
+            if (plain.startsWith("CODEBIT_READY_DNS=")) {
+              readyDns = plain.slice("CODEBIT_READY_DNS=".length).trim();
               return;
             }
-            if (line.startsWith("CODEBIT_READY_TOKEN=")) {
-              readyToken = line.slice("CODEBIT_READY_TOKEN=".length).trim();
+            if (plain.startsWith("CODEBIT_READY_TOKEN=")) {
+              readyToken = plain.slice("CODEBIT_READY_TOKEN=".length).trim();
               this.pushLog("[codebit] Token de acesso recebido com segurança.");
               return;
             }
-            if (line.startsWith("CODEBIT_READY_GPU=")) {
-              readyGpu = line.slice("CODEBIT_READY_GPU=".length).trim() || allocatedGpu!;
+            if (plain.startsWith("CODEBIT_READY_GPU=")) {
+              readyGpu =
+                plain.slice("CODEBIT_READY_GPU=".length).trim() || allocatedGpu!;
               return;
             }
-            this.pushLog(line);
+            if (
+              /^(RuntimeError|CalledProcessError|backend error):/i.test(
+                plain.trim(),
+              )
+            ) {
+              kernelError = plain.trim();
+            }
+            this.pushLog(plain);
           },
         },
       );
 
-      if (execRes.code !== 0) {
+      if (execRes.code !== 0 || kernelError) {
         throw new Error(
-          execRes.stderr.trim() ||
+          kernelError ||
+            execRes.stderr.trim() ||
             "Falha ao executar bootstrap.sh na VM Colab. Veja o log acima.",
         );
       }

@@ -350,7 +350,17 @@ if ! pgrep -x tailscaled >/dev/null 2>&1; then
   sleep 2
 fi
 
-if [ -n "${TS_AUTHKEY:-}" ]; then
+TS_IP="$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || echo "")"
+if [ -n "$TS_IP" ]; then
+  echo "Tailscale já autenticado pelo estado salvo no Drive ($TS_IP)."
+  tailscale --socket=/var/run/tailscale/tailscaled.sock up \
+    --hostname="$TS_HOSTNAME" \
+    --accept-dns=false || true
+elif [ -n "${TS_AUTHKEY:-}" ]; then
+  if [[ "$TS_AUTHKEY" == tskey-api-* ]]; then
+    echo "ERRO: TS_AUTHKEY parece ser uma API key (tskey-api-...), mas o Tailscale exige uma Auth Key (tskey-auth-...)." >&2
+    exit 1
+  fi
   tailscale --socket=/var/run/tailscale/tailscaled.sock up \
     --authkey="$TS_AUTHKEY" \
     --hostname="$TS_HOSTNAME" \
