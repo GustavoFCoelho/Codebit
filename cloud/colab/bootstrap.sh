@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Codebit Cloud — Bootstrap para VM Google Colab G4 (RTX PRO 6000 Blackwell 96 GB)
 # Sobe Node 22+, Claude Code CLI, Codex CLI, Antigravity CLI (agy), Tailscale
-# e o codebit-server com persistência segura no Google Drive.
+# e o codebit-server rodando sob usuário não-root (codebit) com persistência
+# segura no Google Drive.
 
 DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
 CODEBIT_REPO="${CODEBIT_REPO:-https://github.com/GustavoFCoelho/Codebit.git}"
@@ -11,14 +12,26 @@ CODEBIT_BRANCH="${CODEBIT_BRANCH:-main}"
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
 LOCAL_DATA="${CODEBIT_DATA_DIR:-/tmp/codebit-data}"
 SCRATCH_ROOT="${CODEBIT_SCRATCH_ROOT:-/tmp/codebit-scratch}"
-DELIVERABLES_DIR="${CODEBIT_DELIVERABLES_DIR:-$DRIVE_ROOT/deliverables}"
+DELIVERABLES_STAGE="${CODEBIT_DELIVERABLES_STAGE:-/tmp/codebit-deliverables}"
 WORKSPACE_DIR="${CODEBIT_WORKSPACE_DIR:-/content/workspace}"
 SERVER_PORT="${CODEBIT_SERVER_PORT:-4789}"
 TS_HOSTNAME="${CODEBIT_TS_HOSTNAME:-codebit-colab}"
 IDLE_MINUTES="${CODEBIT_IDLE_MINUTES:-25}"
 VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
+RUN_USER="codebit"
+RUN_HOME="/home/$RUN_USER"
 
-mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} "$LOCAL_DATA" "$SCRATCH_ROOT" "$WORKSPACE_DIR"
+mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} \
+  "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
+
+# Cria usuário não-root (Claude Code bloqueia --dangerously-skip-permissions como root)
+if ! id -u "$RUN_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$RUN_USER"
+fi
+if [ -d /etc/sudoers.d ]; then
+  echo "$RUN_USER ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/"$RUN_USER"
+  chmod 440 /etc/sudoers.d/"$RUN_USER"
+fi
 
 echo "=== [1/7] Hardware detectado ==="
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null || echo "Sem GPU NVIDIA detectada (modo CPU)."
@@ -27,7 +40,7 @@ nproc && free -h | sed -n '1,2p'
 echo "=== [2/7] Dependências base e Node.js 22+ ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq curl git jq tmux ffmpeg sqlite3 openssl ca-certificates >/dev/null
+apt-get install -y -qq curl git jq tmux ffmpeg sqlite3 openssl sudo ca-certificates >/dev/null
 
 NEED_NODE=1
 if command -v node >/dev/null 2>&1; then
@@ -43,19 +56,27 @@ fi
 echo "Node: $(node -v) | npm: $(npm -v)"
 
 echo "=== [3/7] Instalando CLIs (Claude Code, Codex e Antigravity) ==="
-export PATH="$HOME/.local/bin:$HOME/.agy/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"
+export PATH="$RUN_HOME/.local/bin:/root/.local/bin:/usr/local/bin:$PATH"
 npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex >/dev/null
 
 if ! command -v agy >/dev/null 2>&1; then
   if [ -x "$DRIVE_ROOT/cache/agy/bin/agy" ]; then
-    mkdir -p "$HOME/.local/bin"
-    ln -sf "$DRIVE_ROOT/cache/agy/bin/agy" "$HOME/.local/bin/agy"
+    ln -sf "$DRIVE_ROOT/cache/agy/bin/agy" /usr/local/bin/agy
   elif [ -n "${CODEBIT_AGY_INSTALL_CMD:-}" ]; then
     eval "$CODEBIT_AGY_INSTALL_CMD"
   else
     echo "Instalando Antigravity CLI (agy) oficial..."
-    curl -fsSL https://antigravity.google/cli/install.sh | bash || \
-      echo "[Aviso] Falha ao instalar agy automaticamente. Instale manualmente no Terminal do Colab."
+    su -s /bin/bash "$RUN_USER" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' || \
+      echo "[Aviso] Falha ao instalar agy automaticamente."
+  fi
+fi
+# Garante que agy instalado em /root/.local/bin ou /home/codebit/.local/bin fique acessível globalmente
+if [ ! -e /usr/local/bin/agy ]; then
+  if [ -x "$RUN_HOME/.local/bin/agy" ]; then
+    ln -sf "$RUN_HOME/.local/bin/agy" /usr/local/bin/agy
+  elif [ -x /root/.local/bin/agy ]; then
+    cp -f /root/.local/bin/agy /usr/local/bin/agy
+    chmod 755 /usr/local/bin/agy
   fi
 fi
 
@@ -68,23 +89,32 @@ for bin in claude codex agy; do
   fi
 done
 
-echo "=== [4/7] Restaurando credenciais dos CLIs do cofre criptografado ==="
+echo "=== [4/7] Restaurando credenciais dos CLIs para $RUN_HOME ==="
 if [ -f "$VAULT_FILE" ]; then
   if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
       -in "$VAULT_FILE" \
       -pass env:CODEBIT_VAULT_PASSPHRASE \
-      | tar -xzf - -C "$HOME"
-    echo "Credenciais de login restauradas do Google Drive."
+      | tar -xzf - -C "$RUN_HOME"
+    echo "Credenciais de login restauradas do Google Drive em $RUN_HOME."
   else
     echo "[Aviso] Cofre encontrado em $VAULT_FILE, mas CODEBIT_VAULT_PASSPHRASE não foi definida."
   fi
 else
-  echo "Nenhum cofre de login salvo ainda. Após autenticar os CLIs, rode: bash $APP_DIR/cloud/colab/save-auth.sh"
+  echo "Nenhum cofre salvo ainda. Após autenticar os CLIs, rode a Célula 2 (save-auth.sh)."
 fi
 
+# Migra logins já feitos na sessão atual em /root para /home/codebit sem precisar relogar
+for rel in .claude .claude.json .codex .gemini .config/agy .config/antigravity; do
+  if [ -e "/root/$rel" ] && [ ! -e "$RUN_HOME/$rel" ]; then
+    mkdir -p "$(dirname "$RUN_HOME/$rel")"
+    cp -a "/root/$rel" "$RUN_HOME/$rel"
+    echo "Migrado /root/$rel -> $RUN_HOME/$rel"
+  fi
+done
+chown -R "$RUN_USER:$RUN_USER" "$RUN_HOME"
+
 echo "=== [5/7] Clonando/atualizando Codebit e compilando servidor ==="
-GIT_ENV=()
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   ASKPASS="/tmp/codebit-git-askpass.sh"
   cat >"$ASKPASS" <<'EOF'
@@ -117,12 +147,12 @@ fi
 echo "Compilando codebit-server e interface web..."
 npm run build --loglevel=warn
 
-# Workspace local efêmero (SSD NVMe) + atalho exclusivo para entregas finais no Drive
-ln -sfn "$DELIVERABLES_DIR" "$WORKSPACE_DIR/deliverables"
-ln -sfn "$DELIVERABLES_DIR" /content/deliverables
+# Workspace local efêmero (SSD NVMe) + staging de entregas (sincronizado ao Drive pelo sync-drive.sh)
+ln -sfn "$DELIVERABLES_STAGE" "$WORKSPACE_DIR/deliverables"
+ln -sfn "$DELIVERABLES_STAGE" /content/deliverables
 
-# Restaurar estado do Codebit do Drive -> SSD local (evita WAL lock sobre FUSE)
-if [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
+# Restaurar estado leve do Codebit (Drive -> SSD local, apenas se ainda não existir localmente)
+if [ ! -f "$LOCAL_DATA/codebit.sqlite" ] && [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
   cp -f "$DRIVE_ROOT/data/codebit.sqlite" "$LOCAL_DATA/codebit.sqlite"
 fi
 for f in master.key server.token; do
@@ -135,6 +165,15 @@ if [ -d "$DRIVE_ROOT/data/skills" ]; then
   mkdir -p "$LOCAL_DATA/skills"
   cp -ru "$DRIVE_ROOT/data/skills/." "$LOCAL_DATA/skills/" 2>/dev/null || true
 fi
+
+chown -R "$RUN_USER:$RUN_USER" "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
+
+# Wrapper para permitir que o usuário codebit acione o stop.sh (que escreve no Drive como root)
+cat >/usr/local/bin/codebit-stop <<EOF
+#!/usr/bin/env bash
+exec sudo -n bash "$APP_DIR/cloud/colab/stop.sh"
+EOF
+chmod 755 /usr/local/bin/codebit-stop
 
 echo "=== [6/7] Configurando Tailscale (VPN privada) ==="
 if ! command -v tailscale >/dev/null 2>&1; then
@@ -166,26 +205,34 @@ fi
 TS_IP="$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || echo "")"
 echo "Tailscale IPv4: ${TS_IP:-aguardando login}"
 
-echo "=== [7/7] Iniciando codebit-server + sync automático + watchdog ==="
+echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
 rm -f /tmp/codebit-stop-requested
 if [ -f /tmp/codebit-server.pid ]; then
   kill "$(cat /tmp/codebit-server.pid)" 2>/dev/null || true
   sleep 1
 fi
+pkill -f "dist/server/index.cjs" 2>/dev/null || true
 
-export CODEBIT_DATA_DIR="$LOCAL_DATA"
-export CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR"
-export CODEBIT_EPHEMERAL_VM="1"
-export CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT"
-export CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_DIR"
-export CODEBIT_SERVER_HOST="127.0.0.1"
-export CODEBIT_SERVER_PORT="$SERVER_PORT"
-export CODEBIT_STOP_SCRIPT="$APP_DIR/cloud/colab/stop.sh"
+touch /tmp/codebit-server.log
+chown "$RUN_USER:$RUN_USER" /tmp/codebit-server.log
 
-nohup node "$APP_DIR/dist/server/index.cjs" >/tmp/codebit-server.log 2>&1 &
+nohup su -s /bin/bash "$RUN_USER" -c "
+  export HOME='$RUN_HOME'
+  export USER='$RUN_USER'
+  export PATH='$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin'
+  export CODEBIT_DATA_DIR='$LOCAL_DATA'
+  export CODEBIT_WORKSPACE_DIR='$WORKSPACE_DIR'
+  export CODEBIT_EPHEMERAL_VM='1'
+  export CODEBIT_SCRATCH_ROOT='$SCRATCH_ROOT'
+  export CODEBIT_DELIVERABLES_DIR='$DELIVERABLES_STAGE'
+  export CODEBIT_SERVER_HOST='127.0.0.1'
+  export CODEBIT_SERVER_PORT='$SERVER_PORT'
+  export CODEBIT_STOP_SCRIPT='/usr/local/bin/codebit-stop'
+  exec node '$APP_DIR/dist/server/index.cjs'
+" >/tmp/codebit-server.log 2>&1 &
 echo $! >/tmp/codebit-server.pid
 
-for _ in $(seq 1 20); do
+for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:${SERVER_PORT}/api/health" >/dev/null 2>&1; then
     break
   fi
@@ -195,7 +242,7 @@ done
 # Persiste master.key e server.token recém-criados no Drive
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
 
-# Sync periódico a cada 5 minutos + watchdog de ociosidade
+# Sync periódico a cada 5 minutos + watchdog de ociosidade (roda como root para acessar Drive)
 if [ -f /tmp/codebit-watchdog.pid ]; then
   kill "$(cat /tmp/codebit-watchdog.pid)" 2>/dev/null || true
 fi
@@ -205,7 +252,7 @@ echo $! >/tmp/codebit-watchdog.pid
 TOKEN="$(cat "$LOCAL_DATA/server.token")"
 echo ""
 echo "================================================================"
-echo " Codebit Server ativo na VM Colab!"
+echo " Codebit Server ativo na VM Colab (usuário não-root: $RUN_USER)!"
 echo " URL Tailscale (IP):   http://${TS_IP:-<IP_TAILSCALE>}:${SERVER_PORT}"
 echo " URL Tailscale (DNS):  http://${TS_HOSTNAME}:${SERVER_PORT}"
 echo " Token de acesso:      ${TOKEN}"

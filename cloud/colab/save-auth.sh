@@ -6,6 +6,7 @@ set -euo pipefail
 
 DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
 VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
+AUTH_HOME="${CODEBIT_AUTH_HOME:-$([ -d /home/codebit ] && echo /home/codebit || echo "$HOME")}"
 
 if [ -z "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
   echo "Defina CODEBIT_VAULT_PASSPHRASE antes de executar save-auth.sh." >&2
@@ -25,18 +26,18 @@ CANDIDATES=(
 
 EXISTING=()
 for rel in "${CANDIDATES[@]}"; do
-  if [ -e "$HOME/$rel" ]; then
+  if [ -e "$AUTH_HOME/$rel" ]; then
     EXISTING+=("$rel")
   fi
 done
 
 if [ "${#EXISTING[@]}" -eq 0 ]; then
-  echo "Nenhuma pasta de autenticação encontrada em $HOME. Faça login nos CLIs primeiro." >&2
+  echo "Nenhuma pasta de autenticação encontrada em $AUTH_HOME. Faça login nos CLIs primeiro." >&2
   exit 1
 fi
 
-echo "Salvando credenciais criptografadas de: ${EXISTING[*]}"
-tar -czf - -C "$HOME" "${EXISTING[@]}" \
+echo "Salvando credenciais criptografadas de $AUTH_HOME: ${EXISTING[*]}"
+tar -czf - -C "$AUTH_HOME" "${EXISTING[@]}" \
   | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
       -pass env:CODEBIT_VAULT_PASSPHRASE \
       -out "$VAULT_FILE.tmp"
