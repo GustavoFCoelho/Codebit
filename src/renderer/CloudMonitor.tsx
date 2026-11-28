@@ -9,8 +9,10 @@ import {
   Cloud,
   Copy,
   Cpu,
+  Download,
   ExternalLink,
   Gauge,
+  GitBranch,
   HardDrive,
   KeyRound,
   LoaderCircle,
@@ -186,7 +188,9 @@ export function CloudMonitor({
   const [githubToken, setGithubToken] = useState("");
   const [bootResult, setBootResult] = useState<ColabBootResult>();
   const [copiedKey, setCopiedKey] = useState("");
-  const [qrTab, setQrTab] = useState<"vm" | "bridge">("vm");
+  const [qrTab, setQrTab] = useState<"vm" | "bridge" | "apk">("vm");
+  const APK_RELEASE_URL =
+    "https://github.com/GustavoFCoelho/Codebit/releases/download/android-latest/Codebit-Android.apk";
   const logRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -463,6 +467,27 @@ export function CloudMonitor({
     }
   }
 
+  async function handleGitUpdateServer() {
+    setBusy("git-update");
+    setFeedback(undefined);
+    try {
+      const res = await api<{ updated: boolean; commit: string; branch: string }>(
+        "server.gitUpdate",
+      );
+      setFeedback({
+        kind: "ok",
+        text: tr(
+          "Servidor atualizado para {branch} ({commit})! Recarregue a interface/app Android para usar o código novo.",
+          { branch: res.branch, commit: res.commit },
+        ),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleToggleBridge() {
     if (!bridge) return;
     setBusy("bridge");
@@ -496,7 +521,12 @@ export function CloudMonitor({
     return `${bridge.urls[0]}/?token=${encodeURIComponent(bridge.token)}`;
   }, [bridge]);
 
-  const activeQrUrl = qrTab === "vm" ? vmMobileUrl : bridgeMobileUrl;
+  const activeQrUrl =
+    qrTab === "vm"
+      ? vmMobileUrl
+      : qrTab === "bridge"
+        ? bridgeMobileUrl
+        : APK_RELEASE_URL;
 
   useEffect(() => {
     if (qrTab === "vm" && !vmMobileUrl && bridgeMobileUrl) {
@@ -570,6 +600,22 @@ export function CloudMonitor({
             />
             {tr("Atualizar")}
           </button>
+          {remoteActive && (
+            <button
+              type="button"
+              className="quiet compact"
+              disabled={busy === "git-update"}
+              title={tr("Baixar último commit do Git e recompilar a interface na VM")}
+              onClick={() => void handleGitUpdateServer()}
+            >
+              {busy === "git-update" ? (
+                <LoaderCircle size={14} className="spin" />
+              ) : (
+                <GitBranch size={14} />
+              )}
+              {tr("Atualizar VM do Git")}
+            </button>
+          )}
           {desktop && (
             <button
               type="button"
@@ -1414,6 +1460,14 @@ export function CloudMonitor({
                 <Smartphone size={14} />
                 {tr("Ponte do PC (ligar VM pelo celular)")}
               </button>
+              <button
+                type="button"
+                className={`cm-tab-btn ${qrTab === "apk" ? "active" : ""}`}
+                onClick={() => setQrTab("apk")}
+              >
+                <Download size={14} />
+                {tr("Baixar APK Android")}
+              </button>
             </div>
 
             {qrTab === "vm" ? (
@@ -1422,10 +1476,16 @@ export function CloudMonitor({
                   "Conecta o celular direto no codebit-server da VM Colab pela VPN Tailscale. Funciona mesmo com o PC Windows desligado.",
                 )}
               </p>
-            ) : (
+            ) : qrTab === "bridge" ? (
               <p className="cm-mode-desc">
                 {tr(
                   "Conecta o celular ao Codebit Desktop no seu PC pela Tailscale/Wi-Fi. Ideal para consultar Compute Units e apertar Ligar VM (G4) pelo celular quando a VM estiver desligada.",
+                )}
+              </p>
+            ) : (
+              <p className="cm-mode-desc">
+                {tr(
+                  "App Android nativo com leitor de QR Code, troca rápida entre VM Colab e Ponte do PC, interface sempre sincronizada com o servidor e auto-atualização via GitHub Releases a cada push na main.",
                 )}
               </p>
             )}
@@ -1501,7 +1561,9 @@ export function CloudMonitor({
                 <span className="cm-qr-caption">
                   {qrTab === "vm"
                     ? tr("Escaneie para abrir a VM Colab")
-                    : tr("Escaneie para abrir a Ponte do PC")}
+                    : qrTab === "bridge"
+                      ? tr("Escaneie para abrir a Ponte do PC")
+                      : tr("Escaneie para baixar o Codebit-Android.apk")}
                 </span>
               </>
             ) : (

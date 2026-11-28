@@ -83,6 +83,7 @@ export const rpcMethods = new Set([
   "server.info",
   "server.telemetry",
   "server.stopRemote",
+  "server.gitUpdate",
   "colab.state",
   "colab.refresh",
   "colab.config.save",
@@ -566,6 +567,63 @@ export function createRpcHandler(ctx: RpcContext) {
             "Desligamento remoto não está configurado neste servidor.",
           );
         return ctx.stopRemote();
+      case "server.gitUpdate": {
+        const appDir =
+          process.env.CODEBIT_APP_DIR ||
+          (existsSync("/content/codebit/.git") ? "/content/codebit" : process.cwd());
+        if (!existsSync(join(appDir, ".git"))) {
+          throw new Error(
+            "Este servidor não está rodando a partir de um repositório Git.",
+          );
+        }
+        const branch = (process.env.CODEBIT_BRANCH || "main").trim();
+        const fetchRes = await capture(
+          "git",
+          ["-C", appDir, "fetch", "--depth", "1", "origin", branch],
+          appDir,
+          60_000,
+        );
+        if (fetchRes.code !== 0) {
+          throw new Error(
+            fetchRes.stderr.trim() || "Falha ao buscar atualizações no Git.",
+          );
+        }
+        const resetRes = await capture(
+          "git",
+          ["-C", appDir, "reset", "--hard", `origin/${branch}`],
+          appDir,
+          30_000,
+        );
+        if (resetRes.code !== 0) {
+          throw new Error(
+            resetRes.stderr.trim() || "Falha ao aplicar atualização do Git.",
+          );
+        }
+        const shaRes = await capture(
+          "git",
+          ["-C", appDir, "rev-parse", "--short=7", "HEAD"],
+          appDir,
+          10_000,
+        );
+        const buildRes = await capture(
+          process.execPath,
+          [join(appDir, "scripts", "build.mjs")],
+          appDir,
+          180_000,
+        );
+        if (buildRes.code !== 0) {
+          throw new Error(
+            buildRes.stderr.trim() ||
+              buildRes.stdout.trim() ||
+              "Código atualizado do Git, mas o build falhou.",
+          );
+        }
+        return {
+          updated: true,
+          commit: shaRes.stdout.trim(),
+          branch,
+        };
+      }
       case "colab.state":
         if (!ctx.colab) {
           return {

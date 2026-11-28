@@ -1218,4 +1218,14 @@ export const en: Record<string, string> = {
   "Escaneie para abrir a Ponte do PC": "Scan to open the PC Bridge",
   "QR Code indisponível": "QR Code unavailable",
   FERRAMENTAS: "TOOLS",
+  "Servidor atualizado para {branch} ({commit})! Recarregue a interface/app Android para usar o código novo.":
+    "Server updated to {branch} ({commit})! Reload the UI/Android app to use the new code.",
+  "Baixar último commit do Git e recompilar a interface na VM":
+    "Pull latest Git commit and rebuild the UI on the VM",
+  "Atualizar VM do Git": "Update VM from Git",
+  "Baixar APK Android": "Download Android APK",
+  "App Android nativo com leitor de QR Code, troca rápida entre VM Colab e Ponte do PC, interface sempre sincronizada com o servidor e auto-atualização via GitHub Releases a cada push na main.":
+    "Native Android app with QR Code scanner, fast switching between Colab VM and PC Bridge, live server-synced UI, and automatic updates via GitHub Releases on every push to main.",
+  "Escaneie para baixar o Codebit-Android.apk":
+    "Scan to download Codebit-Android.apk",
 };

@@ -1,0 +1,1 @@
+-keep class br.dev.codebit.mobile.** { *; }

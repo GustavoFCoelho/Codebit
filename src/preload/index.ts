@@ -91,6 +91,7 @@ const allowed = new Set([
   "server.info",
   "server.telemetry",
   "server.stopRemote",
+  "server.gitUpdate",
   "colab.state",
   "colab.refresh",
   "colab.config.save",

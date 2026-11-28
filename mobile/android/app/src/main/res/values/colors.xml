@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cb_bg">#111518</color>
+    <color name="cb_surface">#171C21</color>
+    <color name="cb_surface_2">#1F262D</color>
+    <color name="cb_border">#2B353F</color>
+    <color name="cb_text">#EEF2F6</color>
+    <color name="cb_muted">#93A2B2</color>
+    <color name="cb_green">#3DB876</color>
+    <color name="cb_green_bg">#163526</color>
+    <color name="cb_red">#E55353</color>
+</resources>

@@ -8,3 +8,8 @@ playwright-report/
 .env*
 !.env.example
 .voice/
+*.jks
+*.keystore
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/**/build/
