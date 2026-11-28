@@ -1449,6 +1449,10 @@ export function createRpcHandler(ctx: RpcContext) {
         const t = runtime.task(taskId);
         if (!runtime.trusted(t))
           throw new Error("Confie no projeto antes de abrir o terminal.");
+        if (t.cwd && !existsSync(t.cwd) && (!t.projectId || resolve(t.cwd).startsWith(resolve(store.root)))) {
+          const { mkdirSync } = await import("node:fs");
+          mkdirSync(t.cwd, { recursive: true });
+        }
         if (terminals.has(taskId))
           return { buffer: terminalBuffers.get(taskId) || "" };
         let pty: typeof import("node-pty");

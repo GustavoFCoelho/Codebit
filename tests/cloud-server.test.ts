@@ -317,4 +317,43 @@ describe("Codebit Headless Server e Camada Linux (Fase 1)", () => {
     expect(hf[0].transport).toBe("http");
     expect(hf[0].url).toBe("https://mcp.higgsfield.ai/mcp");
   });
+
+  it("recria automaticamente a pasta scratch ausente ao retomar conversa sem projeto em VM efêmera", async () => {
+    const dataDir = await tempDir("codebit-resume-scratch-");
+    const srv = await startCodebitServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      autoDetect: false,
+      imageMcpPath: "noop",
+    });
+    cleanups.push(() => srv.close());
+    srv.runtime.agents = [
+      {
+        id: "claude",
+        name: "Claude",
+        auth: "ready",
+        models: [],
+        installations: [fakeInstallation("claude")],
+        selected: fakeInstallation("claude"),
+      },
+    ];
+
+    const task = await srv.runtime.createTask({
+      projectId: "",
+      title: "Conversa restaurada do Drive",
+      agent: "claude",
+    });
+    // Simulate ephemeral VM restart wiping /tmp/codebit-data/scratch/<id>.
+    await rm(task.cwd, { recursive: true, force: true });
+
+    await srv.runtime.send(task.id, "teste apos reinicio");
+    for (let i = 0; i < 40; i++) {
+      if (srv.runtime.task(task.id).status === "idle") break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(srv.runtime.task(task.id).status).toBe("idle");
+    const entries = srv.store.entries(task.id);
+    expect(entries.some((e) => e.kind === "assistant")).toBe(true);
+  });
 });

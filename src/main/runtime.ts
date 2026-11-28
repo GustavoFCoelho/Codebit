@@ -1363,6 +1363,17 @@ export class Runtime {
     }
     const scratchDir = this.taskScratchDir(task.id);
     if (scratchDir) mkdirSync(scratchDir, { recursive: true });
+    // Ephemeral VMs (Colab) restore codebit.sqlite without /tmp/codebit-data/scratch/<id>.
+    // Recreate missing scratch/studio folders automatically so resumed chats never fail with ENOENT.
+    if (task.cwd && !existsSync(task.cwd)) {
+      if (!task.projectId || resolve(task.cwd).startsWith(resolve(this.store.root))) {
+        mkdirSync(task.cwd, { recursive: true });
+      } else {
+        throw new Error(
+          `Pasta do projeto não encontrada nesta máquina: ${task.cwd}. Clone ou recrie a pasta antes de continuar esta conversa.`,
+        );
+      }
+    }
     const deliverablesDir = process.env.CODEBIT_DELIVERABLES_DIR?.trim() || undefined;
     const vmEnv: Record<string, string> = {
       ...(scratchDir ? { CODEBIT_SCRATCH: scratchDir } : {}),
