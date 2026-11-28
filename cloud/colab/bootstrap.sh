@@ -248,9 +248,8 @@ EOF
 fi
 
 if [ -d "$APP_DIR/.git" ]; then
-  git -C "$APP_DIR" fetch --all --prune -q
-  git -C "$APP_DIR" checkout -q "$CODEBIT_BRANCH"
-  git -C "$APP_DIR" pull --ff-only -q origin "$CODEBIT_BRANCH"
+  git -C "$APP_DIR" fetch --depth 1 origin "$CODEBIT_BRANCH" -q
+  git -C "$APP_DIR" reset --hard "origin/$CODEBIT_BRANCH" -q
 else
   git clone --depth 1 --branch "$CODEBIT_BRANCH" "$CODEBIT_REPO" "$APP_DIR"
 fi
