@@ -168,6 +168,27 @@ Pronto! Nos próximos dias, o `bootstrap.sh` vai restaurar automaticamente `~/.c
 ### Na Fase 3 (App Mobile dedicado — sem abrir o Colab)
 - O App Mobile do Codebit usará a **Google Colab API oficial (`colaboratory.googleapis.com/v1beta/runtimes`)** para provisionar o runtime G4 (`CreateRuntime`), disparar o `bootstrap.sh` via `ConnectionInfo` e desligar (`DeleteRuntime`) com **1 único botão dentro do próprio aplicativo**, sem precisar abrir o navegador do Colab!
 
+## Etapa 2A — Toolchain de Criação (Blender 5.2, Blockbench, Java 25/21/17, Elden Ring, Higgsfield MCP e TRELLIS.2)
+
+O `bootstrap.sh` já executa automaticamente `setup-toolchain.sh` em todo boot (pode pular com `CODEBIT_SKIP_TOOLCHAIN=1`), entregando:
+- **Blender 5.2** (`/usr/local/bin/blender`, Cycles OptiX/CUDA na RTX PRO 6000);
+- **Blockbench Linux + MCP** (`/usr/local/bin/blockbench-headless` via `xvfb-run` + `mcp-remote`);
+- **Java 25, 21 e 17** (`/opt/jdks/`, padrão JDK 25; Gradle detecta todos via `ORG_GRADLE_JAVA_INSTALLATIONS_PATHS`; troca manual com `eval $(use-java 21)`);
+- **Elden Ring:** `.NET 9`, `Wine`, `yt-dlp` e venv Python `/opt/er-venv` (`soulstruct`, `numpy`, `pillow`, `scipy`, `trimesh`);
+- **Higgsfield MCP oficial (`https://mcp.higgsfield.ai/mcp`)** pré-registrado no Codebit e no Claude Code (OAuth direto na sua conta Higgsfield, sem chave de API e sem depender do Blender conectado);
+- **Geração 3D PBR gratuita local (`run-trellis2.sh`):** usa `Microsoft TRELLIS.2-4B` na RTX PRO 6000, baixando os pesos sob demanda no SSD efêmero `/tmp/hf-cache` (0 bytes no Google Drive):
+  ```bash
+  run-trellis2.sh referencia.png "$CODEBIT_SCRATCH/peca.glb" --faces 250000 --tex 2048
+  ```
+
+### Empacotar assets locais de referência do seu PC (só 1 vez)
+No Windows (PowerShell na pasta `D:\Git\Codebit`), rode:
+```powershell
+powershell -ExecutionPolicy Bypass -File cloud\colab\pack-local-assets.ps1
+```
+Ele cria `codebit-cloud-assets.zip` na sua Área de Trabalho contendo **apenas** `Bodyref v003`, `docs/elden-ring/`, `chronotool`/templates WitchyBND/HKLibCLI, skills (`Codebit-Skills`), plugins do Blockbench e `higgsfield_blender.zip` (sem segredos nem saves). Envie esse zip para:
+`Google Drive → MyDrive/CodebitCloud/assets/codebit-cloud-assets.zip`
+
 ## Uso Diário (depois do primeiro setup · ~1 a 2 minutos)
 
 1. Abra sua cópia do notebook `Codebit_Colab_G4.ipynb` no Colab (no PC ou pelo atalho no celular) com runtime **G4** → **1 toque na Célula 1**.

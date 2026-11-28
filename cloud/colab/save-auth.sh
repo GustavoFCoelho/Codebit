@@ -28,6 +28,7 @@ CANDIDATES=(
   ".config/agy"
   ".config/antigravity"
   ".config/google-antigravity"
+  ".config/higgsfield"
   ".local/share/keyrings"
 )
 

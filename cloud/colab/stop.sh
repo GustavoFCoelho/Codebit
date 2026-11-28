@@ -25,11 +25,12 @@ if [ -f /tmp/codebit-server.pid ]; then
   rm -f /tmp/codebit-server.pid
 fi
 
-echo "[stop] Limpando arquivos temporários efêmeros (scratch)..."
+echo "[stop] Limpando arquivos temporários efêmeros (scratch e caches de modelos)..."
 SCRATCH_ROOT="${CODEBIT_SCRATCH_ROOT:-/tmp/codebit-scratch}"
 if [ -d "$SCRATCH_ROOT" ]; then
   rm -rf "${SCRATCH_ROOT:?}"/* 2>/dev/null || true
 fi
+rm -rf /tmp/hf-cache /tmp/torch-cache 2>/dev/null || true
 
 echo "[stop] Atualizando cofre criptografado de sessões dos CLIs (tokens renovados)..."
 bash "$APP_DIR/cloud/colab/save-auth.sh" || true

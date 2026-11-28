@@ -288,4 +288,33 @@ describe("Codebit Headless Server e Camada Linux (Fase 1)", () => {
       await new Promise((r) => setTimeout(r, 25));
     expect(existsSync(scratchDir)).toBe(false);
   });
+
+  it("registra o MCP oficial do Higgsfield de forma idempotente no banco SQLite via register-mcp.mjs", async () => {
+    const dataDir = await tempDir("codebit-mcp-reg-");
+    const srv = await startCodebitServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      autoDetect: false,
+      imageMcpPath: "noop",
+    });
+    // Persist default settings record so register-mcp.mjs can update it.
+    srv.store.saveSettings(srv.store.settings());
+    await srv.close();
+
+    const { capture } = await import("../src/main/process");
+    const script = resolve("cloud/colab/register-mcp.mjs");
+    const r1 = await capture(process.execPath, [script, dataDir]);
+    expect(r1.code).toBe(0);
+    const r2 = await capture(process.execPath, [script, dataDir]);
+    expect(r2.code).toBe(0);
+
+    const { Store } = await import("../src/main/store");
+    const reopened = new Store(dataDir);
+    cleanups.push(() => reopened.close());
+    const hf = reopened.settings().mcp.filter((m) => m.name === "higgsfield");
+    expect(hf).toHaveLength(1);
+    expect(hf[0].transport).toBe("http");
+    expect(hf[0].url).toBe("https://mcp.higgsfield.ai/mcp");
+  });
 });

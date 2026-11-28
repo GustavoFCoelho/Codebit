@@ -181,7 +181,20 @@ exec sudo -n bash "$APP_DIR/cloud/colab/stop.sh"
 EOF
 chmod 755 /usr/local/bin/codebit-stop
 
-echo "=== [6/7] Configurando Tailscale (VPN privada) ==="
+echo "=== [6/7] Toolchain 2A (Blender 5.2, Blockbench, JDK 25/21/17, Elden Ring, TRELLIS.2) ==="
+if [ "${CODEBIT_SKIP_TOOLCHAIN:-0}" != "1" ]; then
+  bash "$APP_DIR/cloud/colab/setup-toolchain.sh"
+fi
+ln -sf "$APP_DIR/cloud/colab/run-trellis2.sh" /usr/local/bin/run-trellis2.sh
+chmod +x "$APP_DIR/cloud/colab/run-trellis2.sh"
+
+# Registra Higgsfield MCP oficial (OAuth Streamable-HTTP) no Claude Code (best-effort)
+if command -v claude >/dev/null 2>&1; then
+  sudo -u "$RUN_USER" -H env HOME="$RUN_HOME" PATH="$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+    claude mcp add --transport http higgsfield https://mcp.higgsfield.ai/mcp >/dev/null 2>&1 || true
+fi
+
+echo "=== [7/8] Configurando Tailscale (VPN privada) ==="
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
 fi
@@ -211,7 +224,7 @@ fi
 TS_IP="$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || echo "")"
 echo "Tailscale IPv4: ${TS_IP:-aguardando login}"
 
-echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
+echo "=== [8/8] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
 rm -f /tmp/codebit-stop-requested
 if [ -f /tmp/codebit-server.pid ]; then
   kill "$(cat /tmp/codebit-server.pid)" 2>/dev/null || true
@@ -229,9 +242,32 @@ chown "$RUN_USER:$RUN_USER" /tmp/codebit-server.log
 
 NODE_BIN="$(command -v node)"
 NPM_GLOBAL_BIN="$(npm prefix -g 2>/dev/null)/bin"
-FULL_PATH="$RUN_HOME/.local/bin:$NPM_GLOBAL_BIN:/tools/node/bin:/usr/local/bin:/usr/bin:/bin"
-if ! grep -q "CODEBIT_PATH_INIT" "$RUN_HOME/.bashrc" 2>/dev/null; then
-  printf '\n# CODEBIT_PATH_INIT\nexport PATH="%s:$PATH"\n' "$FULL_PATH" >>"$RUN_HOME/.bashrc"
+JAVA_HOME_25="/opt/jdks/jdk-25"
+JAVA_HOME_21="/opt/jdks/jdk-21"
+JAVA_HOME_17="/opt/jdks/jdk-17"
+DEFAULT_JAVA_HOME="$JAVA_HOME_25"
+[ ! -x "$DEFAULT_JAVA_HOME/bin/java" ] && DEFAULT_JAVA_HOME="$JAVA_HOME_21"
+FULL_PATH="$RUN_HOME/.local/bin:$NPM_GLOBAL_BIN:/tools/node/bin:$DEFAULT_JAVA_HOME/bin:/opt/dotnet:/opt/blender:/opt/er-venv/bin:/usr/local/bin:/usr/bin:/bin"
+GRADLE_JDKS="/opt/jdks/jdk-25,/opt/jdks/jdk-21,/opt/jdks/jdk-17"
+ASSETS_DIR="/content/assets"
+BODYREF_PATH="$ASSETS_DIR/Bodyref/corpo_padrao_feminino_v003.blend"
+
+if ! grep -q "CODEBIT_PATH_INIT_V2" "$RUN_HOME/.bashrc" 2>/dev/null; then
+  cat >>"$RUN_HOME/.bashrc" <<EOF
+
+# CODEBIT_PATH_INIT_V2
+export PATH="$FULL_PATH:\$PATH"
+export JAVA_HOME="$DEFAULT_JAVA_HOME"
+export JAVA_HOME_25="$JAVA_HOME_25"
+export JAVA_HOME_21="$JAVA_HOME_21"
+export JAVA_HOME_17="$JAVA_HOME_17"
+export ORG_GRADLE_JAVA_INSTALLATIONS_PATHS="$GRADLE_JDKS"
+export DOTNET_ROOT="/opt/dotnet"
+export CODEBIT_ASSETS_DIR="$ASSETS_DIR"
+export CODEBIT_BODYREF="$BODYREF_PATH"
+export CODEBIT_ER_VENV="/opt/er-venv"
+export HF_HOME="/tmp/hf-cache"
+EOF
   chown "$RUN_USER:$RUN_USER" "$RUN_HOME/.bashrc"
 fi
 
@@ -239,11 +275,21 @@ nohup sudo -u "$RUN_USER" -H env \
   HOME="$RUN_HOME" \
   USER="$RUN_USER" \
   PATH="$FULL_PATH" \
+  JAVA_HOME="$DEFAULT_JAVA_HOME" \
+  JAVA_HOME_25="$JAVA_HOME_25" \
+  JAVA_HOME_21="$JAVA_HOME_21" \
+  JAVA_HOME_17="$JAVA_HOME_17" \
+  ORG_GRADLE_JAVA_INSTALLATIONS_PATHS="$GRADLE_JDKS" \
+  DOTNET_ROOT="/opt/dotnet" \
   CODEBIT_DATA_DIR="$LOCAL_DATA" \
   CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR" \
   CODEBIT_EPHEMERAL_VM="1" \
   CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT" \
   CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \
+  CODEBIT_ASSETS_DIR="$ASSETS_DIR" \
+  CODEBIT_BODYREF="$BODYREF_PATH" \
+  CODEBIT_ER_VENV="/opt/er-venv" \
+  HF_HOME="/tmp/hf-cache" \
   CODEBIT_SERVER_HOST="127.0.0.1" \
   CODEBIT_SERVER_PORT="$SERVER_PORT" \
   CODEBIT_STOP_SCRIPT="/usr/local/bin/codebit-stop" \
@@ -265,6 +311,9 @@ if [ "$SERVER_OK" -ne 1 ]; then
   cat /tmp/codebit-server.log >&2 || true
   exit 1
 fi
+
+# Registra Higgsfield MCP oficial no banco SQLite do Codebit (idempotente)
+sudo -u "$RUN_USER" -H "$NODE_BIN" "$APP_DIR/cloud/colab/register-mcp.mjs" "$LOCAL_DATA" || true
 
 # Persiste master.key e server.token recém-criados no Drive
 bash "$APP_DIR/cloud/colab/sync-drive.sh"

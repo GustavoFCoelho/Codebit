@@ -87,20 +87,18 @@ flowchart TB
 
 ### Fase 2 — Todo o Workflow (Jogos, Vídeos e Mods) na VM Colab G4 *(Prioridade 2)*
 
-**Objetivo:** rodar todo o pipeline pesado na RTX PRO 6000 (96 GB VRAM, 176 GB RAM, Zen 5 EPYC), integrado ao Codebit:
+#### Etapa 2A — Toolchain Unificada de Criação na VM *(Implementada)*
+Sem múltiplos perfis complexos — um único `cloud/colab/setup-toolchain.sh` integrado ao `bootstrap.sh`:
+1. **Blender 5.2 (Linux x64 · Cycles OptiX/CUDA na RTX PRO 6000):** sem `--factory-startup`, com suporte à extensão `higgsfield_blender` (`linux-x64` wheels) quando incluída nos assets.
+2. **Higgsfield MCP Oficial (`https://mcp.higgsfield.ai/mcp`):** Streamable-HTTP OAuth sem chave de API nem dependência de Blender conectado, pré-registrado de forma idempotente no Codebit (`register-mcp.mjs`) e no Claude Code.
+3. **Geração 3D Local Gratuita (`cloud/colab/run-trellis2.sh` · `Microsoft TRELLIS.2-4B`):** baixa sob demanda no SSD efêmero `/tmp/hf-cache` (0 bytes no Drive) e gera `.glb` PBR completo na RTX PRO 6000 sem gastar créditos do Higgsfield.
+4. **Blockbench Linux + MCP (`xvfb-run`):** AppImage extraído em `/opt/blockbench` (`blockbench-headless`) + `mcp-remote` + plugins customizados (ex.: `cyber_nator.js`).
+5. **Minecraft (`Arcane-mod`) — Múltiplos Javas:** Eclipse Temurin **JDK 25** (MC 26.1.2 / Gradle 9.5.1), **JDK 21** (porte 1.21.1) e **JDK 17** em `/opt/jdks/` com `use-java` e detecção automática pelo Gradle (`ORG_GRADLE_JAVA_INSTALLATIONS_PATHS`).
+6. **Elden Ring (`Shadow BeastProject` + `armor-modelling`):** `.NET 9` (`chronotool`), `Wine` headless, Python venv (`/opt/er-venv` com `soulstruct`, `numpy`, `pillow`, `scipy`, `trimesh`, `yt-dlp`), empacotador Windows [pack-local-assets.ps1](file:///D:/Git/Codebit/cloud/colab/pack-local-assets.ps1) para levar `Bodyref v003`, `docs/elden-ring/`, `chronotool`/templates e skills (`Codebit-Skills`) em um único zip enxuto para `MyDrive/CodebitCloud/assets/`.
 
-1. **LLM Local 321B (EXL3 / Project Maya + DFlash2):**
-   - Script `cloud/colab/start-llm.sh` para subir GLM-5.3-Flash / EXL3 na RTX PRO 6000 expondo OpenAI `/v1` e Anthropic `/v1/messages` (tool calls, thinking, vision).
-   - Suporte no Codebit a endpoint LLM remoto compatível com OpenAI/Anthropic como agente/sub-sessão (sem exigir `.gguf` local).
-2. **Vídeos & Imagens (ComfyUI + FFmpeg NVENC + Google Veo/Imagen):**
-   - Script `cloud/colab/start-comfy.sh` com cache de checkpoints/LoRAs no Google Drive, rodando modelos de vídeo (Wan 2.1/2.2, LTX-Video, HunyuanVideo) e imagem (Flux/SDXL) na Blackwell 96 GB.
-   - Integração no Codebit para workflows de vídeo + player `.mp4`/`.webm` embutido no chat e no visualizador de mídia.
-3. **Jogos 3D (Blender OptiX + Godot Headless):**
-   - Script `cloud/colab/install-gamedev.sh` instalando Blender (Cycles OptiX GPU), Godot headless + export templates e FFmpeg NVENC.
-   - Preview automático de renders/turntables/sprites no chat do Codebit.
-4. **Mods (ex.: Elden Ring / Jogos Windows):**
-   - Toolchain Linux na VM (`.NET 8`, Wine headless, WitchyBND / scripts Python de assets/texturas/empacotamento).
-   - Pasta de saída sincronizada automaticamente via Google Drive / Tailscale com o PC Windows para playtest direto no jogo.
+#### Etapa 2B — Módulo **Quadro (Estúdio de Vídeos)** nativo dentro do Codebit *(Próxima etapa)*
+- Incorporar `D:\Video Works\app-estudio` (React 19 + TypeScript + Vite 8 + Node) como módulo nativo na barra lateral do Codebit (Canais → Séries → Episódios, Bíblia, Elenco, 🎬 Edição + 🎨 Assets, Piloto Automático, Radar de Lives/Temas/Cortes virais com `yt-dlp` + Whisper CUDA + FFmpeg NVENC, Agenda/Publicar YouTube/Instagram/TikTok e Diagnóstico de Retenção), já nascendo acessível no Desktop, na VM Colab e no App Mobile (Fase 3).
+- Modelos locais extras (LLM de backup / ComfyUI imagem e vídeo) permanecem opcionais sob demanda sem pesar no boot padrão.
 
 ---
 

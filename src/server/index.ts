@@ -160,6 +160,12 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
 
   const crypto = createFileCrypto(join(dataDir, "master.key"));
   const store = new Store(dataDir);
+  // Ensure settings/main record exists so headless bootstrap hooks (e.g. register-mcp.mjs) work on first boot.
+  try {
+    store.get("settings", "main");
+  } catch {
+    store.saveSettings(store.settings());
+  }
   const sseClients = new Set<ServerResponse>();
 
   const emit = (event: AppEvent) => {
