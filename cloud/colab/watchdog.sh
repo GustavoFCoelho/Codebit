@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Watchdog: sincroniza o banco com o Google Drive a cada 5 min e desliga
-# automaticamente a VM Colab se não houver tarefas ativas por IDLE_MINUTES.
+# Watchdog:
+# 1. Sincroniza o banco leve (codebit.sqlite) com o Google Drive a cada 5 min;
+# 2. Monitora o disco efêmero (/tmp) e limpa scratches antigos se passar de 80%;
+# 3. Aciona stop.sh automaticamente após IDLE_MINUTES sem tarefas ativas.
 
 IDLE_LIMIT="${1:-25}"
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
 LOCAL_DATA="${CODEBIT_DATA_DIR:-/tmp/codebit-data}"
+SCRATCH_ROOT="${CODEBIT_SCRATCH_ROOT:-/tmp/codebit-scratch}"
 PORT="${CODEBIT_SERVER_PORT:-4789}"
 IDLE_MIN=0
 SYNC_COUNTER=0
@@ -18,6 +21,15 @@ while true; do
   if [ "$SYNC_COUNTER" -ge 5 ]; then
     bash "$APP_DIR/cloud/colab/sync-drive.sh" || true
     SYNC_COUNTER=0
+  fi
+
+  # Proteção de disco: se o SSD efêmero passar de 80%, remove scratches ociosos (>30 min)
+  if [ -d "$SCRATCH_ROOT" ]; then
+    DISK_PCT="$(df -P "$SCRATCH_ROOT" | awk 'NR==2 {gsub("%",""); print $5}' || echo 0)"
+    if [ "${DISK_PCT:-0}" -ge 80 ]; then
+      echo "[watchdog] Disco efêmero em ${DISK_PCT}%. Limpando scratches com >30 min..."
+      find "$SCRATCH_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +30 -exec rm -rf {} + 2>/dev/null || true
+    fi
   fi
 
   if [ "${IDLE_LIMIT:-0}" -le 0 ]; then

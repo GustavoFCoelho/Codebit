@@ -8,7 +8,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import {
   join,
   basename,
@@ -85,7 +85,7 @@ import { ensurePngBuffer } from "./google-images";
 import { capture } from "./process";
 import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
-import { mcpFor } from "./extensions";
+import { ephemeralVmNotes, mcpFor } from "./extensions";
 import { SkillVault } from "./skills";
 import {
   buildExtractPrompt,
@@ -475,8 +475,21 @@ export class Runtime {
       }
     }
     this.store.put("task", t);
+    if (patch.archived === true && !old.archived) {
+      void this.cleanTaskScratch(id).catch(() => {});
+    }
     this.refresh(id);
     return t;
+  }
+  taskScratchDir(taskId: string) {
+    const root = process.env.CODEBIT_SCRATCH_ROOT?.trim();
+    return root ? join(resolve(root), taskId) : undefined;
+  }
+  async cleanTaskScratch(taskId: string) {
+    const dir = this.taskScratchDir(taskId);
+    if (!dir) return { cleaned: false };
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return { cleaned: true, path: dir };
   }
   async project(path: string) {
     const resolved = await realpath(path);
@@ -1340,11 +1353,20 @@ export class Runtime {
         );
       task = { ...task, model: first };
     }
-    const env = extra.authMode
+    const scratchDir = this.taskScratchDir(task.id);
+    if (scratchDir) mkdirSync(scratchDir, { recursive: true });
+    const deliverablesDir = process.env.CODEBIT_DELIVERABLES_DIR?.trim() || undefined;
+    const vmEnv: Record<string, string> = {
+      ...(scratchDir ? { CODEBIT_SCRATCH: scratchDir } : {}),
+      ...(deliverablesDir ? { CODEBIT_DELIVERABLES: deliverablesDir } : {}),
+    };
+    const baseEnv = extra.authMode
       ? agentSessionEnv(task.agent, { ...installation.env, ...this.secrets?.env(task.agent) }, extra.authMode)
       : this.secrets?.env(task.agent);
+    const env = Object.keys(vmEnv).length ? { ...baseEnv, ...vmEnv } : baseEnv;
     const guidelines = [
       this.store.settings().guidelines,
+      ephemeralVmNotes(scratchDir, deliverablesDir),
       this.secrets?.notes(task.agent, env),
       mcp.codebit_skills ? this.skills.promptCatalog(task) : undefined,
       mcp.codebit_orchestrator ? orchestratorPromptNotes(this.agents) : undefined,
@@ -1923,10 +1945,12 @@ export class Runtime {
     )
       throw new Error("Interrompa a tarefa antes de excluí-la.");
     const root = this.store.root;
+    const scratchDir = this.taskScratchDir(id);
     const paths = [
       join(root, "attachments", id),
       join(root, "artifacts", id),
       join(root, "plans", `${id}.md`),
+      ...(scratchDir ? [scratchDir] : []),
     ];
     if (removeFolder && task.worktree) {
       const project = this.store

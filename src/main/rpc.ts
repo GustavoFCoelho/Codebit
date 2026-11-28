@@ -81,6 +81,7 @@ export const rpcMethods = new Set([
   "task.create",
   "task.update",
   "task.delete",
+  "task.cleanScratch",
   "social.state",
   "social.instagram",
   "social.linkedin",
@@ -817,6 +818,11 @@ export function createRpcHandler(ctx: RpcContext) {
         terminals.delete(a.id);
         await runtime.deleteTask(a.id, !!a.folder);
         return;
+      }
+      case "task.cleanScratch": {
+        const taskId = id.parse(args.id);
+        inactive(taskId);
+        return runtime.cleanTaskScratch(taskId);
       }
       case "task.menu": {
         const task = runtime.task(id.parse(args.id));

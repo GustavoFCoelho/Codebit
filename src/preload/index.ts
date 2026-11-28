@@ -31,6 +31,7 @@ const allowed = new Set([
   "task.create",
   "task.update",
   "task.delete",
+  "task.cleanScratch",
   "social.state",
   "social.instagram",
   "social.linkedin",

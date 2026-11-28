@@ -223,4 +223,69 @@ describe("Codebit Headless Server e Camada Linux (Fase 1)", () => {
     sseAbort.abort();
     await readPump;
   });
+
+  it("cria CODEBIT_SCRATCH efêmero por tarefa e limpa automaticamente ao arquivar ou chamar task.cleanScratch", async () => {
+    const dataDir = await tempDir("codebit-scr-data-");
+    const scratchRoot = await tempDir("codebit-scr-root-");
+    const prevRoot = process.env.CODEBIT_SCRATCH_ROOT;
+    const prevEphemeral = process.env.CODEBIT_EPHEMERAL_VM;
+    process.env.CODEBIT_SCRATCH_ROOT = scratchRoot;
+    process.env.CODEBIT_EPHEMERAL_VM = "1";
+    cleanups.push(() => {
+      if (prevRoot === undefined) delete process.env.CODEBIT_SCRATCH_ROOT;
+      else process.env.CODEBIT_SCRATCH_ROOT = prevRoot;
+      if (prevEphemeral === undefined) delete process.env.CODEBIT_EPHEMERAL_VM;
+      else process.env.CODEBIT_EPHEMERAL_VM = prevEphemeral;
+    });
+
+    const srv = await startCodebitServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      autoDetect: false,
+      imageMcpPath: "noop",
+    });
+    cleanups.push(() => srv.close());
+
+    const call = async (method: string, args: any = {}) => {
+      const res = await fetch(`${srv.url}/api/call`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${srv.token}`,
+        },
+        body: JSON.stringify({ method, args }),
+      });
+      return res.json();
+    };
+
+    const created = await call("task.create", {
+      projectId: "",
+      title: "Armadura Elden Ring",
+      agent: "claude",
+    });
+    const taskId = created.result.id as string;
+    const scratchDir = srv.runtime.taskScratchDir(taskId)!;
+    await mkdir(scratchDir, { recursive: true });
+    await writeFile(join(scratchDir, "armadura_temp.blend"), "heavy-blend-data");
+
+    // Manual cleanup via RPC removes the heavy temporary folder.
+    const cleaned = await call("task.cleanScratch", { id: taskId });
+    expect(cleaned.ok).toBe(true);
+    expect(cleaned.result.cleaned).toBe(true);
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(scratchDir)).toBe(false);
+
+    // Archiving a finished task also cleans its ephemeral scratch automatically.
+    await mkdir(scratchDir, { recursive: true });
+    await writeFile(join(scratchDir, "bake_temp.png"), "heavy-bake");
+    const archived = await call("task.update", {
+      id: taskId,
+      patch: { archived: true },
+    });
+    expect(archived.ok).toBe(true);
+    for (let i = 0; i < 20 && existsSync(scratchDir); i++)
+      await new Promise((r) => setTimeout(r, 25));
+    expect(existsSync(scratchDir)).toBe(false);
+  });
 });

@@ -61,23 +61,21 @@ Nunca cole chaves ou senhas diretamente nas células do notebook. Use o cofre na
 
 ---
 
-## Parte 4 — Subir a VM e o `codebit-server` (Células 1 e 2)
+## Parte 4 — Subir a VM e o `codebit-server` (Célula 1 — 1 toque!)
 
-1. Execute a **Célula 1** (botão ▶):
+1. Execute a **Célula 1 (`🚀 Ligar Codebit Cloud`)** (botão ▶):
    - O Google pedirá permissão para montar o **Google Drive** → clique em **Conectar ao Google Drive** e autorize.
-   - Logo abaixo vai aparecer a confirmação da GPU (ex.: `NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887 MiB`).
-2. Execute a **Célula 2** (`bootstrap.sh` — primeira vez leva ~2–3 minutos):
-   - Instala/verifica Node.js 22+, `git`, `tmux`, `ffmpeg`, `sqlite3`, `openssl`;
-   - Instala os 3 CLIs: **Claude Code (`claude`)**, **Codex CLI (`codex`)** e **Antigravity CLI (`agy`)**;
-   - Clona/atualiza o Codebit em `/content/codebit` e compila `dist/server/index.cjs` + `dist/renderer/`;
-   - Copia `codebit.sqlite` (se existir) do Drive para `/tmp/codebit-data` (SSD local, evitando corrupção WAL no FUSE do Drive);
-   - Sobe o **Tailscale** em modo userspace (`codebit-colab`) e inicia o **`codebit-server`** na porta `4789` + watchdog de backup/auto-stop.
-3. No final da saída da Célula 2, anote estas 2 linhas:
+   - Em seguida, a própria célula instala/verifica Node.js 22+, `claude`, `codex`, `agy` e Tailscale, compila o `codebit-server`, restaura apenas os metadados leves (`codebit.sqlite`, `master.key`, `server.token`, `skills/`), inicia o servidor e já entra no **monitor de auto-desligamento**.
+2. Na saída da Célula 1, anote estas 2 linhas:
    ```text
    URL Tailscale (IP):   http://100.x.y.z:4789
    URL Tailscale (DNS):  http://codebit-colab:4789
    Token de acesso:      <64 caracteres hexadecimais>
    ```
+
+> **Armazenamento efêmero (limpeza automática de `.blend`, scripts e intermediários):**
+> - Todos os agentes recebem automaticamente `$CODEBIT_SCRATCH` (`/tmp/codebit-scratch/<taskId>` no SSD efêmero) para arquivos pesados temporários (`.blend`, scripts descartáveis, bakes, frames) e `$CODEBIT_DELIVERABLES` (`MyDrive/CodebitCloud/deliverables`) **somente** para entregas finais prontas (ex.: `.dcx`, `.glb`, `.mp4`).
+> - O Codebit limpa `$CODEBIT_SCRATCH` automaticamente ao arquivar ou excluir a tarefa, quando o disco local passa de 80% (`watchdog.sh`) e ao desligar a VM (`stop.sh`). Nenhum intermediário pesado é enviado ao Google Drive!
 
 ---
 
@@ -158,12 +156,22 @@ Pronto! Nos próximos dias, o `bootstrap.sh` vai restaurar automaticamente `~/.c
 
 ---
 
+## Como ligar a VM pelo celular
+
+### Hoje (já funcionando · 1 toque)
+1. Instale o **Tailscale** no celular (Android/iOS) e entre na mesma conta.
+2. Abra a sua cópia do notebook `Codebit_Colab_G4.ipynb` no navegador do celular e toque em **Adicionar à tela inicial** (cria um atalho igual a um app).
+3. Para ligar o servidor pelo celular: abra o atalho → toque em **▶ na Célula 1** → aguarde ~1–2 min → pronto! O servidor já sobe autenticado no Tailscale e entra no monitor automático de economia de CUs.
+4. *(Já funciona no navegador do celular também)* Com o Tailscale ligado no celular, acesse `http://codebit-colab:4789` (ou `http://100.x.y.z:4789`).
+
+### Na Fase 3 (App Mobile dedicado — sem abrir o Colab)
+- O App Mobile do Codebit usará a **Google Colab API oficial (`colaboratory.googleapis.com/v1beta/runtimes`)** para provisionar o runtime G4 (`CreateRuntime`), disparar o `bootstrap.sh` via `ConnectionInfo` e desligar (`DeleteRuntime`) com **1 único botão dentro do próprio aplicativo**, sem precisar abrir o navegador do Colab!
+
 ## Uso Diário (depois do primeiro setup · ~1 a 2 minutos)
 
-1. Abra sua cópia do notebook `Codebit_Colab_G4.ipynb` no Colab (já salvo no seu Drive) com runtime **G4**.
-2. Execute **Célula 1 → Célula 2 → Célula 4**.
-3. No **Codebit Desktop**, clique em **Seu workspace local → Conectar à Nuvem** (URL e Token já ficam salvos!).
-4. Ao terminar, clique no badge verde da GPU → **Desligar VM (`stop.sh`)**.
+1. Abra sua cópia do notebook `Codebit_Colab_G4.ipynb` no Colab (no PC ou pelo atalho no celular) com runtime **G4** → **1 toque na Célula 1**.
+2. No **Codebit Desktop**, clique em **Seu workspace local → Conectar à Nuvem** (URL e Token já ficam salvos!).
+3. Ao terminar, clique no badge verde da GPU → **Desligar VM (`stop.sh`)**.
 
 ---
 

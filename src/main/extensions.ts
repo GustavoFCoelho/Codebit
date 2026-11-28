@@ -156,6 +156,22 @@ export function guidelinesText(guidelines = "") {
     ? `\n\nDiretrizes do usuário para este workspace:\n${guidelines.trim()}`
     : "";
 }
+// Ephemeral cloud VM storage policy: heavy intermediate artifacts stay in
+// $CODEBIT_SCRATCH (local NVMe, auto-cleaned) and never bloat persistent disk.
+export function ephemeralVmNotes(
+  scratchDir?: string,
+  deliverablesDir?: string,
+) {
+  if (process.env.CODEBIT_EPHEMERAL_VM !== "1" || !scratchDir) return "";
+  return [
+    "Ambiente efêmero na VM (gestão de disco):",
+    `- Crie TODOS os arquivos temporários e intermediários pesados (.blend, scripts descartáveis, bakes, texturas intermediárias, frames de vídeo, caches) exclusivamente em $CODEBIT_SCRATCH (${scratchDir}).`,
+    deliverablesDir
+      ? `- Salve em $CODEBIT_DELIVERABLES (${deliverablesDir}) ou no repositório Git SOMENTE os artefatos finais prontos para entrega (ex.: arquivo .dcx final do mod, .glb/.fbx final, vídeo .mp4 final).`
+      : "- Salve no projeto/repositório Git SOMENTE os artefatos finais prontos para entrega.",
+    "- Assim que a entrega final estiver pronta e validada, remova os arquivos pesados temporários de $CODEBIT_SCRATCH que não forem mais necessários (apagar dentro de $CODEBIT_SCRATCH é livre e não pede aprovação). O Codebit também limpa essa pasta automaticamente ao arquivar, excluir a tarefa ou desligar a VM.",
+  ].join("\n");
+}
 // Internal servers (codebit_images, codebit_social,
 // codebit_discord) come from the task bridge.
 // vars: the user's secrets, which ${NAME} in a server's env can refer to.

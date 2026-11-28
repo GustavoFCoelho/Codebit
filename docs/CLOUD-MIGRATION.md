@@ -113,8 +113,16 @@ flowchart TB
 2. **Empacotamento como App Mobile:**
    - **PWA instalável** (`manifest.json` + Service Worker) como primeira entrega imediata.
    - **App Android (APK via Capacitor)** encapsulando o frontend React já adaptado, com armazenamento seguro do perfil Tailscale/Token, reconexão automática em background e notificações locais/push quando um agente terminar uma tarefa ou pedir aprovação.
-3. **Painel de controle da VM no celular:**
-   - Ver GPU/VRAM, tarefas ativas, tempo ligado (estimativa de CUs consumidos) e botão **Desligar VM agora (`stop.sh`)**.
+3. **Painel de controle da VM no celular (Ligar/Desligar com 1 toque):**
+   - Integração com a **Google Colab API oficial (`colaboratory.googleapis.com/v1beta/runtimes` — `CreateRuntime` / `GetRuntime` / `DeleteRuntime`)** autenticada via OAuth Google para **ligar a VM Colab G4 e disparar `bootstrap.sh` direto pelo botão do App Mobile**, sem abrir o navegador do Colab!
+   - Ver GPU/VRAM, tarefas ativas, tempo ligado (estimativa de CUs consumidos) e botão **Desligar VM agora (`stop.sh` + `DeleteRuntime`)**.
+
+### Política de Armazenamento Efêmero na VM (implementada desde a Fase 1)
+- **Temporários pesados (`$CODEBIT_SCRATCH` = `/tmp/codebit-scratch/<taskId>`):** arquivos `.blend`, scripts descartáveis, bakes, frames de vídeo e caches ficam exclusivamente no SSD NVMe efêmero da VM — **nunca** vão para o Google Drive.
+- **Limpeza automática garantida:**
+  1. Os agentes recebem diretriz automática (`ephemeralVmNotes`) para criar intermediários em `$CODEBIT_SCRATCH`, entregar apenas o produto final em `$CODEBIT_DELIVERABLES` (ou Git) e apagar os intermediários pesados ao concluir (sem acionar `DeleteGuard`);
+  2. O Codebit apaga automaticamente `$CODEBIT_SCRATCH/<taskId>` ao arquivar, excluir a tarefa ou via `task.cleanScratch`;
+  3. O `watchdog.sh` limpa scratches ociosos se o disco local passar de 80%, e o `stop.sh` zera `/tmp/codebit-scratch` ao encerrar a VM.
 
 ---
 

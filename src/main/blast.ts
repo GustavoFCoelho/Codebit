@@ -507,9 +507,12 @@ const scratch = new Set([
   "node_modules",
 ]);
 function temporary(path: string, cwd: string) {
-  const roots = [tmpdir(), process.env.TEMP, process.env.TMP].filter(
-    (r): r is string => !!r,
-  );
+  const roots = [
+    tmpdir(),
+    process.env.TEMP,
+    process.env.TMP,
+    process.env.CODEBIT_SCRATCH_ROOT,
+  ].filter((r): r is string => !!r);
   // A task that works inside the system temp folder owns what is there.
   const inTemp = (p: string) =>
     roots.some((root) => within(root, p) || relative(root, p) === "");

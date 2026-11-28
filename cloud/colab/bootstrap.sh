@@ -10,13 +10,15 @@ CODEBIT_REPO="${CODEBIT_REPO:-https://github.com/GustavoFCoelho/Codebit.git}"
 CODEBIT_BRANCH="${CODEBIT_BRANCH:-main}"
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
 LOCAL_DATA="${CODEBIT_DATA_DIR:-/tmp/codebit-data}"
+SCRATCH_ROOT="${CODEBIT_SCRATCH_ROOT:-/tmp/codebit-scratch}"
+DELIVERABLES_DIR="${CODEBIT_DELIVERABLES_DIR:-$DRIVE_ROOT/deliverables}"
 WORKSPACE_DIR="${CODEBIT_WORKSPACE_DIR:-/content/workspace}"
 SERVER_PORT="${CODEBIT_SERVER_PORT:-4789}"
 TS_HOSTNAME="${CODEBIT_TS_HOSTNAME:-codebit-colab}"
 IDLE_MINUTES="${CODEBIT_IDLE_MINUTES:-25}"
 VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
 
-mkdir -p "$DRIVE_ROOT"/{data,vault,workspace,cache} "$LOCAL_DATA" "$WORKSPACE_DIR"
+mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} "$LOCAL_DATA" "$SCRATCH_ROOT" "$WORKSPACE_DIR"
 
 echo "=== [1/7] Hardware detectado ==="
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null || echo "Sem GPU NVIDIA detectada (modo CPU)."
@@ -96,10 +98,9 @@ if [ ! -d node_modules ]; then
 fi
 npm run build >/dev/null
 
-# Link do workspace persistente no Google Drive (projetos sincronizados)
-if [ ! -L "$WORKSPACE_DIR/drive" ]; then
-  ln -sfn "$DRIVE_ROOT/workspace" "$WORKSPACE_DIR/drive"
-fi
+# Workspace local efêmero (SSD NVMe) + atalho exclusivo para entregas finais no Drive
+ln -sfn "$DELIVERABLES_DIR" "$WORKSPACE_DIR/deliverables"
+ln -sfn "$DELIVERABLES_DIR" /content/deliverables
 
 # Restaurar estado do Codebit do Drive -> SSD local (evita WAL lock sobre FUSE)
 if [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
@@ -155,6 +156,9 @@ fi
 
 export CODEBIT_DATA_DIR="$LOCAL_DATA"
 export CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR"
+export CODEBIT_EPHEMERAL_VM="1"
+export CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT"
+export CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_DIR"
 export CODEBIT_SERVER_HOST="127.0.0.1"
 export CODEBIT_SERVER_PORT="$SERVER_PORT"
 export CODEBIT_STOP_SCRIPT="$APP_DIR/cloud/colab/stop.sh"
