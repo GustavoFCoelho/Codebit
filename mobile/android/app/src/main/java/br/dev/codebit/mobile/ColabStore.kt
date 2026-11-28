@@ -88,10 +88,16 @@ class ColabStore(context: Context) {
 
     fun importAutonomousBundle(raw: String): ColabBootConfig {
         val trimmed = raw.trim()
-        val prefix = "codebit-colab://v1/"
-        require(trimmed.startsWith(prefix)) { "Formato de pareamento inválido." }
-        val encoded = trimmed.removePrefix(prefix)
-        val gzBytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val match = Regex("codebit-colab://v1/([A-Za-z0-9_\\-+/=\\s]+)").find(trimmed)
+            ?: throw IllegalArgumentException("Formato de pareamento inválido.")
+        val encoded = match.groupValues[1].replace(Regex("\\s+"), "")
+        val normalized = encoded.replace('-', '+').replace('_', '/')
+        val padded = when (normalized.length % 4) {
+            2 -> "$normalized=="
+            3 -> "$normalized="
+            else -> normalized
+        }
+        val gzBytes = Base64.decode(padded, Base64.DEFAULT)
         val jsonStr = GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).use {
             it.readText()
         }
@@ -116,6 +122,6 @@ class ColabStore(context: Context) {
 
     companion object {
         fun isAutonomousBundle(raw: String): Boolean =
-            raw.trim().startsWith("codebit-colab://v1/")
+            raw.contains("codebit-colab://v1/")
     }
 }

@@ -484,6 +484,32 @@
                         android:visibility="gone">
 
                         <EditText
+                            android:id="@+id/inputMobileBundle"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:hint="Colar código copiado do PC (codebit-colab://v1/...)"
+                            android:inputType="textNoSuggestions"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:textColor="@color/cb_text"
+                            android:textColorHint="@color/cb_muted"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/btnImportMobileBundle"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:gravity="center"
+                            android:text="Importar código colado"
+                            android:textColor="@color/cb_green"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <EditText
                             android:id="@+id/inputMobileTsKey"
                             android:layout_width="match_parent"
                             android:layout_height="40dp"

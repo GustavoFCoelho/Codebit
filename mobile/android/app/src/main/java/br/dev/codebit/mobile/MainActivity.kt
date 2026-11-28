@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inputColabAuthCode: EditText
     private lateinit var colabSecretsStatus: TextView
     private lateinit var colabManualSecretsForm: LinearLayout
+    private lateinit var inputMobileBundle: EditText
     private lateinit var inputMobileTsKey: EditText
     private lateinit var inputMobileVaultPass: EditText
     private lateinit var inputMobileRclone: EditText
@@ -155,9 +156,9 @@ class MainActivity : AppCompatActivity() {
 
         versionLabel.text = "Codebit APK v${BuildConfig.VERSION_NAME} (build #${BuildConfig.VERSION_CODE} · ${BuildConfig.GIT_SHA})"
 
-        val shared = intent?.getStringExtra(Intent.EXTRA_TEXT)
-        if (!shared.isNullOrBlank() && (ColabStore.isAutonomousBundle(shared) || ServerStore.parsePairingText(shared) != null)) {
-            handleIncomingPairingText(shared)
+        val incoming = intent?.dataString ?: intent?.getStringExtra(Intent.EXTRA_TEXT)
+        if (!incoming.isNullOrBlank() && (ColabStore.isAutonomousBundle(incoming) || ServerStore.parsePairingText(incoming) != null)) {
+            handleIncomingPairingText(incoming)
         } else {
             val active = store.active()
             if (active != null) {
@@ -172,9 +173,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!shared.isNullOrBlank() && (ColabStore.isAutonomousBundle(shared) || ServerStore.parsePairingText(shared) != null)) {
-            handleIncomingPairingText(shared)
+        val incoming = intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (!incoming.isNullOrBlank() && (ColabStore.isAutonomousBundle(incoming) || ServerStore.parsePairingText(incoming) != null)) {
+            handleIncomingPairingText(incoming)
         }
     }
 
@@ -209,6 +210,7 @@ class MainActivity : AppCompatActivity() {
         inputColabAuthCode = findViewById(R.id.inputColabAuthCode)
         colabSecretsStatus = findViewById(R.id.colabSecretsStatus)
         colabManualSecretsForm = findViewById(R.id.colabManualSecretsForm)
+        inputMobileBundle = findViewById(R.id.inputMobileBundle)
         inputMobileTsKey = findViewById(R.id.inputMobileTsKey)
         inputMobileVaultPass = findViewById(R.id.inputMobileVaultPass)
         inputMobileRclone = findViewById(R.id.inputMobileRclone)
@@ -417,6 +419,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnToggleManualSecrets).setOnClickListener {
             colabManualSecretsForm.visibility =
                 if (colabManualSecretsForm.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        findViewById<View>(R.id.btnImportMobileBundle).setOnClickListener {
+            val raw = inputMobileBundle.text.toString().trim()
+            if (raw.isBlank()) {
+                showColabFeedback("Cole o código copiado da aba Autônomo no APK do PC.", isError = true)
+                return@setOnClickListener
+            }
+            inputMobileBundle.setText("")
+            colabManualSecretsForm.visibility = View.GONE
+            handleIncomingPairingText(raw)
         }
         findViewById<View>(R.id.btnSaveMobileSecrets).setOnClickListener {
             val cur = colabStore.loadConfig()
@@ -770,13 +782,23 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingPairingText(raw: String) {
         if (ColabStore.isAutonomousBundle(raw)) {
             try {
-                colabStore.importAutonomousBundle(raw)
-                Toast.makeText(this, "Segredos de boot autônomo importados no celular!", Toast.LENGTH_LONG).show()
+                val cfg = colabStore.importAutonomousBundle(raw)
+                val summary = listOf(
+                    if (cfg.rcloneConf.isNotBlank()) "Drive ✓" else "Drive pendente",
+                    if (cfg.tsAuthKey.isNotBlank()) "Tailscale ✓" else "Tailscale pendente",
+                    if (cfg.vaultPassphrase.isNotBlank()) "Vault ✓" else "Vault pendente"
+                ).joinToString(" · ")
+                Toast.makeText(this, "Importado! $summary", Toast.LENGTH_LONG).show()
                 openColabPanel()
-                showColabFeedback("Segredos (Drive, Tailscale e Vault) importados! Agora conecte sua conta Google Colab (1 vez) e clique em Ligar VM.", isError = false)
+                showColabFeedback("Segredos importados ($summary)! Conecte sua conta Google Colab (1 vez) e clique em Ligar VM.", isError = false)
             } catch (e: Exception) {
                 Toast.makeText(this, "Erro ao importar QR autônomo: ${e.message}", Toast.LENGTH_LONG).show()
             }
+            return
+        }
+        if (raw.trim().endsWith(".apk", ignoreCase = true)) {
+            Toast.makeText(this, "Esse QR é do instalador do APK. Use a aba 'Autônomo no APK' ou 'VM Colab direto'.", Toast.LENGTH_LONG).show()
+            checkUpdates(silent = false)
             return
         }
         val parsed = ServerStore.parsePairingText(raw)

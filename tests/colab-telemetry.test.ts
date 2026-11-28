@@ -266,7 +266,7 @@ describe("ColabService (hermetic)", () => {
       tsHostname: "codebit-colab",
       tsAuthKey: "tskey-auth-mobile-bundle",
       rcloneConf:
-        '[gdrive] type = drive scope = drive token = {"access_token":"a","refresh_token":"r"}',
+        '[gdrive] type = drive scope = drive token = {"access_token":"ya29.super-long-ephemeral-token","token_type":"Bearer","refresh_token":"1//0refresh-token-value-12345","expiry":"2026-11-28T20:00:00Z"}',
     });
 
     const bundle = service.exportMobileBundle();
@@ -279,12 +279,15 @@ describe("ColabService (hermetic)", () => {
     const decoded = JSON.parse(
       gunzipSync(Buffer.from(encoded, "base64url")).toString("utf8"),
     ) as Record<string, unknown>;
-    expect(decoded.gpu).toBe("G4");
-    expect(decoded.fallbackGpu).toBe(true);
+    // Defaults (gpu=G4, fallbackGpu=true) are omitted to keep the QR compact.
+    expect(decoded.gpu).toBeUndefined();
+    expect(decoded.fallbackGpu).toBeUndefined();
     expect(decoded.tsAuthKey).toBe("tskey-auth-mobile-bundle");
     expect(decoded.vaultPassphrase).toBe("vault-pass-123");
+    // Ephemeral access_token is stripped while refresh_token is preserved for rclone auto-refresh.
+    expect(String(decoded.rcloneConf)).not.toContain("ya29.super-long-ephemeral-token");
     expect(decoded.rcloneConf).toBe(
-      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"a","refresh_token":"r"}',
+      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"","token_type":"Bearer","refresh_token":"1//0refresh-token-value-12345","expiry":"2000-01-01T00:00:00Z"}',
     );
 
     // Public state must never expose exported secret values.

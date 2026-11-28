@@ -330,6 +330,43 @@ export function normalizeRcloneConf(raw: string): string {
   return text.trim();
 }
 
+export function compactRcloneConfForQr(raw: string): string {
+  const normalized = normalizeRcloneConf(raw);
+  if (!normalized) return "";
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !l.startsWith(";"))
+    .filter((l) => !/^[a-z0-9_]+\s*=\s*$/i.test(l));
+
+  return lines
+    .map((line) => {
+      const m = /^token\s*=\s*(\{.*\})$/i.exec(line);
+      if (!m) return line;
+      try {
+        const tok = JSON.parse(m[1]) as Record<string, unknown>;
+        if (
+          typeof tok.refresh_token === "string" &&
+          tok.refresh_token.trim().length > 10
+        ) {
+          // Strip short-lived access_token (~220 uncompressible bytes); rclone refreshes automatically via refresh_token.
+          const compactTok: Record<string, unknown> = {
+            access_token: "",
+            token_type:
+              typeof tok.token_type === "string" ? tok.token_type : "Bearer",
+            refresh_token: tok.refresh_token.trim(),
+            expiry: "2000-01-01T00:00:00Z",
+          };
+          return `token = ${JSON.stringify(compactTok)}`;
+        }
+      } catch {
+        /* Keep original token line if not standard JSON. */
+      }
+      return line;
+    })
+    .join("\n");
+}
+
 export function buildColabBootstrapPython(params: {
   repo: string;
   branch: string;
@@ -735,22 +772,25 @@ export class ColabService {
     ]).value;
     const githubToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
     const rcloneRaw = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
-    const rcloneConf = rcloneRaw ? normalizeRcloneConf(rcloneRaw) : "";
+    const rcloneConf = rcloneRaw ? compactRcloneConfForQr(rcloneRaw) : "";
 
-    const payload = JSON.stringify({
-      gpu: cfg.gpu,
-      highMem: cfg.highMem,
-      fallbackGpu: cfg.fallbackGpu,
-      repo: cfg.repo,
-      branch: cfg.branch,
-      tsHostname: cfg.tsHostname,
-      idleMinutes: cfg.idleMinutes,
-      tsAuthKey,
-      vaultPassphrase,
-      githubToken,
-      rcloneConf,
-    });
-    const encoded = gzipSync(Buffer.from(payload, "utf8")).toString("base64url");
+    // Omit default values and empty secrets so the QR stays compact and easy for phone cameras to scan.
+    const compact: Record<string, unknown> = {};
+    if (cfg.gpu !== DEFAULT_CONFIG.gpu) compact.gpu = cfg.gpu;
+    if (cfg.highMem !== DEFAULT_CONFIG.highMem) compact.highMem = cfg.highMem;
+    if (cfg.fallbackGpu !== DEFAULT_CONFIG.fallbackGpu) compact.fallbackGpu = cfg.fallbackGpu;
+    if (cfg.repo !== DEFAULT_CONFIG.repo) compact.repo = cfg.repo;
+    if (cfg.branch !== DEFAULT_CONFIG.branch) compact.branch = cfg.branch;
+    if (cfg.tsHostname !== DEFAULT_CONFIG.tsHostname) compact.tsHostname = cfg.tsHostname;
+    if (cfg.idleMinutes !== DEFAULT_CONFIG.idleMinutes) compact.idleMinutes = cfg.idleMinutes;
+    if (tsAuthKey) compact.tsAuthKey = tsAuthKey;
+    if (vaultPassphrase) compact.vaultPassphrase = vaultPassphrase;
+    if (githubToken) compact.githubToken = githubToken;
+    if (rcloneConf) compact.rcloneConf = rcloneConf;
+
+    const encoded = gzipSync(Buffer.from(JSON.stringify(compact), "utf8"), {
+      level: 9,
+    }).toString("base64url");
     return {
       uri: `codebit-colab://v1/${encoded}`,
       hasRclone: !!rcloneConf,

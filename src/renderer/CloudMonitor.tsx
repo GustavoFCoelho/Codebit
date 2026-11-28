@@ -104,7 +104,17 @@ function meterTone(percent: number): string {
   return "";
 }
 
-function QrBox({ value, label }: { value: string; label: string }) {
+function QrBox({
+  value,
+  label,
+  large,
+  onZoom,
+}: {
+  value: string;
+  label: string;
+  large?: boolean;
+  onZoom?: () => void;
+}) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     let active = true;
@@ -112,14 +122,16 @@ function QrBox({ value, label }: { value: string; label: string }) {
       setSrc("");
       return;
     }
-    void QRCode.toDataURL(value, {
-      width: 210,
-      margin: 1,
-      errorCorrectionLevel: "M",
-      color: { dark: "#111518", light: "#ffffff" },
+    void QRCode.toString(value, {
+      type: "svg",
+      margin: 3,
+      errorCorrectionLevel: value.length > 220 ? "L" : "M",
+      color: { dark: "#000000", light: "#ffffff" },
     })
-      .then((url) => {
-        if (active) setSrc(url);
+      .then((svg) => {
+        if (active) {
+          setSrc(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+        }
       })
       .catch(() => {
         if (active) setSrc("");
@@ -136,7 +148,15 @@ function QrBox({ value, label }: { value: string; label: string }) {
       </div>
     );
   }
-  return <img className="qr-image" src={src} alt={label} />;
+  return (
+    <img
+      className={`qr-image ${large ? "large" : ""} ${onZoom ? "zoomable" : ""}`}
+      src={src}
+      alt={label}
+      title={onZoom ? tr("Clique para ampliar o QR Code") : undefined}
+      onClick={onZoom}
+    />
+  );
 }
 
 export function CloudMonitor({
@@ -190,6 +210,8 @@ export function CloudMonitor({
   const [copiedKey, setCopiedKey] = useState("");
   const [qrTab, setQrTab] = useState<"vm" | "bridge" | "autonomous" | "apk">("vm");
   const [autonomousQr, setAutonomousQr] = useState("");
+  const [autonomousError, setAutonomousError] = useState("");
+  const [zoomQr, setZoomQr] = useState(false);
   const APK_RELEASE_URL =
     "https://github.com/GustavoFCoelho/Codebit/releases/download/android-latest/Codebit-Android.apk";
   const logRef = useRef<HTMLPreElement>(null);
@@ -595,12 +617,23 @@ export function CloudMonitor({
   useEffect(() => {
     if (qrTab !== "autonomous" || !desktop) return;
     let active = true;
+    setAutonomousError("");
     void api<{ uri: string }>("colab.exportMobileBundle")
       .then((res) => {
-        if (active) setAutonomousQr(res.uri);
+        if (active) {
+          setAutonomousQr(res.uri);
+          setAutonomousError("");
+        }
       })
-      .catch(() => {
-        if (active) setAutonomousQr("");
+      .catch((err: unknown) => {
+        if (active) {
+          setAutonomousQr("");
+          setAutonomousError(
+            err instanceof Error
+              ? err.message
+              : tr("Reinicie o Codebit Desktop para gerar o QR autônomo."),
+          );
+        }
       });
     return () => {
       active = false;
@@ -1672,9 +1705,14 @@ export function CloudMonitor({
                     ? tr(
                         "Ligue ou conecte-se à VM Colab para gerar o QR Code de acesso direto.",
                       )
-                    : tr(
-                        "Clique em “Ligar Ponte Mobile no PC” acima para gerar o QR Code do seu computador.",
-                      )}
+                    : qrTab === "autonomous"
+                      ? autonomousError ||
+                        tr(
+                          "Reinicie o Codebit Desktop para gerar o QR autônomo.",
+                        )
+                      : tr(
+                          "Clique em “Ligar Ponte Mobile no PC” acima para gerar o QR Code do seu computador.",
+                        )}
                 </div>
               </div>
             )}
@@ -1704,7 +1742,17 @@ export function CloudMonitor({
                 <QrBox
                   value={activeQrUrl}
                   label={tr("QR Code de pareamento mobile do Codebit")}
+                  large={qrTab === "autonomous"}
+                  onZoom={() => setZoomQr(true)}
                 />
+                <button
+                  type="button"
+                  className="quiet compact"
+                  onClick={() => setZoomQr(true)}
+                >
+                  <QrCode size={13} />
+                  {tr("Ampliar QR")}
+                </button>
                 <span className="cm-qr-caption">
                   {qrTab === "vm"
                     ? tr("Escaneie para abrir a VM Colab")
@@ -1724,6 +1772,36 @@ export function CloudMonitor({
           </div>
         </div>
       </section>
+
+      {zoomQr && activeQrUrl && (
+        <div
+          className="cm-qr-modal-backdrop"
+          onClick={() => setZoomQr(false)}
+        >
+          <div
+            className="cm-qr-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <QrBox
+              value={activeQrUrl}
+              label={tr("QR Code de pareamento mobile do Codebit")}
+              large
+            />
+            <span className="cm-qr-modal-hint">
+              {qrTab === "autonomous"
+                ? tr("Aponte a câmera do APK (⚡ VM → Importar via QR do PC) ou a câmera do celular")
+                : tr("Aponte a câmera do celular para escanear")}
+            </span>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => setZoomQr(false)}
+            >
+              {tr("Fechar")}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

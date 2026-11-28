@@ -1246,4 +1246,12 @@ export const en: Record<string, string> = {
     "Scan this QR Code once inside the APK (⚡ VM button → Import via PC QR) to transfer your boot secrets (Drive rclone, Tailscale and Vault) offline and start/stop your Colab VM directly from your phone even when your PC is off!",
   "Escaneie no APK (⚡ VM) para ligar sem PC":
     "Scan in APK (⚡ VM) to boot without PC",
+  "Clique para ampliar o QR Code": "Click to enlarge QR Code",
+  "Reinicie o Codebit Desktop para gerar o QR autônomo.":
+    "Restart Codebit Desktop to generate the autonomous QR.",
+  "Ampliar QR": "Enlarge QR",
+  "Aponte a câmera do APK (⚡ VM → Importar via QR do PC) ou a câmera do celular":
+    "Point the APK camera (⚡ VM → Import via PC QR) or your phone's camera",
+  "Aponte a câmera do celular para escanear":
+    "Point your phone's camera to scan",
 };
