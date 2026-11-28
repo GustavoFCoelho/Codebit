@@ -51,8 +51,9 @@ if ! command -v agy >/dev/null 2>&1; then
   elif [ -n "${CODEBIT_AGY_INSTALL_CMD:-}" ]; then
     eval "$CODEBIT_AGY_INSTALL_CMD"
   else
-    echo "[Aviso] Antigravity CLI (agy) não encontrado no PATH nem em $DRIVE_ROOT/cache/agy/bin/agy."
-    echo "        Defina CODEBIT_AGY_INSTALL_CMD ou instale o agy na célula de setup."
+    echo "Instalando Antigravity CLI (agy) oficial..."
+    curl -fsSL https://antigravity.google/cli/install.sh | bash || \
+      echo "[Aviso] Falha ao instalar agy automaticamente. Instale manualmente no Terminal do Colab."
   fi
 fi
 
@@ -154,7 +155,7 @@ fi
 
 export CODEBIT_DATA_DIR="$LOCAL_DATA"
 export CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR"
-export CODEBIT_SERVER_HOST="0.0.0.0"
+export CODEBIT_SERVER_HOST="127.0.0.1"
 export CODEBIT_SERVER_PORT="$SERVER_PORT"
 export CODEBIT_STOP_SCRIPT="$APP_DIR/cloud/colab/stop.sh"
 
