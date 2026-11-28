@@ -43,6 +43,20 @@ rm -f /run/codebit-vault.pass
 echo "[stop] Executando backup final (somente metadados leves) para o Google Drive..."
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
 
+# Se o Drive estiver montado via rclone FUSE, garante flush completo antes de encerrar o runtime
+DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
+if grep -q "fuse.rclone" /proc/mounts 2>/dev/null; then
+  echo "[stop] Sincronizando cache de escrita do rclone para o Google Drive..."
+  sync
+  sleep 2
+  fusermount -u "$DRIVE_ROOT" 2>/dev/null || umount "$DRIVE_ROOT" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    pgrep -f "rclone mount" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+fi
+rm -f /run/codebit-rclone.conf
+
 # Sinaliza para a célula monitora do Colab chamar runtime.unassign()
 date -Iseconds >/tmp/codebit-stop-requested
 echo "[stop] Backup concluído. Sinal de desligamento gravado em /tmp/codebit-stop-requested."
