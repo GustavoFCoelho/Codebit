@@ -1241,4 +1241,9 @@ export const en: Record<string, string> = {
   "Sem o RCLONE_CONF salvo aqui, o Google Drive não é montado na VM (e os dados salvos no Drive não aparecem). Cole seu RCLONE_CONF nos segredos de boot abaixo.":
     "Without RCLONE_CONF saved here, Google Drive is not mounted on the VM (and data saved on Drive will not appear). Paste your RCLONE_CONF in boot secrets below.",
   "Configurar agora": "Configure now",
+  "Autônomo no APK (sem PC)": "Autonomous in APK (no PC)",
+  "Escaneie este QR Code 1 vez dentro do APK (botão ⚡ VM → Importar via QR do PC) para transferir seus segredos de boot (Drive rclone, Tailscale e Vault) com segurança offline e ligar/desligar a VM Colab direto do celular mesmo com o PC desligado!":
+    "Scan this QR Code once inside the APK (⚡ VM button → Import via PC QR) to transfer your boot secrets (Drive rclone, Tailscale and Vault) offline and start/stop your Colab VM directly from your phone even when your PC is off!",
+  "Escaneie no APK (⚡ VM) para ligar sem PC":
+    "Scan in APK (⚡ VM) to boot without PC",
 };

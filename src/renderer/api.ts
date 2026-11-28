@@ -32,6 +32,7 @@ const LOCAL_ONLY_METHODS = new Set([
   "colab.startVm",
   "colab.restartService",
   "colab.stopVm",
+  "colab.exportMobileBundle",
   "mobile.info",
   "mobile.toggle",
 ]);

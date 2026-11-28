@@ -1,0 +1,121 @@
+package br.dev.codebit.mobile
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.zip.GZIPInputStream
+
+data class ColabOAuthTokens(
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAtMs: Long
+)
+
+data class ColabBootConfig(
+    val gpu: String = "G4",
+    val highMem: Boolean = false,
+    val fallbackGpu: Boolean = true,
+    val repo: String = "https://github.com/GustavoFCoelho/Codebit.git",
+    val branch: String = "main",
+    val tsHostname: String = "codebit-colab",
+    val idleMinutes: Int = 25,
+    val tsAuthKey: String = "",
+    val vaultPassphrase: String = "",
+    val githubToken: String = "",
+    val rcloneConf: String = ""
+)
+
+class ColabStore(context: Context) {
+    private val prefs = context.getSharedPreferences("codebit_colab_v1", Context.MODE_PRIVATE)
+
+    fun loadTokens(): ColabOAuthTokens? {
+        val refresh = prefs.getString("oauth_refresh", "") ?: ""
+        val access = prefs.getString("oauth_access", "") ?: ""
+        val exp = prefs.getLong("oauth_expires", 0L)
+        if (refresh.isBlank() && access.isBlank()) return null
+        return ColabOAuthTokens(access, refresh, exp)
+    }
+
+    fun saveTokens(tokens: ColabOAuthTokens) {
+        prefs.edit()
+            .putString("oauth_access", tokens.accessToken)
+            .putString("oauth_refresh", tokens.refreshToken)
+            .putLong("oauth_expires", tokens.expiresAtMs)
+            .apply()
+    }
+
+    fun clearTokens() {
+        prefs.edit()
+            .remove("oauth_access")
+            .remove("oauth_refresh")
+            .remove("oauth_expires")
+            .apply()
+    }
+
+    fun loadConfig(): ColabBootConfig {
+        return ColabBootConfig(
+            gpu = prefs.getString("gpu", "G4") ?: "G4",
+            highMem = prefs.getBoolean("high_mem", false),
+            fallbackGpu = prefs.getBoolean("fallback_gpu", true),
+            repo = prefs.getString("repo", "https://github.com/GustavoFCoelho/Codebit.git")
+                ?: "https://github.com/GustavoFCoelho/Codebit.git",
+            branch = prefs.getString("branch", "main") ?: "main",
+            tsHostname = prefs.getString("ts_hostname", "codebit-colab") ?: "codebit-colab",
+            idleMinutes = prefs.getInt("idle_minutes", 25),
+            tsAuthKey = prefs.getString("ts_auth_key", "") ?: "",
+            vaultPassphrase = prefs.getString("vault_passphrase", "") ?: "",
+            githubToken = prefs.getString("github_token", "") ?: "",
+            rcloneConf = prefs.getString("rclone_conf", "") ?: ""
+        )
+    }
+
+    fun saveConfig(cfg: ColabBootConfig) {
+        prefs.edit()
+            .putString("gpu", cfg.gpu)
+            .putBoolean("high_mem", cfg.highMem)
+            .putBoolean("fallback_gpu", cfg.fallbackGpu)
+            .putString("repo", cfg.repo)
+            .putString("branch", cfg.branch)
+            .putString("ts_hostname", cfg.tsHostname)
+            .putInt("idle_minutes", cfg.idleMinutes)
+            .putString("ts_auth_key", cfg.tsAuthKey)
+            .putString("vault_passphrase", cfg.vaultPassphrase)
+            .putString("github_token", cfg.githubToken)
+            .putString("rclone_conf", cfg.rcloneConf)
+            .apply()
+    }
+
+    fun importAutonomousBundle(raw: String): ColabBootConfig {
+        val trimmed = raw.trim()
+        val prefix = "codebit-colab://v1/"
+        require(trimmed.startsWith(prefix)) { "Formato de pareamento inválido." }
+        val encoded = trimmed.removePrefix(prefix)
+        val gzBytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val jsonStr = GZIPInputStream(ByteArrayInputStream(gzBytes)).bufferedReader(Charsets.UTF_8).use {
+            it.readText()
+        }
+        val obj = JSONObject(jsonStr)
+        val cur = loadConfig()
+        val next = ColabBootConfig(
+            gpu = obj.optString("gpu").ifBlank { cur.gpu },
+            highMem = if (obj.has("highMem")) obj.optBoolean("highMem") else cur.highMem,
+            fallbackGpu = if (obj.has("fallbackGpu")) obj.optBoolean("fallbackGpu") else cur.fallbackGpu,
+            repo = obj.optString("repo").ifBlank { cur.repo },
+            branch = obj.optString("branch").ifBlank { cur.branch },
+            tsHostname = obj.optString("tsHostname").ifBlank { cur.tsHostname },
+            idleMinutes = if (obj.has("idleMinutes")) obj.optInt("idleMinutes", cur.idleMinutes) else cur.idleMinutes,
+            tsAuthKey = obj.optString("tsAuthKey").ifBlank { cur.tsAuthKey },
+            vaultPassphrase = obj.optString("vaultPassphrase").ifBlank { cur.vaultPassphrase },
+            githubToken = obj.optString("githubToken").ifBlank { cur.githubToken },
+            rcloneConf = obj.optString("rcloneConf").ifBlank { cur.rcloneConf }
+        )
+        saveConfig(next)
+        return next
+    }
+
+    companion object {
+        fun isAutonomousBundle(raw: String): Boolean =
+            raw.trim().startsWith("codebit-colab://v1/")
+    }
+}

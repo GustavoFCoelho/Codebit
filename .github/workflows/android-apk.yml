@@ -71,6 +71,8 @@ jobs:
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          COLAB_OAUTH_CLIENT_ID: ${{ secrets.COLAB_OAUTH_CLIENT_ID }}
+          COLAB_OAUTH_CLIENT_SECRET: ${{ secrets.COLAB_OAUTH_CLIENT_SECRET }}
         run: |
           gradle --no-daemon assembleRelease
 

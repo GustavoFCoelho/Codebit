@@ -34,6 +34,20 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/btnColabVm"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_btn_primary"
+            android:gravity="center"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:text="⚡ VM"
+            android:textColor="@color/cb_bg"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/btnReload"
             android:layout_width="34dp"
             android:layout_height="30dp"
@@ -180,21 +194,32 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Verifique se o Tailscale está ativo no celular e se a VM Colab ou a Ponte do PC está ligada."
+                    android:text="Verifique se o Tailscale está ativo no celular e se a VM Colab está ligada."
                     android:textColor="@color/cb_muted"
                     android:textSize="13sp" />
 
                 <TextView
-                    android:id="@+id/btnRetry"
+                    android:id="@+id/btnOpenColabFromOffline"
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="44dp"
                     android:layout_marginTop="16dp"
                     android:background="@drawable/bg_btn_primary"
                     android:gravity="center"
-                    android:text="Tentar novamente"
+                    android:text="⚡ Ligar VM Colab direto do celular"
                     android:textColor="@color/cb_bg"
                     android:textSize="14sp"
                     android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnRetry"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_btn_quiet"
+                    android:gravity="center"
+                    android:text="Tentar novamente"
+                    android:textColor="@color/cb_text"
+                    android:textSize="13.5sp" />
 
                 <TextView
                     android:id="@+id/btnSwitchOther"
@@ -220,6 +245,416 @@
                     android:textSize="13.5sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Native Autonomous Colab VM Controller overlay -->
+        <ScrollView
+            android:id="@+id/colabOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/cb_bg"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="⚡ Colab VM (Direto)"
+                        android:textColor="@color/cb_text"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnColabRefresh"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_btn_quiet"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="↻ CU"
+                        android:textColor="@color/cb_text"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnCloseColab"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_btn_quiet"
+                        android:gravity="center"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:text="Fechar"
+                        android:textColor="@color/cb_text"
+                        android:textSize="12.5sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Liga, reinicia e desliga sua VM Google Colab direto do celular — funciona mesmo com o PC desligado."
+                    android:textColor="@color/cb_muted"
+                    android:textSize="12.5sp" />
+
+                <!-- Compute Units summary card -->
+                <LinearLayout
+                    android:id="@+id/colabCuCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/colabCuTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Compute Units: --"
+                        android:textColor="@color/cb_green"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/colabCuSub"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Taxa: -- CU/h · VMs ativas: 0"
+                        android:textColor="@color/cb_muted"
+                        android:textSize="12.5sp" />
+                </LinearLayout>
+
+                <!-- Feedback banner -->
+                <TextView
+                    android:id="@+id/colabFeedback"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_card"
+                    android:padding="12dp"
+                    android:textColor="@color/cb_text"
+                    android:textSize="12.5sp"
+                    android:visibility="gone" />
+
+                <!-- Google OAuth Card (shown when not signed in) -->
+                <LinearLayout
+                    android:id="@+id/colabAuthCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="1. Conectar conta Google Colab (1 vez)"
+                        android:textColor="@color/cb_text"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Abre o login oficial do Google no navegador do celular. Copie o código exibido e cole abaixo."
+                        android:textColor="@color/cb_muted"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/btnColabOpenOAuth"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_primary"
+                        android:gravity="center"
+                        android:text="Abrir login Google Colab"
+                        android:textColor="@color/cb_bg"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/inputColabAuthCode"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_quiet"
+                        android:hint="Cole o código de autorização aqui…"
+                        android:inputType="text"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textColor="@color/cb_text"
+                        android:textColorHint="@color/cb_muted"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/btnColabConfirmCode"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_quiet"
+                        android:gravity="center"
+                        android:text="Confirmar código"
+                        android:textColor="@color/cb_green"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Boot Secrets Sync Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Segredos de boot no celular"
+                        android:textColor="@color/cb_text"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/colabSecretsStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Drive rclone: pendente · Tailscale: pendente · Vault CLIs: pendente"
+                        android:textColor="@color/cb_muted"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnScanAutonomousQr"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:gravity="center"
+                            android:text="Importar via QR do PC"
+                            android:textColor="@color/cb_green"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnToggleManualSecrets"
+                            android:layout_width="wrap_content"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:text="Editar"
+                            android:textColor="@color/cb_text"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/colabManualSecretsForm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <EditText
+                            android:id="@+id/inputMobileTsKey"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:hint="TS_AUTHKEY (tskey-auth-...)"
+                            android:inputType="textPassword"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:textColor="@color/cb_text"
+                            android:textColorHint="@color/cb_muted"
+                            android:textSize="12.5sp" />
+
+                        <EditText
+                            android:id="@+id/inputMobileVaultPass"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:hint="CODEBIT_VAULT_PASSPHRASE"
+                            android:inputType="textPassword"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:textColor="@color/cb_text"
+                            android:textColorHint="@color/cb_muted"
+                            android:textSize="12.5sp" />
+
+                        <EditText
+                            android:id="@+id/inputMobileRclone"
+                            android:layout_width="match_parent"
+                            android:layout_height="76dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_quiet"
+                            android:gravity="top|start"
+                            android:hint="RCLONE_CONF ([gdrive]...)"
+                            android:inputType="textMultiLine"
+                            android:padding="10dp"
+                            android:textColor="@color/cb_text"
+                            android:textColorHint="@color/cb_muted"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/btnSaveMobileSecrets"
+                            android:layout_width="match_parent"
+                            android:layout_height="38dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_primary"
+                            android:gravity="center"
+                            android:text="Salvar segredos no celular"
+                            android:textColor="@color/cb_bg"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- GPU Selection & 1-Tap Boot Card (shown when authenticated) -->
+                <LinearLayout
+                    android:id="@+id/colabControlsCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="GPU preferida"
+                        android:textColor="@color/cb_text"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/gpuRow1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal" />
+
+                    <LinearLayout
+                        android:id="@+id/gpuRow2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal" />
+
+                    <CheckBox
+                        android:id="@+id/checkFallbackVram"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:buttonTint="@color/cb_green"
+                        android:checked="true"
+                        android:text="Fallback por VRAM (G4 → A100 → H100 → L4 → T4)"
+                        android:textColor="@color/cb_text"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnMobileStartVm"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_primary"
+                        android:gravity="center"
+                        android:text="▶ Ligar VM (G4)"
+                        android:textColor="@color/cb_bg"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <!-- Active sessions list -->
+                    <TextView
+                        android:id="@+id/colabActiveSessionsLabel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="VMS ATIVAS NA SUA CONTA"
+                        android:textColor="@color/cb_muted"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/colabActiveSessionsList"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/btnColabSignOut"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="end"
+                        android:layout_marginTop="10dp"
+                        android:padding="4dp"
+                        android:text="Trocar conta Google Colab"
+                        android:textColor="@color/cb_muted"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <!-- Live Boot Log -->
+                <LinearLayout
+                    android:id="@+id/colabLogCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="12dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="LOG AO VIVO"
+                        android:textColor="@color/cb_muted"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/colabLogText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:fontFamily="monospace"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
 
         <!-- Native Server & Pairing Manager overlay -->
         <ScrollView
@@ -269,9 +704,21 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Conecte-se à sua VM Colab ou à Ponte do PC via Tailscale. A interface atualiza automaticamente com o servidor."
+                    android:text="Ligue sua VM Colab diretamente pelo celular ou conecte-se a um servidor via Tailscale."
                     android:textColor="@color/cb_muted"
                     android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/btnOpenColabFromManager"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:text="⚡ Ligar / Controlar VM Colab (sem PC)"
+                    android:textColor="@color/cb_bg"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
 
                 <!-- Saved Servers List -->
                 <TextView
@@ -304,7 +751,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Adicionar servidor"
+                        android:text="Adicionar servidor ou importar QR"
                         android:textColor="@color/cb_text"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -312,12 +759,12 @@
                     <TextView
                         android:id="@+id/btnScanQr"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="42dp"
                         android:layout_marginTop="12dp"
-                        android:background="@drawable/bg_btn_primary"
+                        android:background="@drawable/bg_btn_quiet"
                         android:gravity="center"
                         android:text="Escanear QR Code do Codebit"
-                        android:textColor="@color/cb_bg"
+                        android:textColor="@color/cb_green"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 

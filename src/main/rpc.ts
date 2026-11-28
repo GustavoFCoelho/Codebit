@@ -93,6 +93,7 @@ export const rpcMethods = new Set([
   "colab.startVm",
   "colab.restartService",
   "colab.stopVm",
+  "colab.exportMobileBundle",
   "mobile.info",
   "mobile.toggle",
   "workspace.browse",
@@ -741,6 +742,13 @@ export function createRpcHandler(ctx: RpcContext) {
           })
           .parse(args ?? {});
         return ctx.colab.stopVm(a.sessionName);
+      }
+      case "colab.exportMobileBundle": {
+        if (!ctx.colab)
+          throw new Error(
+            "Exportação de QR autônomo só está disponível no Codebit Desktop.",
+          );
+        return ctx.colab.exportMobileBundle();
       }
       case "mobile.info": {
         const mb = ctx.mobileBridge?.();

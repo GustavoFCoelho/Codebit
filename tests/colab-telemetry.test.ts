@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { Store } from "../src/main/store";
 import { createFileCrypto } from "../src/main/platform";
 import {
@@ -244,6 +245,53 @@ describe("ColabService (hermetic)", () => {
     expect(calls.some((a) => a.includes("exec"))).toBe(true);
     expect(calls.some((a) => a.includes("new"))).toBe(false);
     expect(calls.some((a) => a.includes("stop"))).toBe(false);
+    store.close();
+  });
+
+  it("exports an autonomous mobile QR bundle with normalized rclone config and secrets", () => {
+    const dir = tempDir();
+    const store = new Store(dir);
+    const crypto = createFileCrypto(join(dir, "master.key"));
+    const service = new ColabService({
+      store,
+      crypto,
+      emit: () => {},
+      secretFallback: (name) =>
+        name === "CODEBIT_VAULT_PASSPHRASE" ? "vault-pass-123" : undefined,
+    });
+
+    service.saveConfig({
+      gpu: "G4",
+      fallbackGpu: true,
+      tsHostname: "codebit-colab",
+      tsAuthKey: "tskey-auth-mobile-bundle",
+      rcloneConf:
+        '[gdrive] type = drive scope = drive token = {"access_token":"a","refresh_token":"r"}',
+    });
+
+    const bundle = service.exportMobileBundle();
+    expect(bundle.uri.startsWith("codebit-colab://v1/")).toBe(true);
+    expect(bundle.hasRclone).toBe(true);
+    expect(bundle.hasTailscale).toBe(true);
+    expect(bundle.hasVault).toBe(true);
+
+    const encoded = bundle.uri.slice("codebit-colab://v1/".length);
+    const decoded = JSON.parse(
+      gunzipSync(Buffer.from(encoded, "base64url")).toString("utf8"),
+    ) as Record<string, unknown>;
+    expect(decoded.gpu).toBe("G4");
+    expect(decoded.fallbackGpu).toBe(true);
+    expect(decoded.tsAuthKey).toBe("tskey-auth-mobile-bundle");
+    expect(decoded.vaultPassphrase).toBe("vault-pass-123");
+    expect(decoded.rcloneConf).toBe(
+      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"a","refresh_token":"r"}',
+    );
+
+    // Public state must never expose exported secret values.
+    const stJson = JSON.stringify(service.state());
+    expect(stJson).not.toContain("tskey-auth-mobile-bundle");
+    expect(stJson).not.toContain("vault-pass-123");
+    expect(stJson).not.toContain("refresh_token");
     store.close();
   });
 });

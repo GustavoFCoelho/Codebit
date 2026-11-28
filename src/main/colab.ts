@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { Store } from "./store";
 import type { CryptoBox } from "./platform";
 import type {
@@ -721,6 +722,41 @@ export class ColabService {
     }
     this.broadcast();
     return this.state();
+  }
+
+  // Exports a compact gzip+base64url QR bundle so the Android APK can import
+  // boot secrets (Drive rclone, Tailscale key, CLI vault passphrase) in 1 scan
+  // and boot/stop Colab VMs autonomously even when the PC is off.
+  exportMobileBundle(): { uri: string; hasRclone: boolean; hasTailscale: boolean; hasVault: boolean } {
+    const cfg = this.storedConfig();
+    const tsAuthKey = this.resolveTailscaleAuthKey().value;
+    const vaultPassphrase = this.resolveSecret("vaultPassphrase", [
+      "CODEBIT_VAULT_PASSPHRASE",
+    ]).value;
+    const githubToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
+    const rcloneRaw = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+    const rcloneConf = rcloneRaw ? normalizeRcloneConf(rcloneRaw) : "";
+
+    const payload = JSON.stringify({
+      gpu: cfg.gpu,
+      highMem: cfg.highMem,
+      fallbackGpu: cfg.fallbackGpu,
+      repo: cfg.repo,
+      branch: cfg.branch,
+      tsHostname: cfg.tsHostname,
+      idleMinutes: cfg.idleMinutes,
+      tsAuthKey,
+      vaultPassphrase,
+      githubToken,
+      rcloneConf,
+    });
+    const encoded = gzipSync(Buffer.from(payload, "utf8")).toString("base64url");
+    return {
+      uri: `codebit-colab://v1/${encoded}`,
+      hasRclone: !!rcloneConf,
+      hasTailscale: !!tsAuthKey,
+      hasVault: !!vaultPassphrase,
+    };
   }
 
   async refresh(): Promise<ColabState> {

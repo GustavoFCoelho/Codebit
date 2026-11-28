@@ -19,6 +19,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -27,16 +28,21 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var store: ServerStore
+    private lateinit var colabStore: ColabStore
+    private lateinit var colabClient: ColabClient
+
     private lateinit var webView: WebView
     private lateinit var topBar: LinearLayout
     private lateinit var serverChip: TextView
@@ -58,10 +64,36 @@ class MainActivity : AppCompatActivity() {
     private lateinit var updateText: TextView
     private lateinit var btnInstallUpdate: TextView
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    // Autonomous Colab VM controls
+    private lateinit var colabOverlay: ScrollView
+    private lateinit var colabCuCard: LinearLayout
+    private lateinit var colabCuTitle: TextView
+    private lateinit var colabCuSub: TextView
+    private lateinit var colabFeedback: TextView
+    private lateinit var colabAuthCard: LinearLayout
+    private lateinit var inputColabAuthCode: EditText
+    private lateinit var colabSecretsStatus: TextView
+    private lateinit var colabManualSecretsForm: LinearLayout
+    private lateinit var inputMobileTsKey: EditText
+    private lateinit var inputMobileVaultPass: EditText
+    private lateinit var inputMobileRclone: EditText
+    private lateinit var colabControlsCard: LinearLayout
+    private lateinit var gpuRow1: LinearLayout
+    private lateinit var gpuRow2: LinearLayout
+    private lateinit var checkFallbackVram: CheckBox
+    private lateinit var btnMobileStartVm: TextView
+    private lateinit var colabActiveSessionsLabel: TextView
+    private lateinit var colabActiveSessionsList: LinearLayout
+    private lateinit var colabLogCard: LinearLayout
+    private lateinit var colabLogText: TextView
+
+    private val ioExecutor = Executors.newCachedThreadPool()
     private var pendingUpdate: ApkReleaseInfo? = null
     private var pendingInstallFile: File? = null
     private var downloadingUpdate = false
+    private var colabBusy = false
+    private var selectedGpu = "G4"
+    private val logLines = ArrayDeque<String>()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -111,15 +143,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         store = ServerStore(this)
+        colabStore = ColabStore(this)
+        colabClient = ColabClient(colabStore)
+        selectedGpu = colabStore.loadConfig().gpu
+
         bindViews()
         setupWebView()
         setupListeners()
         setupBackHandler()
+        renderGpuChips()
 
         versionLabel.text = "Codebit APK v${BuildConfig.VERSION_NAME} (build #${BuildConfig.VERSION_CODE} · ${BuildConfig.GIT_SHA})"
 
         val shared = intent?.getStringExtra(Intent.EXTRA_TEXT)
-        if (!shared.isNullOrBlank() && ServerStore.parsePairingText(shared) != null) {
+        if (!shared.isNullOrBlank() && (ColabStore.isAutonomousBundle(shared) || ServerStore.parsePairingText(shared) != null)) {
             handleIncomingPairingText(shared)
         } else {
             val active = store.active()
@@ -136,7 +173,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!shared.isNullOrBlank() && ServerStore.parsePairingText(shared) != null) {
+        if (!shared.isNullOrBlank() && (ColabStore.isAutonomousBundle(shared) || ServerStore.parsePairingText(shared) != null)) {
             handleIncomingPairingText(shared)
         }
     }
@@ -162,6 +199,28 @@ class MainActivity : AppCompatActivity() {
         updateBanner = findViewById(R.id.updateBanner)
         updateText = findViewById(R.id.updateText)
         btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
+
+        colabOverlay = findViewById(R.id.colabOverlay)
+        colabCuCard = findViewById(R.id.colabCuCard)
+        colabCuTitle = findViewById(R.id.colabCuTitle)
+        colabCuSub = findViewById(R.id.colabCuSub)
+        colabFeedback = findViewById(R.id.colabFeedback)
+        colabAuthCard = findViewById(R.id.colabAuthCard)
+        inputColabAuthCode = findViewById(R.id.inputColabAuthCode)
+        colabSecretsStatus = findViewById(R.id.colabSecretsStatus)
+        colabManualSecretsForm = findViewById(R.id.colabManualSecretsForm)
+        inputMobileTsKey = findViewById(R.id.inputMobileTsKey)
+        inputMobileVaultPass = findViewById(R.id.inputMobileVaultPass)
+        inputMobileRclone = findViewById(R.id.inputMobileRclone)
+        colabControlsCard = findViewById(R.id.colabControlsCard)
+        gpuRow1 = findViewById(R.id.gpuRow1)
+        gpuRow2 = findViewById(R.id.gpuRow2)
+        checkFallbackVram = findViewById(R.id.checkFallbackVram)
+        btnMobileStartVm = findViewById(R.id.btnMobileStartVm)
+        colabActiveSessionsLabel = findViewById(R.id.colabActiveSessionsLabel)
+        colabActiveSessionsList = findViewById(R.id.colabActiveSessionsList)
+        colabLogCard = findViewById(R.id.colabLogCard)
+        colabLogText = findViewById(R.id.colabLogText)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -275,6 +334,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         serverChip.setOnClickListener { openServerManager(allowClose = store.active() != null) }
+        findViewById<View>(R.id.btnColabVm).setOnClickListener { openColabPanel() }
+        findViewById<View>(R.id.btnOpenColabFromOffline).setOnClickListener { openColabPanel() }
+        findViewById<View>(R.id.btnOpenColabFromManager).setOnClickListener { openColabPanel() }
+        findViewById<View>(R.id.btnCloseColab).setOnClickListener {
+            colabOverlay.visibility = View.GONE
+            if (store.active() == null) openServerManager(allowClose = false)
+        }
+        findViewById<View>(R.id.btnColabRefresh).setOnClickListener { refreshColabStatus() }
+
         findViewById<View>(R.id.btnReload).setOnClickListener {
             val active = store.active()
             if (active != null) {
@@ -307,12 +375,79 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnSaveServer).setOnClickListener { saveManualServer() }
         findViewById<View>(R.id.btnCheckUpdate).setOnClickListener { checkUpdates(silent = false) }
         btnInstallUpdate.setOnClickListener { startDownloadAndInstall() }
+
+        // Autonomous Colab actions
+        findViewById<View>(R.id.btnColabOpenOAuth).setOnClickListener {
+            try {
+                val url = colabClient.buildAuthorizeUrl()
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                showColabFeedback("Faça login no navegador, copie o código exibido pelo Google e cole abaixo.", isError = false)
+            } catch (e: Exception) {
+                showColabFeedback(e.message ?: "Erro ao abrir OAuth.", isError = true)
+            }
+        }
+        findViewById<View>(R.id.btnColabConfirmCode).setOnClickListener {
+            val code = inputColabAuthCode.text.toString().trim()
+            if (code.isBlank()) {
+                showColabFeedback("Cole o código de autorização exibido pelo Google.", isError = true)
+                return@setOnClickListener
+            }
+            if (colabBusy) return@setOnClickListener
+            colabBusy = true
+            showColabFeedback("Validando código no Google Colab…", isError = false)
+            ioExecutor.execute {
+                try {
+                    colabClient.exchangeAuthCode(code)
+                    runOnUiThread {
+                        colabBusy = false
+                        inputColabAuthCode.setText("")
+                        showColabFeedback("Conta Google Colab conectada no celular!", isError = false)
+                        syncColabUi()
+                        refreshColabStatus()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        colabBusy = false
+                        showColabFeedback(e.message ?: "Falha ao autenticar.", isError = true)
+                    }
+                }
+            }
+        }
+        findViewById<View>(R.id.btnScanAutonomousQr).setOnClickListener { launchQrScanner() }
+        findViewById<View>(R.id.btnToggleManualSecrets).setOnClickListener {
+            colabManualSecretsForm.visibility =
+                if (colabManualSecretsForm.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        findViewById<View>(R.id.btnSaveMobileSecrets).setOnClickListener {
+            val cur = colabStore.loadConfig()
+            val next = cur.copy(
+                tsAuthKey = inputMobileTsKey.text.toString().trim().ifBlank { cur.tsAuthKey },
+                vaultPassphrase = inputMobileVaultPass.text.toString().trim().ifBlank { cur.vaultPassphrase },
+                rcloneConf = inputMobileRclone.text.toString().trim().ifBlank { cur.rcloneConf }
+            )
+            colabStore.saveConfig(next)
+            inputMobileTsKey.setText("")
+            inputMobileVaultPass.setText("")
+            inputMobileRclone.setText("")
+            colabManualSecretsForm.visibility = View.GONE
+            syncColabUi()
+            showColabFeedback("Segredos de boot salvos no celular!", isError = false)
+        }
+        btnMobileStartVm.setOnClickListener { startColabVmFromPhone() }
+        findViewById<View>(R.id.btnColabSignOut).setOnClickListener {
+            colabStore.clearTokens()
+            colabCuCard.visibility = View.GONE
+            syncColabUi()
+            showColabFeedback("Conta desconectada. Faça login novamente quando quiser.", isError = false)
+        }
     }
 
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (serverManagerOverlay.visibility == View.VISIBLE && store.active() != null) {
+                if (colabOverlay.visibility == View.VISIBLE && !colabBusy) {
+                    colabOverlay.visibility = View.GONE
+                } else if (serverManagerOverlay.visibility == View.VISIBLE && store.active() != null) {
                     serverManagerOverlay.visibility = View.GONE
                 } else if (webView.canGoBack()) {
                     webView.goBack()
@@ -322,6 +457,304 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    private fun openColabPanel() {
+        serverManagerOverlay.visibility = View.GONE
+        colabOverlay.visibility = View.VISIBLE
+        syncColabUi()
+        if (colabClient.isAuthenticated()) {
+            refreshColabStatus()
+        }
+    }
+
+    private fun syncColabUi() {
+        val authed = colabClient.isAuthenticated()
+        val cfg = colabStore.loadConfig()
+        selectedGpu = cfg.gpu
+        checkFallbackVram.isChecked = cfg.fallbackGpu
+
+        colabAuthCard.visibility = if (authed) View.GONE else View.VISIBLE
+        colabControlsCard.visibility = if (authed) View.VISIBLE else View.GONE
+
+        val rcloneOk = if (cfg.rcloneConf.isNotBlank()) "OK ✓" else "pendente"
+        val tsOk = if (cfg.tsAuthKey.isNotBlank()) "OK ✓" else "pendente"
+        val vaultOk = if (cfg.vaultPassphrase.isNotBlank()) "OK ✓" else "pendente"
+        colabSecretsStatus.text = "Drive rclone: $rcloneOk · Tailscale: $tsOk · Vault CLIs: $vaultOk"
+
+        renderGpuChips()
+        btnMobileStartVm.text = if (colabBusy) "Ligando VM…" else "▶ Ligar VM ($selectedGpu)"
+        btnMobileStartVm.isEnabled = !colabBusy
+        btnMobileStartVm.alpha = if (colabBusy) 0.6f else 1f
+    }
+
+    private fun renderGpuChips() {
+        gpuRow1.removeAllViews()
+        gpuRow2.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val row1 = listOf("G4" to "G4 96GB", "A100" to "A100 80GB", "H100" to "H100 80GB")
+        val row2 = listOf("L4" to "L4 24GB", "T4" to "T4 16GB", "CPU" to "CPU")
+
+        fun populate(container: LinearLayout, items: List<Pair<String, String>>) {
+            items.forEachIndexed { idx, (id, label) ->
+                val active = selectedGpu == id
+                val chip = TextView(this).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    textSize = 12f
+                    background = ContextCompat.getDrawable(
+                        this@MainActivity,
+                        if (active) R.drawable.bg_btn_primary else R.drawable.bg_btn_quiet
+                    )
+                    setTextColor(
+                        ContextCompat.getColor(
+                            this@MainActivity,
+                            if (active) R.color.cb_bg else R.color.cb_text
+                        )
+                    )
+                    val lp = LinearLayout.LayoutParams(0, (36 * dp).toInt(), 1f)
+                    if (idx > 0) lp.marginStart = (6 * dp).toInt()
+                    layoutParams = lp
+                    setOnClickListener {
+                        if (colabBusy) return@setOnClickListener
+                        selectedGpu = id
+                        colabStore.saveConfig(colabStore.loadConfig().copy(gpu = id))
+                        syncColabUi()
+                    }
+                }
+                container.addView(chip)
+            }
+        }
+        populate(gpuRow1, row1)
+        populate(gpuRow2, row2)
+    }
+
+    private fun showColabFeedback(msg: String, isError: Boolean) {
+        colabFeedback.visibility = View.VISIBLE
+        colabFeedback.text = msg
+        colabFeedback.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (isError) R.color.cb_red else R.color.cb_green
+            )
+        )
+    }
+
+    private fun clearLogs() {
+        logLines.clear()
+        colabLogText.text = ""
+        colabLogCard.visibility = View.VISIBLE
+    }
+
+    private fun appendLog(line: String) {
+        runOnUiThread {
+            colabLogCard.visibility = View.VISIBLE
+            logLines.addLast(line.take(240))
+            while (logLines.size > 80) logLines.removeFirst()
+            colabLogText.text = logLines.joinToString("\n")
+        }
+    }
+
+    private fun refreshColabStatus() {
+        if (!colabClient.isAuthenticated()) return
+        ioExecutor.execute {
+            try {
+                val usage = colabClient.getUsage()
+                val sessions = colabClient.listAssignments()
+                runOnUiThread {
+                    colabCuCard.visibility = View.VISIBLE
+                    colabCuTitle.text = String.format(Locale.US, "%.2f CU disponíveis", usage.currentBalance)
+                    val est = if (usage.consumptionRateHourly > 0.01) {
+                        val h = usage.currentBalance / usage.consumptionRateHourly
+                        String.format(Locale.US, " · ~%.1fh rest.", h)
+                    } else ""
+                    colabCuSub.text = String.format(
+                        Locale.US,
+                        "Taxa: %.2f CU/h%s · VMs ativas: %d",
+                        usage.consumptionRateHourly,
+                        est,
+                        usage.assignmentsCount
+                    )
+                    renderActiveAssignments(sessions)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    showColabFeedback(e.message ?: "Erro ao consultar Colab.", isError = true)
+                    syncColabUi()
+                }
+            }
+        }
+    }
+
+    private fun renderActiveAssignments(list: List<ColabAssignment>) {
+        colabActiveSessionsList.removeAllViews()
+        colabActiveSessionsLabel.visibility = if (list.isNotEmpty()) View.VISIBLE else View.GONE
+        val dp = resources.displayMetrics.density
+
+        for (a in list) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_btn_quiet)
+                setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                lp.bottomMargin = (8 * dp).toInt()
+                layoutParams = lp
+            }
+            val title = TextView(this).apply {
+                text = "● ${a.accelerator} (${a.machineShape}) · ${a.endpoint}"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cb_text))
+            }
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                lp.topMargin = (8 * dp).toInt()
+                layoutParams = lp
+            }
+            val btnRestart = TextView(this).apply {
+                text = "↻ Reiniciar serviço"
+                gravity = Gravity.CENTER
+                textSize = 12f
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cb_green))
+                layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f)
+                setOnClickListener { restartColabServiceFromPhone(a) }
+            }
+            val btnStop = TextView(this).apply {
+                text = "⏻ Desligar VM"
+                gravity = Gravity.CENTER
+                textSize = 12f
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cb_red))
+                val lp = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f)
+                lp.marginStart = (8 * dp).toInt()
+                layoutParams = lp
+                setOnClickListener { confirmAndStopAssignment(a) }
+            }
+            actions.addView(btnRestart)
+            actions.addView(btnStop)
+            card.addView(title)
+            card.addView(actions)
+            colabActiveSessionsList.addView(card)
+        }
+    }
+
+    private fun startColabVmFromPhone() {
+        if (colabBusy) return
+        val cfg = colabStore.loadConfig().copy(
+            gpu = selectedGpu,
+            fallbackGpu = checkFallbackVram.isChecked
+        )
+        colabStore.saveConfig(cfg)
+        if (cfg.tsAuthKey.isBlank()) {
+            showColabFeedback(
+                "Importe primeiro o QR Autônomo do PC (ou informe TS_AUTHKEY) para a VM entrar no seu Tailscale.",
+                isError = true
+            )
+            return
+        }
+        colabBusy = true
+        clearLogs()
+        syncColabUi()
+        showColabFeedback("Provisionando GPU $selectedGpu e iniciando Codebit…", isError = false)
+
+        ioExecutor.execute {
+            try {
+                val res = colabClient.startVm(
+                    requestedGpu = cfg.gpu,
+                    fallbackByVram = cfg.fallbackGpu,
+                    highMem = cfg.highMem,
+                    onLog = { appendLog(it) }
+                )
+                runOnUiThread {
+                    colabBusy = false
+                    val profile = store.upsert("VM Colab (${res.gpu.substringBefore(" ")})", res.url, res.token)
+                    syncColabUi()
+                    refreshColabStatus()
+                    Toast.makeText(this, "VM ${res.gpu} ligada! Conectando…", Toast.LENGTH_LONG).show()
+                    colabOverlay.visibility = View.GONE
+                    loadServer(profile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    colabBusy = false
+                    appendLog("[erro] ${e.message}")
+                    showColabFeedback(e.message ?: "Falha ao ligar VM.", isError = true)
+                    syncColabUi()
+                    refreshColabStatus()
+                }
+            }
+        }
+    }
+
+    private fun restartColabServiceFromPhone(assignment: ColabAssignment) {
+        if (colabBusy) return
+        colabBusy = true
+        clearLogs()
+        syncColabUi()
+        showColabFeedback("Reiniciando serviço mantendo ${assignment.accelerator}…", isError = false)
+
+        ioExecutor.execute {
+            try {
+                val res = colabClient.restartServiceOnAssignment(assignment) { appendLog(it) }
+                runOnUiThread {
+                    colabBusy = false
+                    val profile = store.upsert("VM Colab (${res.gpu.substringBefore(" ")})", res.url, res.token)
+                    syncColabUi()
+                    refreshColabStatus()
+                    Toast.makeText(this, "Serviço reiniciado! Conectando…", Toast.LENGTH_SHORT).show()
+                    colabOverlay.visibility = View.GONE
+                    loadServer(profile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    colabBusy = false
+                    appendLog("[erro] ${e.message}")
+                    showColabFeedback(e.message ?: "Falha ao reiniciar serviço.", isError = true)
+                    syncColabUi()
+                }
+            }
+        }
+    }
+
+    private fun confirmAndStopAssignment(assignment: ColabAssignment) {
+        if (colabBusy) return
+        AlertDialog.Builder(this)
+            .setTitle("Desligar VM Colab?")
+            .setMessage("Salva backup no Google Drive e encerra ${assignment.accelerator} (${assignment.endpoint}) para parar o consumo de Compute Units.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Desligar") { _, _ ->
+                colabBusy = true
+                clearLogs()
+                syncColabUi()
+                showColabFeedback("Salvando Drive e encerrando VM…", isError = false)
+                ioExecutor.execute {
+                    try {
+                        colabClient.stopAssignmentGracefully(assignment) { appendLog(it) }
+                        runOnUiThread {
+                            colabBusy = false
+                            showColabFeedback("VM ${assignment.accelerator} desligada! Consumo de CU encerrado.", isError = false)
+                            syncColabUi()
+                            refreshColabStatus()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            colabBusy = false
+                            appendLog("[erro] ${e.message}")
+                            showColabFeedback(e.message ?: "Erro ao desligar VM.", isError = true)
+                            syncColabUi()
+                            refreshColabStatus()
+                        }
+                    }
+                }
+            }
+            .show()
     }
 
     private fun launchQrScanner() {
@@ -335,6 +768,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingPairingText(raw: String) {
+        if (ColabStore.isAutonomousBundle(raw)) {
+            try {
+                colabStore.importAutonomousBundle(raw)
+                Toast.makeText(this, "Segredos de boot autônomo importados no celular!", Toast.LENGTH_LONG).show()
+                openColabPanel()
+                showColabFeedback("Segredos (Drive, Tailscale e Vault) importados! Agora conecte sua conta Google Colab (1 vez) e clique em Ligar VM.", isError = false)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Erro ao importar QR autônomo: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         val parsed = ServerStore.parsePairingText(raw)
         if (parsed == null) {
             Toast.makeText(this, "QR Code não contém um link válido do Codebit.", Toast.LENGTH_LONG).show()
@@ -344,11 +788,17 @@ class MainActivity : AppCompatActivity() {
         val profile = store.upsert(ServerStore.guessName(baseUrl), baseUrl, token)
         Toast.makeText(this, "Conectado a ${profile.name}", Toast.LENGTH_SHORT).show()
         serverManagerOverlay.visibility = View.GONE
+        colabOverlay.visibility = View.GONE
         loadServer(profile)
     }
 
     private fun saveManualServer() {
         val rawUrl = inputUrl.text.toString().trim()
+        if (ColabStore.isAutonomousBundle(rawUrl)) {
+            inputUrl.setText("")
+            handleIncomingPairingText(rawUrl)
+            return
+        }
         val parsed = ServerStore.parsePairingText(rawUrl)
         if (parsed == null) {
             Toast.makeText(this, "Informe uma URL válida (ex.: http://100.x.y.z:4789).", Toast.LENGTH_SHORT).show()
@@ -370,6 +820,7 @@ class MainActivity : AppCompatActivity() {
         serverChip.text = "● ${profile.name} (${Uri.parse(profile.baseUrl).host ?: ""})"
         offlineOverlay.visibility = View.GONE
         serverManagerOverlay.visibility = View.GONE
+        colabOverlay.visibility = View.GONE
         loadingBar.visibility = View.VISIBLE
         loadingBar.progress = 15
         webView.loadUrl(profile.launchUrl())
@@ -384,7 +835,7 @@ class MainActivity : AppCompatActivity() {
             append(" (")
             append(active?.baseUrl ?: "")
             append(").\n\n")
-            append("Verifique se o Tailscale está ativo no celular e se a máquina está ligada.\n")
+            append("Você pode ligar a VM Colab diretamente aqui pelo celular (sem precisar do PC) ou conferir o Tailscale.\n")
             append("Detalhe: $detail")
         }
         val fallback = others.firstOrNull()
@@ -399,6 +850,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openServerManager(allowClose: Boolean) {
+        colabOverlay.visibility = View.GONE
         btnCloseManager.visibility = if (allowClose) View.VISIBLE else View.GONE
         renderSavedServers()
         serverManagerOverlay.visibility = View.VISIBLE

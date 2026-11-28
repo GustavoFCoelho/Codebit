@@ -188,7 +188,8 @@ export function CloudMonitor({
   const [githubToken, setGithubToken] = useState("");
   const [bootResult, setBootResult] = useState<ColabBootResult>();
   const [copiedKey, setCopiedKey] = useState("");
-  const [qrTab, setQrTab] = useState<"vm" | "bridge" | "apk">("vm");
+  const [qrTab, setQrTab] = useState<"vm" | "bridge" | "autonomous" | "apk">("vm");
+  const [autonomousQr, setAutonomousQr] = useState("");
   const APK_RELEASE_URL =
     "https://github.com/GustavoFCoelho/Codebit/releases/download/android-latest/Codebit-Android.apk";
   const logRef = useRef<HTMLPreElement>(null);
@@ -587,7 +588,30 @@ export function CloudMonitor({
       ? vmMobileUrl
       : qrTab === "bridge"
         ? bridgeMobileUrl
-        : APK_RELEASE_URL;
+        : qrTab === "autonomous"
+          ? autonomousQr
+          : APK_RELEASE_URL;
+
+  useEffect(() => {
+    if (qrTab !== "autonomous" || !desktop) return;
+    let active = true;
+    void api<{ uri: string }>("colab.exportMobileBundle")
+      .then((res) => {
+        if (active) setAutonomousQr(res.uri);
+      })
+      .catch(() => {
+        if (active) setAutonomousQr("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    qrTab,
+    desktop,
+    colab?.config.hasRcloneConf,
+    colab?.config.hasTsAuthKey,
+    colab?.config.hasVaultPassphrase,
+  ]);
 
   useEffect(() => {
     if (qrTab === "vm" && !vmMobileUrl && bridgeMobileUrl) {
@@ -1565,6 +1589,16 @@ export function CloudMonitor({
                 <Smartphone size={14} />
                 {tr("Ponte do PC (ligar VM pelo celular)")}
               </button>
+              {desktop && (
+                <button
+                  type="button"
+                  className={`cm-tab-btn ${qrTab === "autonomous" ? "active" : ""}`}
+                  onClick={() => setQrTab("autonomous")}
+                >
+                  <Zap size={14} />
+                  {tr("Autônomo no APK (sem PC)")}
+                </button>
+              )}
               <button
                 type="button"
                 className={`cm-tab-btn ${qrTab === "apk" ? "active" : ""}`}
@@ -1587,6 +1621,12 @@ export function CloudMonitor({
                   "Conecta o celular ao Codebit Desktop no seu PC pela Tailscale/Wi-Fi. Ideal para consultar Compute Units e apertar Ligar VM (G4) pelo celular quando a VM estiver desligada.",
                 )}
               </p>
+            ) : qrTab === "autonomous" ? (
+              <p className="cm-mode-desc">
+                {tr(
+                  "Escaneie este QR Code 1 vez dentro do APK (botão ⚡ VM → Importar via QR do PC) para transferir seus segredos de boot (Drive rclone, Tailscale e Vault) com segurança offline e ligar/desligar a VM Colab direto do celular mesmo com o PC desligado!",
+                )}
+              </p>
             ) : (
               <p className="cm-mode-desc">
                 {tr(
@@ -1605,7 +1645,9 @@ export function CloudMonitor({
             {activeQrUrl ? (
               <div className="cm-pair-actions">
                 <code className="cm-url-preview">
-                  {activeQrUrl.replace(/\?token=.+$/, "?token=••••••••")}
+                  {qrTab === "autonomous"
+                    ? "codebit-colab://v1/••••••••••••••••"
+                    : activeQrUrl.replace(/\?token=.+$/, "?token=••••••••")}
                 </code>
                 <button
                   type="button"
@@ -1668,7 +1710,9 @@ export function CloudMonitor({
                     ? tr("Escaneie para abrir a VM Colab")
                     : qrTab === "bridge"
                       ? tr("Escaneie para abrir a Ponte do PC")
-                      : tr("Escaneie para baixar o Codebit-Android.apk")}
+                      : qrTab === "autonomous"
+                        ? tr("Escaneie no APK (⚡ VM) para ligar sem PC")
+                        : tr("Escaneie para baixar o Codebit-Android.apk")}
                 </span>
               </>
             ) : (

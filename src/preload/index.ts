@@ -101,6 +101,7 @@ const allowed = new Set([
   "colab.startVm",
   "colab.restartService",
   "colab.stopVm",
+  "colab.exportMobileBundle",
   "mobile.info",
   "mobile.toggle",
   "workspace.browse",
