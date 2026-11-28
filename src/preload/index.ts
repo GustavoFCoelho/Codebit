@@ -99,6 +99,7 @@ const allowed = new Set([
   "colab.auth.complete",
   "colab.auth.cancel",
   "colab.startVm",
+  "colab.restartService",
   "colab.stopVm",
   "mobile.info",
   "mobile.toggle",

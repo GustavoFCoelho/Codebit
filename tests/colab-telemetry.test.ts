@@ -224,6 +224,13 @@ describe("ColabService (hermetic)", () => {
 
     await service.stopVm("codebit");
     expect(calls.some((a) => a.includes("stop"))).toBe(true);
+
+    calls.length = 0;
+    const restarted = await service.restartService("codebit");
+    expect(restarted.url).toBe("http://100.88.1.2:4789");
+    expect(calls.some((a) => a.includes("exec"))).toBe(true);
+    expect(calls.some((a) => a.includes("new"))).toBe(false);
+    expect(calls.some((a) => a.includes("stop"))).toBe(false);
     store.close();
   });
 });

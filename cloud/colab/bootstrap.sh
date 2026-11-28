@@ -312,8 +312,26 @@ ln -sfn "$DELIVERABLES_STAGE" "$WORKSPACE_DIR/deliverables"
 ln -sfn "$DELIVERABLES_STAGE" /content/deliverables
 
 # Restaurar estado leve do Codebit (Drive -> SSD local)
-if [ ! -f "$LOCAL_DATA/codebit.sqlite" ] && [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
-  cp -f "$DRIVE_ROOT/data/codebit.sqlite" "$LOCAL_DATA/codebit.sqlite"
+# Se o Drive acabou de ser montado depois de um boot vazio, restaura o banco populado do Drive
+# e preserva a master.key original do Drive para manter tokens OAuth/Secrets decifráveis.
+DRIVE_MOUNTED=0
+if mountpoint -q "$DRIVE_ROOT" 2>/dev/null || mountpoint -q /content/drive 2>/dev/null; then
+  DRIVE_MOUNTED=1
+fi
+sqlite_count() {
+  local db="$1"
+  [ -f "$db" ] || { echo 0; return; }
+  sqlite3 "$db" "SELECT COUNT(*) FROM records;" 2>/dev/null || echo 0
+}
+if [ -f "$DRIVE_ROOT/data/codebit.sqlite" ]; then
+  LOCAL_ROWS="$(sqlite_count "$LOCAL_DATA/codebit.sqlite")"
+  DRIVE_ROWS="$(sqlite_count "$DRIVE_ROOT/data/codebit.sqlite")"
+  if [ ! -f "$LOCAL_DATA/codebit.sqlite" ] || { [ "$LOCAL_ROWS" -le 3 ] && [ "$DRIVE_ROWS" -gt "$LOCAL_ROWS" ]; }; then
+    echo "Restaurando codebit.sqlite do Google Drive ($DRIVE_ROWS registros; local tinha $LOCAL_ROWS)..."
+    [ -f "$LOCAL_DATA/codebit.sqlite" ] && cp -f "$LOCAL_DATA/codebit.sqlite" "$LOCAL_DATA/codebit.sqlite.local-bak" || true
+    rm -f "$LOCAL_DATA/codebit.sqlite-wal" "$LOCAL_DATA/codebit.sqlite-shm"
+    cp -f "$DRIVE_ROOT/data/codebit.sqlite" "$LOCAL_DATA/codebit.sqlite"
+  fi
 fi
 for f in master.key server.token; do
   if [ -f "$DRIVE_ROOT/data/$f" ]; then

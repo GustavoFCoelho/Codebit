@@ -985,118 +985,7 @@ export class ColabService {
         );
       }
 
-      const vault = this.resolveSecret("vaultPassphrase", [
-        "CODEBIT_VAULT_PASSPHRASE",
-      ]).value;
-      const tsKey = this.resolveTailscaleAuthKey().value;
-      if (tsKey.startsWith("tskey-api-")) {
-        throw new Error(
-          "A chave configurada em TS_AUTHKEY é uma API key (tskey-api-...), mas o Tailscale precisa de uma Auth Key (tskey-auth-...).",
-        );
-      }
-      const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
-      const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
-
-      if (!rcloneConf) {
-        this.bootPhase = "Montando Google Drive na VM…";
-        this.pushLog(
-          "[codebit] RCLONE_CONF não configurado; tentando drivemount oficial do colab-cli…",
-        );
-        await this.runner.run(
-          spec,
-          ["--auth", "oauth2", "drivemount", "-s", sessionName],
-          {
-            timeoutMs: 60_000,
-            abortOnAuthPrompt: true,
-            onLine: (l) => this.pushLog(l),
-          },
-        );
-      }
-
-      this.bootPhase = "Executando bootstrap.sh + Tailscale + codebit-server…";
-      this.broadcast();
-
-      const script = buildColabBootstrapPython({
-        repo: cfg.repo,
-        branch: cfg.branch,
-        tsHostname: cfg.tsHostname,
-        idleMinutes: cfg.idleMinutes,
-        vaultPassphrase: vault || undefined,
-        tsAuthKey: tsKey || undefined,
-        githubToken: ghToken || undefined,
-        rcloneConf: rcloneConf || undefined,
-      });
-
-      let readyUrl = "";
-      let readyDns = "";
-      let readyToken = "";
-      let readyGpu: string = allocatedGpu;
-      let kernelError = "";
-
-      const execRes = await this.runner.run(
-        spec,
-        ["--auth", "oauth2", "exec", "-s", sessionName, "--timeout", "0"],
-        {
-          stdin: script + "\n",
-          timeoutMs: 12 * 60_000,
-          abortOnAuthPrompt: true,
-          onLine: (line) => {
-            const plain = line.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
-            if (plain.startsWith("CODEBIT_READY_URL=")) {
-              readyUrl = plain.slice("CODEBIT_READY_URL=".length).trim();
-              this.pushLog(`[codebit] Servidor pronto em ${readyUrl}`);
-              return;
-            }
-            if (plain.startsWith("CODEBIT_READY_DNS=")) {
-              readyDns = plain.slice("CODEBIT_READY_DNS=".length).trim();
-              return;
-            }
-            if (plain.startsWith("CODEBIT_READY_TOKEN=")) {
-              readyToken = plain.slice("CODEBIT_READY_TOKEN=".length).trim();
-              this.pushLog("[codebit] Token de acesso recebido com segurança.");
-              return;
-            }
-            if (plain.startsWith("CODEBIT_READY_GPU=")) {
-              readyGpu =
-                plain.slice("CODEBIT_READY_GPU=".length).trim() || allocatedGpu!;
-              return;
-            }
-            if (
-              /^(RuntimeError|CalledProcessError|backend error):/i.test(
-                plain.trim(),
-              )
-            ) {
-              kernelError = plain.trim();
-            }
-            this.pushLog(plain);
-          },
-        },
-      );
-
-      if (execRes.code !== 0 || kernelError) {
-        throw new Error(
-          kernelError ||
-            execRes.stderr.trim() ||
-            "Falha ao executar bootstrap.sh na VM Colab. Veja o log acima.",
-        );
-      }
-
-      const finalUrl = readyUrl || readyDns;
-      if (!finalUrl || !readyToken) {
-        throw new Error(
-          "Bootstrap concluiu, mas não retornou URL Tailscale ou token. Verifique se TS_AUTHKEY está configurada.",
-        );
-      }
-
-      this.bootPhase = "VM pronta!";
-      await this.refresh();
-      return {
-        url: finalUrl,
-        dnsUrl: readyDns || undefined,
-        token: readyToken,
-        gpu: readyGpu,
-        sessionName,
-      };
+      return await this.runBootstrapOnSession(spec, sessionName, allocatedGpu);
     } catch (e) {
       this.lastError = (e as Error).message;
       this.pushLog(`[erro] ${this.lastError}`);
@@ -1105,6 +994,157 @@ export class ColabService {
       this.booting = false;
       this.broadcast();
     }
+  }
+
+  // Re-runs Drive mount + git sync + bootstrap.sh on the ALREADY RUNNING Colab VM
+  // without unassigning the GPU or allocating a new runtime.
+  async restartService(sessionName = "codebit"): Promise<ColabBootResult> {
+    if (this.booting) {
+      throw new Error("Já existe uma inicialização ou reinício em andamento.");
+    }
+    const spec = await this.ensureCli();
+    this.booting = true;
+    this.bootLog = [];
+    this.lastError = undefined;
+    this.bootPhase = "Reiniciando Codebit na VM já ligada (mantendo GPU)…";
+    this.pushLog(
+      `[codebit] Reiniciando serviço na sessão ativa '${sessionName}' sem desligar a VM…`,
+    );
+    this.broadcast();
+
+    try {
+      const activeGpu =
+        this.sessions.find((s) => s.name === sessionName)?.hardware ||
+        this.storedConfig().gpu;
+      return await this.runBootstrapOnSession(spec, sessionName, activeGpu);
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.pushLog(`[erro] ${this.lastError}`);
+      throw e;
+    } finally {
+      this.booting = false;
+      this.broadcast();
+    }
+  }
+
+  private async runBootstrapOnSession(
+    spec: ColabCommandSpec,
+    sessionName: string,
+    allocatedGpu: string,
+  ): Promise<ColabBootResult> {
+    const cfg = this.storedConfig();
+    const vault = this.resolveSecret("vaultPassphrase", [
+      "CODEBIT_VAULT_PASSPHRASE",
+    ]).value;
+    const tsKey = this.resolveTailscaleAuthKey().value;
+    if (tsKey.startsWith("tskey-api-")) {
+      throw new Error(
+        "A chave configurada em TS_AUTHKEY é uma API key (tskey-api-...), mas o Tailscale precisa de uma Auth Key (tskey-auth-...).",
+      );
+    }
+    const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
+    const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+
+    if (!rcloneConf) {
+      this.bootPhase = "Montando Google Drive na VM…";
+      this.pushLog(
+        "[codebit] RCLONE_CONF não configurado; tentando drivemount oficial do colab-cli…",
+      );
+      await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "drivemount", "-s", sessionName],
+        {
+          timeoutMs: 60_000,
+          abortOnAuthPrompt: true,
+          onLine: (l) => this.pushLog(l),
+        },
+      );
+    }
+
+    this.bootPhase = "Executando bootstrap.sh + Tailscale + codebit-server…";
+    this.broadcast();
+
+    const script = buildColabBootstrapPython({
+      repo: cfg.repo,
+      branch: cfg.branch,
+      tsHostname: cfg.tsHostname,
+      idleMinutes: cfg.idleMinutes,
+      vaultPassphrase: vault || undefined,
+      tsAuthKey: tsKey || undefined,
+      githubToken: ghToken || undefined,
+      rcloneConf: rcloneConf || undefined,
+    });
+
+    let readyUrl = "";
+    let readyDns = "";
+    let readyToken = "";
+    let readyGpu: string = allocatedGpu;
+    let kernelError = "";
+
+    const execRes = await this.runner.run(
+      spec,
+      ["--auth", "oauth2", "exec", "-s", sessionName, "--timeout", "0"],
+      {
+        stdin: script + "\n",
+        timeoutMs: 12 * 60_000,
+        abortOnAuthPrompt: true,
+        onLine: (line) => {
+          const plain = line.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+          if (plain.startsWith("CODEBIT_READY_URL=")) {
+            readyUrl = plain.slice("CODEBIT_READY_URL=".length).trim();
+            this.pushLog(`[codebit] Servidor pronto em ${readyUrl}`);
+            return;
+          }
+          if (plain.startsWith("CODEBIT_READY_DNS=")) {
+            readyDns = plain.slice("CODEBIT_READY_DNS=".length).trim();
+            return;
+          }
+          if (plain.startsWith("CODEBIT_READY_TOKEN=")) {
+            readyToken = plain.slice("CODEBIT_READY_TOKEN=".length).trim();
+            this.pushLog("[codebit] Token de acesso recebido com segurança.");
+            return;
+          }
+          if (plain.startsWith("CODEBIT_READY_GPU=")) {
+            readyGpu =
+              plain.slice("CODEBIT_READY_GPU=".length).trim() || allocatedGpu;
+            return;
+          }
+          if (
+            /^(RuntimeError|CalledProcessError|backend error):/i.test(
+              plain.trim(),
+            )
+          ) {
+            kernelError = plain.trim();
+          }
+          this.pushLog(plain);
+        },
+      },
+    );
+
+    if (execRes.code !== 0 || kernelError) {
+      throw new Error(
+        kernelError ||
+          execRes.stderr.trim() ||
+          "Falha ao executar bootstrap.sh na VM Colab. Veja o log acima.",
+      );
+    }
+
+    const finalUrl = readyUrl || readyDns;
+    if (!finalUrl || !readyToken) {
+      throw new Error(
+        "Bootstrap concluiu, mas não retornou URL Tailscale ou token. Verifique se TS_AUTHKEY está configurada.",
+      );
+    }
+
+    this.bootPhase = "VM pronta!";
+    await this.refresh();
+    return {
+      url: finalUrl,
+      dnsUrl: readyDns || undefined,
+      token: readyToken,
+      gpu: readyGpu,
+      sessionName,
+    };
   }
 
   async stopVm(sessionName = "codebit"): Promise<ColabState> {

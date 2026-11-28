@@ -91,6 +91,7 @@ export const rpcMethods = new Set([
   "colab.auth.complete",
   "colab.auth.cancel",
   "colab.startVm",
+  "colab.restartService",
   "colab.stopVm",
   "mobile.info",
   "mobile.toggle",
@@ -716,6 +717,18 @@ export function createRpcHandler(ctx: RpcContext) {
           })
           .parse(args ?? {});
         return ctx.colab.startVm(a);
+      }
+      case "colab.restartService": {
+        if (!ctx.colab)
+          throw new Error(
+            "Reiniciar serviço na VM Colab só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z
+          .object({
+            sessionName: z.string().trim().min(1).max(64).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.restartService(a.sessionName);
       }
       case "colab.stopVm": {
         if (!ctx.colab)

@@ -430,6 +430,41 @@ export function CloudMonitor({
     }
   }
 
+  async function handleRestartService(sessionName = "codebit") {
+    setBusy("restart-service");
+    setFeedback(undefined);
+    setBootResult(undefined);
+    try {
+      const res = await api<ColabBootResult>("colab.restartService", {
+        sessionName,
+      });
+      setBootResult(res);
+      if (desktop && res.url && res.token) {
+        connectRemote(res.url, res.token, `Colab ${res.gpu.split(" ")[0]}`);
+        onConnected();
+        setFeedback({
+          kind: "ok",
+          text: tr(
+            "Serviço reiniciado na VM ({gpu}) mantendo a GPU alocada! Drive e dados recarregados.",
+            { gpu: res.gpu },
+          ),
+        });
+      } else {
+        setFeedback({
+          kind: "ok",
+          text: tr("Serviço reiniciado na VM ({gpu}) com sucesso!", {
+            gpu: res.gpu,
+          }),
+        });
+      }
+      void loadTelemetry();
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleStopVm(sessionName = "codebit") {
     if (
       !window.confirm(
@@ -895,15 +930,39 @@ export function CloudMonitor({
                 {(remoteActive ||
                   (colab.usage?.assignmentsCount ?? 0) > 0 ||
                   colab.sessions.length > 0) && (
-                  <button
-                    type="button"
-                    className="quiet danger-text"
-                    disabled={colab.booting || busy !== null}
-                    onClick={() => void handleStopVm("codebit")}
-                  >
-                    <Power size={15} />
-                    {tr("Desligar VM")}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={colab.booting || busy !== null}
+                      title={tr(
+                        "Re-executa montagem do Drive, git pull e bootstrap.sh na VM já ligada sem perder a GPU",
+                      )}
+                      onClick={() =>
+                        void handleRestartService(
+                          colab.sessions[0]?.name || "codebit",
+                        )
+                      }
+                    >
+                      {busy === "restart-service" ? (
+                        <LoaderCircle size={15} className="spin" />
+                      ) : (
+                        <RefreshCw size={15} />
+                      )}
+                      {tr("Reiniciar serviço (manter VM)")}
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet danger-text"
+                      disabled={colab.booting || busy !== null}
+                      onClick={() =>
+                        void handleStopVm(colab.sessions[0]?.name || "codebit")
+                      }
+                    >
+                      <Power size={15} />
+                      {tr("Desligar VM")}
+                    </button>
+                  </>
                 )}
               </div>
             </div>

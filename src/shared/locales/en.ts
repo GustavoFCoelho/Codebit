@@ -1229,4 +1229,11 @@ export const en: Record<string, string> = {
     "Native Android app with QR Code scanner, fast switching between Colab VM and PC Bridge, live server-synced UI, and automatic updates via GitHub Releases on every push to main.",
   "Escaneie para baixar o Codebit-Android.apk":
     "Scan to download Codebit-Android.apk",
+  "Serviço reiniciado na VM ({gpu}) mantendo a GPU alocada! Drive e dados recarregados.":
+    "Service restarted on VM ({gpu}) keeping the GPU allocated! Drive and data reloaded.",
+  "Serviço reiniciado na VM ({gpu}) com sucesso!":
+    "Service restarted on VM ({gpu}) successfully!",
+  "Re-executa montagem do Drive, git pull e bootstrap.sh na VM já ligada sem perder a GPU":
+    "Re-runs Drive mount, git pull and bootstrap.sh on the running VM without losing the GPU",
+  "Reiniciar serviço (manter VM)": "Restart service (keep VM)",
 };
