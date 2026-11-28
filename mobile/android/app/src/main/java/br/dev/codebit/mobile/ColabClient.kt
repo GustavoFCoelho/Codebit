@@ -2,6 +2,7 @@ package br.dev.codebit.mobile
 
 import android.net.Uri
 import android.util.Base64
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,11 +14,15 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -57,13 +62,110 @@ class ColabClient(private val store: ColabStore) {
         "https://www.googleapis.com/auth/drive.file"
     ).joinToString(" ")
 
+    private data class DnsCacheEntry(val addrs: List<InetAddress>, val expiresAtMs: Long)
+
+    // Tiny dedicated client for raw-IP DNS-over-HTTPS fallback (8.8.8.8 / 1.1.1.1)
+    // when Android Tailscale VPN / MagicDNS transiently drops system DNS queries.
+    private val dohHttp = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
+
+    private val resilientDns = object : Dns {
+        private val ipLiteralRegex = Regex("^(\\d{1,3}(\\.\\d{1,3}){3}|[0-9a-fA-F:]+)$")
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            val host = hostname.trim()
+            if (ipLiteralRegex.matches(host)) {
+                return listOf(InetAddress.getByName(host))
+            }
+            // 1) Normal system DNS (preferring IPv4 first to avoid broken IPv6 routes over VPN).
+            try {
+                val sys = Dns.SYSTEM.lookup(host)
+                if (sys.isNotEmpty()) {
+                    val sorted = sys.sortedBy { it.address.size }
+                    dnsCache[host] = DnsCacheEntry(sorted, System.currentTimeMillis() + 15 * 60_000L)
+                    return sorted
+                }
+            } catch (_: UnknownHostException) {
+            }
+
+            // 2) Short retry on system DNS (catches brief Tailscale / Wi-Fi-to-5G handoffs).
+            try {
+                Thread.sleep(350L)
+                val retrySys = Dns.SYSTEM.lookup(host)
+                if (retrySys.isNotEmpty()) {
+                    val sorted = retrySys.sortedBy { it.address.size }
+                    dnsCache[host] = DnsCacheEntry(sorted, System.currentTimeMillis() + 15 * 60_000L)
+                    return sorted
+                }
+            } catch (_: Exception) {
+            }
+
+            // 3) Return recently cached addresses if available.
+            val cached = dnsCache[host]
+            if (cached != null && System.currentTimeMillis() < cached.expiresAtMs && cached.addrs.isNotEmpty()) {
+                return cached.addrs
+            }
+
+            // 4) Direct IP DNS-over-HTTPS fallback (bypasses Android VPN DNS stub completely).
+            val dohAddrs = resolveViaDoh(host)
+            if (dohAddrs.isNotEmpty()) {
+                dnsCache[host] = DnsCacheEntry(dohAddrs, System.currentTimeMillis() + 15 * 60_000L)
+                return dohAddrs
+            }
+
+            throw UnknownHostException("Não foi possível resolver DNS para $host (sistema + DoH falharam).")
+        }
+
+        private fun resolveViaDoh(host: String): List<InetAddress> {
+            val endpoints = listOf(
+                "https://8.8.8.8/resolve?name=${Uri.encode(host)}&type=A",
+                "https://1.1.1.1/dns-query?name=${Uri.encode(host)}&type=A"
+            )
+            for (url in endpoints) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/dns-json")
+                        .get()
+                        .build()
+                    dohHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) continue
+                        val raw = resp.body?.string() ?: continue
+                        val ans = JSONObject(raw).optJSONArray("Answer") ?: continue
+                        val out = mutableListOf<InetAddress>()
+                        for (i in 0 until ans.length()) {
+                            val item = ans.getJSONObject(i)
+                            if (item.optInt("type", -1) == 1) {
+                                val ip = item.optString("data").trim()
+                                if (ip.isNotBlank()) {
+                                    out.add(InetAddress.getByName(ip))
+                                }
+                            }
+                        }
+                        if (out.isNotEmpty()) return out
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return emptyList()
+        }
+    }
+
     private val http = OkHttpClient.Builder()
+        .dns(resilientDns)
+        .retryOnConnectionFailure(true)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val wsHttp = OkHttpClient.Builder()
+        .dns(resilientDns)
+        .retryOnConnectionFailure(true)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -195,23 +297,38 @@ class ColabClient(private val store: ColabStore) {
         extraHeaders: Map<String, String> = emptyMap()
     ): Pair<Int, String> {
         val token = ensureAccessToken()
-        val builder = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .header("X-Colab-Client-Agent", "colab-cli")
-        for ((k, v) in extraHeaders) {
-            builder.header(k, v)
+        var lastIo: IOException? = null
+        for (attempt in 1..3) {
+            val builder = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .header("X-Colab-Client-Agent", "colab-cli")
+            for ((k, v) in extraHeaders) {
+                builder.header(k, v)
+            }
+            if (method == "POST") {
+                builder.post("".toRequestBody(null))
+            } else {
+                builder.get()
+            }
+            try {
+                http.newCall(builder.build()).execute().use { resp ->
+                    val body = resp.body?.string() ?: ""
+                    if (resp.code in setOf(502, 503, 504) && attempt < 3) {
+                        Thread.sleep(attempt * 1200L)
+                        continue
+                    }
+                    return resp.code to stripXssi(body)
+                }
+            } catch (e: IOException) {
+                lastIo = e
+                if (attempt < 3) {
+                    Thread.sleep(attempt * 1000L)
+                }
+            }
         }
-        if (method == "POST") {
-            builder.post("".toRequestBody(null))
-        } else {
-            builder.get()
-        }
-        http.newCall(builder.build()).execute().use { resp ->
-            val body = resp.body?.string() ?: ""
-            return resp.code to stripXssi(body)
-        }
+        throw lastIo ?: IOException("Falha de conexão com o Google Colab.")
     }
 
     fun getUsage(): ColabUsage {
@@ -723,6 +840,11 @@ if token:
                 assigned = assignSingle(gpu, useHm)
                 onLog("[codebit] Runtime ${assigned.accelerator} alocado (${assigned.endpoint})!")
                 break
+            } catch (e: IOException) {
+                // Network/DNS failure should not skip G4 and burn through fallback GPUs.
+                val msg = "Falha de rede/DNS ao falar com o Google Colab: ${e.message}"
+                onLog("[erro] $msg")
+                throw IllegalStateException(msg, e)
             } catch (e: Exception) {
                 lastError = e.message ?: "Indisponível"
                 onLog("[codebit] $gpu indisponível: $lastError")
