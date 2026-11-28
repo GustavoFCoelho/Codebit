@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -37,8 +43,14 @@ export interface AntigravityHost {
 }
 export type HookDecision = { decision: "allow" | "deny"; reason?: string };
 
-// Codebit's own servers; codebit_social asks before each post by itself.
-const internalServers = ["codebit_images", "codebit_social"];
+// Codebit's own servers; codebit_social and codebit_browser manage their own prompts.
+const internalServers = [
+  "codebit_images",
+  "codebit_social",
+  "codebit_skills",
+  "codebit_orchestrator",
+  "codebit_browser",
+];
 // Tool steps the hook sees in each mode. Reads go ahead everywhere.
 const gatedTools =
   "run_command|send_command_input|call_mcp_tool|write_file|edit_file|.*browser.*";
@@ -71,6 +83,7 @@ export function writePlugin(
   mcp: Record<string, any>,
   guidelines: string,
   hook?: HookServer,
+  platform: NodeJS.Platform = process.platform,
 ) {
   const plugin = join(root, "config", "plugins", "codebit");
   mkdirSync(join(plugin, "rules"), { recursive: true });
@@ -92,21 +105,42 @@ export function writePlugin(
     `${codebitInstructions(mcp, guidelines, task.nativeSubagents !== false)}\n\nA pasta de trabalho desta conversa é ${task.cwd}. A pasta ${root} só guarda a configuração do Codebit para o Antigravity: não crie, leia nem altere arquivos nela.\n`,
   );
   if (!hook?.command) {
-    for (const name of ["hook.cmd", "hooks.json"])
+    for (const name of ["hook.cmd", "hook.sh", "hooks.json"])
       rmSync(join(plugin, name), { force: true });
     return;
   }
-  // Hooks run through cmd /c in the plugin folder; quoted paths break there,
-  // so the script is relative and the paths come from the environment.
-  writeFileSync(
-    join(plugin, "hook.cmd"),
-    [
-      "@echo off",
-      "set ELECTRON_RUN_AS_NODE=1",
-      '"%CODEBIT_HOOK_NODE%" "%CODEBIT_HOOK_SCRIPT%" hook',
-      "",
-    ].join("\r\n"),
-  );
+  const isWin = platform === "win32";
+  const hookCommand = isWin ? ".\\hook.cmd" : "./hook.sh";
+  if (isWin) {
+    // Hooks run through cmd /c in the plugin folder; quoted paths break there,
+    // so the script is relative and the paths come from the environment.
+    writeFileSync(
+      join(plugin, "hook.cmd"),
+      [
+        "@echo off",
+        "set ELECTRON_RUN_AS_NODE=1",
+        '"%CODEBIT_HOOK_NODE%" "%CODEBIT_HOOK_SCRIPT%" hook',
+        "",
+      ].join("\r\n"),
+    );
+  } else {
+    const hookFile = join(plugin, "hook.sh");
+    writeFileSync(
+      hookFile,
+      [
+        "#!/usr/bin/env sh",
+        "export ELECTRON_RUN_AS_NODE=1",
+        'exec "$CODEBIT_HOOK_NODE" "$CODEBIT_HOOK_SCRIPT" hook',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    try {
+      chmodSync(hookFile, 0o755);
+    } catch {
+      /* Windows host running cross-platform unit tests. */
+    }
+  }
   const matcher =
     task.nativeSubagents === false
       ? `${matchers[task.mode]}|invoke_subagent|swarm`
@@ -121,13 +155,13 @@ export function writePlugin(
               matcher,
               // The user can take a while to answer.
               hooks: [
-                { type: "command", command: ".\\hook.cmd", timeout: 86400 },
+                { type: "command", command: hookCommand, timeout: 86400 },
               ],
             },
           ],
           // Keeps the session parked while `fullyIdle` is false and settles
           // autonomous reactive-wakeup turns when background work completes.
-          Stop: [{ type: "command", command: ".\\hook.cmd", timeout: 30 }],
+          Stop: [{ type: "command", command: hookCommand, timeout: 30 }],
         },
       },
       null,

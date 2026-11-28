@@ -34,7 +34,13 @@ function linkEntries(source: string, target: string, omitted: string[]) {
     const path = join(target, name);
     const stat = statSync(original, { throwIfNoEntry: false });
     if (stat?.isDirectory()) symlinkSync(original, path, directoryLink);
-    else if (stat?.isFile()) linkSync(original, path);
+    else if (stat?.isFile()) {
+      try {
+        linkSync(original, path);
+      } catch {
+        symlinkSync(original, path);
+      }
+    }
   }
 }
 

@@ -1729,4 +1729,18 @@ describe("Antigravity: extensões", () => {
       source: projectMcp,
     });
   });
+
+  it("gera hook.sh POSIX (./hook.sh) em Linux em vez de .\\hook.cmd", async () => {
+    const root = await temp();
+    writePlugin(root, task(root, "bypass"), {}, "", hookServer, "linux");
+    const plugin = join(root, "config", "plugins", "codebit");
+    expect(existsSync(join(plugin, "hook.sh"))).toBe(true);
+    expect(existsSync(join(plugin, "hook.cmd"))).toBe(false);
+    const script = await readFile(join(plugin, "hook.sh"), "utf8");
+    expect(script).toContain("#!/usr/bin/env sh");
+    expect(script).toContain('exec "$CODEBIT_HOOK_NODE" "$CODEBIT_HOOK_SCRIPT" hook');
+    const hooks = JSON.parse(await readFile(join(plugin, "hooks.json"), "utf8"));
+    expect(hooks.codebit.PreToolUse[0].hooks[0].command).toBe("./hook.sh");
+    expect(hooks.codebit.Stop[0].command).toBe("./hook.sh");
+  });
 });
