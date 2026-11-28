@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -17,6 +18,8 @@ import { ImageBridge } from "../main/bridge";
 import { SecretVault } from "../main/secrets";
 import { SocialService } from "../main/social";
 import { DiscordService } from "../main/discord";
+import { BrowserService } from "../main/browser";
+import { StudioService } from "../main/studio";
 import { findCloudflared, hostFiles } from "../main/tunnel";
 import {
   createFileCrypto,
@@ -57,6 +60,11 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
   ".mp4": "video/mp4",
   ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".m4v": "video/mp4",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
 };
 
 const MAX_BODY_BYTES = 35 * 1024 * 1024;
@@ -135,6 +143,57 @@ async function serveFile(res: ServerResponse, filePath: string) {
     "Cache-Control": "no-store",
   });
   res.end(data);
+}
+
+async function serveMediaWithRange(
+  req: IncomingMessage,
+  res: ServerResponse,
+  filePath: string,
+) {
+  const info = await stat(filePath).catch(() => null);
+  if (!info?.isFile()) {
+    res.writeHead(404).end();
+    return;
+  }
+  const size = info.size;
+  const ext = extname(filePath).toLowerCase();
+  const contentType = MIME[ext] || "application/octet-stream";
+  const range = req.headers.range;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start > end ||
+      start >= size
+    ) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    res.writeHead(206, {
+      "Content-Type": contentType,
+      "Content-Range": `bytes ${start}-${end}/${size}`,
+      "Accept-Ranges": "bytes",
+      "Content-Length": end - start + 1,
+      "Cache-Control": "no-store",
+    });
+    createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Accept-Ranges": "bytes",
+    "Content-Length": size,
+    "Cache-Control": "no-store",
+  });
+  createReadStream(filePath).pipe(res);
 }
 
 export async function startCodebitServer(options: CodebitServerOptions = {}) {
@@ -240,6 +299,14 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
   });
   runtime.discord = discord;
 
+  const browser = new BrowserService({
+    dataDir,
+    mode: "remote",
+    emit,
+  });
+  runtime.browser = browser;
+  const studio = new StudioService(store, runtime, emit);
+
   const rpc = createRpcHandler({
     mode: "headless",
     startedAt,
@@ -247,6 +314,8 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     runtime,
     social,
     discord,
+    browser,
+    studio,
     crypto,
     emit,
     stopRemote:
@@ -383,6 +452,38 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
       return;
     }
 
+    if (req.method === "GET" && url.pathname.startsWith("/media/studio/")) {
+      try {
+        const episodeId = decodeURIComponent(
+          url.pathname.slice("/media/studio/".length),
+        );
+        const resolved = studio.resolveMediaFile(
+          episodeId,
+          url.searchParams.get("file") ?? "",
+        );
+        await serveMediaWithRange(req, res, resolved);
+      } catch {
+        res.writeHead(404).end();
+      }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname.startsWith("/media/studio-series/")) {
+      try {
+        const seriesId = decodeURIComponent(
+          url.pathname.slice("/media/studio-series/".length),
+        );
+        const resolved = studio.resolveSeriesMediaFile(
+          seriesId,
+          url.searchParams.get("file") ?? "",
+        );
+        await serveMediaWithRange(req, res, resolved);
+      } catch {
+        res.writeHead(404).end();
+      }
+      return;
+    }
+
     // Serve static web UI (for desktop browser / mobile access over Tailscale).
     if (req.method === "GET" && existsSync(rendererDir)) {
       const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
@@ -422,6 +523,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     for (const c of sseClients) c.end();
     sseClients.clear();
     rpc.closeTerminals();
+    await browser.stop();
     runtime.close();
     bridge.close();
     store.close();
@@ -434,6 +536,8 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     store,
     runtime,
     bridge,
+    browser,
+    studio,
     rpc,
     host,
     port: actualPort,

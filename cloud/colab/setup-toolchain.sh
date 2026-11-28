@@ -28,6 +28,22 @@ apt-get install -y -qq \
   p7zip-full zip unzip xz-utils wget cabextract \
   python3-venv python3-pip >/dev/null
 
+# Chromium para o Navegador interno do Codebit (MCP codebit_browser) em /opt/ms-playwright
+export PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright"
+mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+if [ ! -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-* ] && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+  echo "Instalando Chromium headless para codebit_browser..."
+  if [ -d "${CODEBIT_APP_DIR:-/content/codebit}/node_modules/playwright-core" ]; then
+    (cd "${CODEBIT_APP_DIR:-/content/codebit}" && PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" npx playwright install chromium >/dev/null 2>&1) || true
+  fi
+  if [ ! -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-* ]; then
+    apt-get install -y -qq chromium >/dev/null 2>&1 || \
+      apt-get install -y -qq chromium-browser >/dev/null 2>&1 || \
+      echo "[Aviso] Chromium não pôde ser instalado automaticamente."
+  fi
+fi
+chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true
+
 # Wine para ferramentas Windows x64 de Elden Ring (chronotool/Oodle DLL, texconv)
 if ! command -v wine >/dev/null 2>&1; then
   apt-get install -y -qq wine64 wine >/dev/null 2>&1 || \

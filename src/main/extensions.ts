@@ -141,6 +141,9 @@ export function codebitInstructions(
     (mcp.codebit_orchestrator
       ? " Esta conversa está em Modo Orquestrador via MCP codebit_orchestrator (session_spawn, session_send, session_status, session_read, session_wait, session_stop). Abra e coordene sub-sessões reais do Codebit por este MCP em vez de lançar CLIs pelo terminal."
       : "") +
+    (mcp.codebit_browser
+      ? " Você tem acesso ao Navegador interno do Codebit via MCP codebit_browser (browser_open, browser_state, browser_read, browser_click, browser_type, browser_press, browser_scroll, browser_screenshot, browser_request_human). Use-o para abrir páginas web, inspecionar interfaces e realizar ações autorizadas; sempre que um site pedir login, OAuth, 2FA, pagamento ou CAPTCHA/verificação humana, chame browser_request_human imediatamente para o usuário assumir o controle — nunca tente burlar CAPTCHAs ou proteções anti-bot."
+      : "") +
     guidelinesText(guidelines) +
     (delegation || mcp.codebit_orchestrator ? "" : singleAgentInstructions())
   );
@@ -211,10 +214,11 @@ export function mcpFor(
         "codebit_discord",
         "codebit_skills",
         "codebit_orchestrator",
+        "codebit_browser",
       ].includes(name)
     )
       throw new Error(
-        "Os nomes images, social, discord, skills e orchestrator são reservados.",
+        "Os nomes images, social, discord, skills, orchestrator e browser são reservados.",
       );
     if (c.transport === "stdio")
       servers[name] = {

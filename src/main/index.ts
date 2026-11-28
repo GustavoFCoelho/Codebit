@@ -29,6 +29,8 @@ import { Updater, waitForExit } from "./updater";
 import { buildProject, SourceMode } from "./source";
 import { SocialService } from "./social";
 import { DiscordService } from "./discord";
+import { BrowserService } from "./browser";
+import { StudioService } from "./studio";
 import {
   isMarkdownFile,
   markdownArg,
@@ -73,6 +75,8 @@ let updater: Updater;
 let source: SourceMode | undefined;
 let social: SocialService;
 let discord: DiscordService;
+let browser: BrowserService;
+let studio: StudioService;
 let patreon: Patreon;
 let rpc: ReturnType<typeof createRpcHandler>;
 let shuttingDown = false;
@@ -200,6 +204,13 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       decrypt: electronCrypto.decrypt,
     });
     runtime.discord = discord;
+    browser = new BrowserService({
+      dataDir: app.getPath("userData"),
+      mode: "local",
+      emit,
+    });
+    runtime.browser = browser;
+    studio = new StudioService(store, runtime, emit);
     const renew = () =>
       void social
         .renewDue()
@@ -224,6 +235,8 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       runtime,
       social,
       discord,
+      browser,
+      studio,
       patreon,
       voice,
       updater,
@@ -453,6 +466,20 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
               ),
             ).toString(),
           );
+        if (url.hostname === "studio-media") {
+          const epId = decodeURIComponent(url.pathname.slice(1));
+          const file = url.searchParams.get("file") ?? "";
+          return net.fetch(
+            pathToFileURL(studio.resolveMediaFile(epId, file)).toString(),
+          );
+        }
+        if (url.hostname === "studio-series") {
+          const seriesId = decodeURIComponent(url.pathname.slice(1));
+          const file = url.searchParams.get("file") ?? "";
+          return net.fetch(
+            pathToFileURL(studio.resolveSeriesMediaFile(seriesId, file)).toString(),
+          );
+        }
         if (url.hostname !== "artifact")
           return new Response("", { status: 404 });
         const artifact = store.get<Artifact>(
@@ -548,6 +575,7 @@ app.on("before-quit", () => {
   source?.stop();
   rpc?.closeTerminals();
   voice?.stop();
+  void browser?.stop();
   runtime?.close();
   bridge?.close();
   store?.close();

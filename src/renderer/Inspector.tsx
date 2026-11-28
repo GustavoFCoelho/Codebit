@@ -162,6 +162,7 @@ function decorateDiff(
   return editor.createDecorationsCollection(decorations);
 }
 import { ReviewerPanel } from "./Reviewer";
+import { BrowserPane } from "./BrowserPane";
 export function Inspector({
   task,
   artifacts,
@@ -284,7 +285,7 @@ export function Inspector({
   return (
     <aside className="inspector">
       <div className="panel-tabs">
-        {["Alterações", "Arquivos", "Terminal", "Imagens", "Plano", "Revisor"].map((t) => (
+        {["Alterações", "Arquivos", "Terminal", "Imagens", "Navegador", "Plano", "Revisor"].map((t) => (
           <button
             key={t}
             className={tab === t ? "selected" : ""}
@@ -294,6 +295,7 @@ export function Inspector({
           </button>
         ))}
       </div>
+      {tab === "Navegador" && <BrowserPane compact run={run} />}
       {tab === "Revisor" && <ReviewerPanel task={task} run={run} />}
       {tab === "Alterações" && (
         <div className="diff-panel">

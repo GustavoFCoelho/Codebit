@@ -266,6 +266,7 @@ export DOTNET_ROOT="/opt/dotnet"
 export CODEBIT_ASSETS_DIR="$ASSETS_DIR"
 export CODEBIT_BODYREF="$BODYREF_PATH"
 export CODEBIT_ER_VENV="/opt/er-venv"
+export PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright"
 export HF_HOME="/tmp/hf-cache"
 EOF
   chown "$RUN_USER:$RUN_USER" "$RUN_HOME/.bashrc"
@@ -289,6 +290,7 @@ nohup sudo -u "$RUN_USER" -H env \
   CODEBIT_ASSETS_DIR="$ASSETS_DIR" \
   CODEBIT_BODYREF="$BODYREF_PATH" \
   CODEBIT_ER_VENV="/opt/er-venv" \
+  PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright" \
   HF_HOME="/tmp/hf-cache" \
   CODEBIT_SERVER_HOST="127.0.0.1" \
   CODEBIT_SERVER_PORT="$SERVER_PORT" \

@@ -38,7 +38,7 @@ try {
     format: "cjs",
     outdir: "dist/main",
     outExtension: { ".js": ".cjs" },
-    external: ["electron", "node-pty"],
+    external: ["electron", "node-pty", "playwright-core", "playwright"],
     sourcemap: true,
   });
   await build({
@@ -47,7 +47,7 @@ try {
     platform: "node",
     format: "cjs",
     outfile: "dist/server/index.cjs",
-    external: ["node-pty"],
+    external: ["node-pty", "playwright-core", "playwright"],
     sourcemap: true,
   });
   if (!serverOnly) {

@@ -9,6 +9,8 @@ import type { Runtime } from "./runtime";
 import type { SocialService } from "./social";
 import type { DiscordService } from "./discord";
 import { discordInviteUrl } from "./discord";
+import type { BrowserService } from "./browser";
+import type { StudioService } from "./studio";
 import type { VoiceController } from "./voice";
 import type { Updater } from "./updater";
 import type { SourceMode } from "./source";
@@ -191,6 +193,41 @@ export const rpcMethods = new Set([
   "window.minimize",
   "window.maximize",
   "window.close",
+  "browser.state",
+  "browser.start",
+  "browser.stop",
+  "browser.goto",
+  "browser.back",
+  "browser.forward",
+  "browser.reload",
+  "browser.manual",
+  "browser.input",
+  "browser.screenshot",
+  "browser.newTab",
+  "browser.selectTab",
+  "browser.closeTab",
+  "browser.stream",
+  "studio.state",
+  "studio.importWorkspace",
+  "studio.channel.save",
+  "studio.channel.delete",
+  "studio.series.save",
+  "studio.series.delete",
+  "studio.bible.save",
+  "studio.cast.approve",
+  "studio.cast.remove",
+  "studio.episode.create",
+  "studio.episode.update",
+  "studio.episode.delete",
+  "studio.episode.files",
+  "studio.episode.openChat",
+  "studio.episode.startPilot",
+  "studio.episode.stopPilot",
+  "studio.radar.add",
+  "studio.radar.update",
+  "studio.radar.remove",
+  "studio.radar.search",
+  "studio.radar.convert",
 ]);
 
 const id = z.string().min(1).max(500);
@@ -351,6 +388,8 @@ export interface RpcContext {
   runtime: Runtime;
   social?: SocialService;
   discord?: DiscordService;
+  browser?: BrowserService;
+  studio?: StudioService;
   patreon?: Patreon;
   voice?: VoiceController;
   updater?: Updater;
@@ -1627,6 +1666,363 @@ export function createRpcHandler(ctx: RpcContext) {
       case "window.close":
         ctx.desktop?.windowClose();
         return;
+      case "browser.state":
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.state();
+      case "browser.start": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        const url =
+          typeof args?.url === "string" && args.url.trim()
+            ? z.string().max(4000).parse(args.url)
+            : undefined;
+        return ctx.browser.start(url);
+      }
+      case "browser.stop":
+        if (!ctx.browser) return null;
+        return ctx.browser.stop();
+      case "browser.goto": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        const url = z.string().min(1).max(4000).parse(args.url);
+        return ctx.browser.goto(url);
+      }
+      case "browser.back":
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.back();
+      case "browser.forward":
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.forward();
+      case "browser.reload":
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.reload();
+      case "browser.manual": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        const enabled = z.boolean().parse(args.enabled);
+        return ctx.browser.setManualControl(enabled);
+      }
+      case "browser.input": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        const payload = z
+          .object({
+            kind: z.enum(["click", "dblclick", "move", "wheel", "type", "press"]),
+            x: z.number().min(0).max(10000).optional(),
+            y: z.number().min(0).max(10000).optional(),
+            button: z.enum(["left", "right", "middle"]).optional(),
+            deltaX: z.number().min(-20000).max(20000).optional(),
+            deltaY: z.number().min(-20000).max(20000).optional(),
+            text: z.string().max(4000).optional(),
+            key: z.string().max(64).optional(),
+          })
+          .parse(args);
+        return ctx.browser.input(payload);
+      }
+      case "browser.screenshot": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.screenshot(Boolean(args?.fullPage));
+      }
+      case "browser.newTab": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        const url =
+          typeof args?.url === "string" && args.url.trim()
+            ? z.string().max(4000).parse(args.url)
+            : undefined;
+        return ctx.browser.newTab(url);
+      }
+      case "browser.selectTab": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.selectTab(id.parse(args.tabId));
+      }
+      case "browser.closeTab": {
+        if (!ctx.browser)
+          throw new Error("Navegador interno indisponível neste processo.");
+        return ctx.browser.closeTab(id.parse(args.tabId));
+      }
+      case "browser.stream": {
+        if (!ctx.browser) return null;
+        const active = z.boolean().parse(args.active);
+        return ctx.browser.setStreaming(active);
+      }
+      case "studio.state":
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        return ctx.studio.state();
+      case "studio.importWorkspace": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        let target =
+          typeof args?.path === "string" && args.path.trim()
+            ? z.string().min(1).max(2000).parse(args.path.trim())
+            : "";
+        if (!target) {
+          if (!ctx.desktop)
+            throw new Error("Informe o caminho da pasta do workspace do Quadro.");
+          target = (await ctx.desktop.pickDirectory("Importar workspace do Quadro")) ?? "";
+          if (!target) return null;
+        }
+        return ctx.studio.importWorkspace(target);
+      }
+      case "studio.channel.save": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id: id.optional(),
+            name: z.string().trim().min(1).max(120),
+            handle: z.string().max(120).optional(),
+            language: z.string().max(20).optional(),
+            color: z.string().max(30).optional(),
+            rules: z.string().max(10000).optional(),
+            scheduleHint: z.string().max(200).optional(),
+          })
+          .parse(args);
+        return ctx.studio.saveChannel(a);
+      }
+      case "studio.channel.delete":
+        if (!ctx.studio) return;
+        ctx.studio.deleteChannel(id.parse(args.id));
+        return;
+      case "studio.series.save": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id: id.optional(),
+            channelId: id,
+            name: z.string().trim().min(1).max(150),
+            description: z.string().max(2000).optional(),
+            format: z.enum([
+              "pixel",
+              "longo",
+              "cortes",
+              "dados",
+              "narrado",
+              "cartoon",
+              "dossie",
+              "biblico",
+              "experimento",
+            ]),
+            continuity: z.enum(["avulso", "continuo"]).optional(),
+            folder: z.string().max(2000).optional(),
+            bible: z.string().max(100000).optional(),
+            defaultEdicaoAgent: agent.optional(),
+            defaultAssetsAgent: agent.optional(),
+          })
+          .parse(args);
+        return ctx.studio.saveSeries(a);
+      }
+      case "studio.series.delete":
+        if (!ctx.studio) return;
+        ctx.studio.deleteSeries(id.parse(args.id));
+        return;
+      case "studio.bible.save": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({ seriesId: id, bible: z.string().max(100000) })
+          .parse(args);
+        return ctx.studio.saveBible(a.seriesId, a.bible);
+      }
+      case "studio.cast.approve": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            seriesId: id,
+            name: z.string().trim().min(1).max(120),
+            kind: z.enum(["character", "style"]),
+            sourcePath: z.string().min(1).max(2000),
+            episodeId: id.optional(),
+            note: z.string().max(1000).optional(),
+          })
+          .parse(args);
+        return ctx.studio.approveCast(a);
+      }
+      case "studio.cast.remove": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z.object({ seriesId: id, castId: id }).parse(args);
+        return ctx.studio.removeCast(a.seriesId, a.castId);
+      }
+      case "studio.episode.create": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            seriesId: id,
+            title: z.string().max(200),
+            number: z.number().int().min(1).max(99999).optional(),
+            liveUrl: z.string().max(2000).optional(),
+            notes: z.string().max(10000).optional(),
+            status: z
+              .enum(["roteiro", "producao", "revisao", "agendado", "publicado"])
+              .optional(),
+          })
+          .parse(args);
+        return ctx.studio.createEpisode(a);
+      }
+      case "studio.episode.update": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id,
+            patch: z.object({
+              title: z.string().min(1).max(200).optional(),
+              status: z
+                .enum(["roteiro", "producao", "revisao", "agendado", "publicado"])
+                .optional(),
+              stage: z.number().int().min(0).max(20).optional(),
+              activeRole: z.enum(["edicao", "assets"]).optional(),
+              videoFile: z.string().max(1000).optional(),
+              coverFile: z.string().max(1000).optional(),
+              liveUrl: z.string().max(2000).optional(),
+              notes: z.string().max(10000).optional(),
+              publish: z
+                .object({
+                  title: z.string().max(200),
+                  description: z.string().max(10000),
+                  tags: z.array(z.string().max(80)).max(50),
+                  platforms: z
+                    .array(z.enum(["youtube", "instagram", "tiktok"]))
+                    .max(5),
+                  scheduledAt: z.string().max(100).optional(),
+                  visibility: z
+                    .enum(["public", "unlisted", "private"])
+                    .optional(),
+                  videoFile: z.string().max(1000).optional(),
+                  thumbnailFile: z.string().max(1000).optional(),
+                  status: z.enum([
+                    "rascunho",
+                    "pronto",
+                    "agendado",
+                    "publicado",
+                  ]),
+                  publishedUrl: z.string().max(2000).optional(),
+                })
+                .optional(),
+            }),
+          })
+          .parse(args);
+        return ctx.studio.updateEpisode(a.id, a.patch);
+      }
+      case "studio.episode.delete":
+        if (!ctx.studio) return;
+        ctx.studio.deleteEpisode(id.parse(args.id));
+        return;
+      case "studio.episode.files":
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        return ctx.studio.episodeFiles(id.parse(args.id));
+      case "studio.episode.openChat": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id,
+            role: z.enum(["edicao", "assets"]),
+            agent: agent.optional(),
+            prompt: z.string().max(40000).optional(),
+            sendNow: z.boolean().optional(),
+            orchestrator: z.boolean().optional(),
+          })
+          .parse(args);
+        return ctx.studio.openEpisodeChat(a.id, a.role, {
+          agent: a.agent,
+          prompt: a.prompt,
+          sendNow: a.sendNow,
+          orchestrator: a.orchestrator,
+        });
+      }
+      case "studio.episode.startPilot": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id,
+            orientation: z.string().max(8000).optional(),
+            agent: agent.optional(),
+          })
+          .parse(args);
+        return ctx.studio.startPilot(a.id, {
+          orientation: a.orientation,
+          agent: a.agent,
+        });
+      }
+      case "studio.episode.stopPilot":
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        return ctx.studio.stopPilot(id.parse(args.id));
+      case "studio.radar.add": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            channelId: id.optional(),
+            seriesId: id.optional(),
+            title: z.string().trim().min(1).max(300),
+            url: z.string().trim().min(1).max(2000),
+            source: z.enum(["youtube", "twitch", "manual"]).optional(),
+            channelName: z.string().max(200).optional(),
+            durationSec: z.number().int().min(0).max(1000000).optional(),
+            views: z.number().int().min(0).optional(),
+            score: z.number().min(0).max(10).optional(),
+            notes: z.string().max(4000).optional(),
+          })
+          .parse(args);
+        return ctx.studio.addRadar(a);
+      }
+      case "studio.radar.update": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            id,
+            patch: z.object({
+              status: z
+                .enum(["novo", "aprovado", "adaptado", "descartado"])
+                .optional(),
+              score: z.number().min(0).max(10).optional(),
+              notes: z.string().max(4000).optional(),
+              seriesId: id.optional(),
+              channelId: id.optional(),
+            }),
+          })
+          .parse(args);
+        return ctx.studio.updateRadar(a.id, a.patch);
+      }
+      case "studio.radar.remove":
+        if (!ctx.studio) return;
+        ctx.studio.removeRadar(id.parse(args.id));
+        return;
+      case "studio.radar.search": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z
+          .object({
+            query: z.string().trim().min(1).max(300),
+            maxResults: z.number().int().min(1).max(15).optional(),
+            channelId: id.optional(),
+            seriesId: id.optional(),
+          })
+          .parse(args);
+        return ctx.studio.searchAndSaveRadar(a);
+      }
+      case "studio.radar.convert": {
+        if (!ctx.studio)
+          throw new Error("Estúdio de Vídeo indisponível neste processo.");
+        const a = z.object({ radarId: id, seriesId: id }).parse(args);
+        return ctx.studio.convertRadarToEpisode(a.radarId, a.seriesId);
+      }
       default:
         throw new Error("Operação desconhecida.");
     }

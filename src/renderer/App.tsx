@@ -59,6 +59,8 @@ import {
   Network,
   CornerDownRight,
   Cloud,
+  Globe,
+  Clapperboard,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -137,6 +139,8 @@ import { QuickChat, quickChatStatus, useQuickChat } from "./QuickChat";
 import { VoicePanel } from "./Voice";
 import { GamingBench } from "./GamingBench";
 import { SkillTester } from "./SkillTester";
+import { BrowserPane } from "./BrowserPane";
+import { StudioView } from "./Studio";
 import { CodebitMark } from "./Mark";
 import { MemberBadge } from "./MemberBadge";
 import { uiLocale, effortName, setLanguage, tr, useLanguage } from "./i18n";
@@ -156,7 +160,14 @@ export default function App() {
     localStorage.getItem("codebit.task") || "",
   );
   const [view, setView] = useState<
-    "workspace" | "settings" | "extensions" | "board" | "gaming" | "skill-tester"
+    | "workspace"
+    | "settings"
+    | "extensions"
+    | "board"
+    | "gaming"
+    | "skill-tester"
+    | "browser"
+    | "studio"
   >("workspace");
   const [testerSkillId, setTesterSkillId] = useState<string>();
   const viewRef = useRef(view);
@@ -421,6 +432,14 @@ export default function App() {
       // A new plan opens in the side panel of the task on screen.
       if (event.type === "plan" && event.taskId === selectedRef.current) {
         setTab("Plano");
+        setPanel(true);
+      }
+      if (
+        event.type === "browser" &&
+        event.state.humanPrompt &&
+        event.state.humanPrompt.taskId === selectedRef.current
+      ) {
+        setTab("Navegador");
         setPanel(true);
       }
       if (event.type === "open-task") {
@@ -1119,6 +1138,20 @@ export default function App() {
           })()}
         </button>
         <button
+          className={`board-link ${view === "studio" ? "active-link" : ""}`}
+          onClick={() => setView("studio")}
+        >
+          <Clapperboard size={17} />
+          {tr("Estúdio de Vídeo")}
+        </button>
+        <button
+          className={`board-link ${view === "browser" ? "active-link" : ""}`}
+          onClick={() => setView("browser")}
+        >
+          <Globe size={17} />
+          {tr("Navegador")}
+        </button>
+        <button
           className={`board-link ${chatOpen ? "active-link" : ""}`}
           title={tr("Perguntas e execuções rápidas, sem histórico (Ctrl+J)")}
           onClick={toggleChat}
@@ -1490,6 +1523,43 @@ export default function App() {
                   {task.parentId && (
                     <span className="badge">{tr("tarefa vinculada")}</span>
                   )}
+                  {task.studio && (
+                    <span className="studio-title-role-bar">
+                      <button
+                        type="button"
+                        className="badge orchestrator-parent-link"
+                        title={tr("Voltar ao Estúdio de Vídeo")}
+                        onClick={() => setView("studio")}
+                      >
+                        <Clapperboard size={11} />
+                        {task.studio.role === "edicao"
+                          ? tr("Estúdio · Edição")
+                          : tr("Estúdio · Assets")}
+                      </button>
+                      <button
+                        type="button"
+                        className="badge orchestrator-parent-link"
+                        title={tr("Alternar para a conversa do outro papel deste episódio")}
+                        onClick={() =>
+                          void run(async () => {
+                            const nextRole =
+                              task.studio!.role === "edicao"
+                                ? "assets"
+                                : "edicao";
+                            const res = await api<{ task: { id: string } }>(
+                              "studio.episode.openChat",
+                              { id: task.studio!.episodeId, role: nextRole },
+                            );
+                            if (res?.task?.id) openTask(res.task.id);
+                          })
+                        }
+                      >
+                        {task.studio.role === "edicao"
+                          ? tr("→ Assets")
+                          : tr("→ Edição")}
+                      </button>
+                    </span>
+                  )}
                 </span>
               </>
             ) : (
@@ -1500,9 +1570,13 @@ export default function App() {
                     ? "Gaming Bench"
                     : view === "skill-tester"
                       ? "Skill Tester"
-                      : view === "workspace"
-                        ? tr("Seu próximo projeto começa aqui")
-                        : tr("Configurações")}
+                      : view === "studio"
+                        ? tr("Estúdio de Vídeo (Quadro)")
+                        : view === "browser"
+                          ? tr("Navegador interno")
+                          : view === "workspace"
+                            ? tr("Seu próximo projeto começa aqui")
+                            : tr("Configurações")}
               </span>
             )}
           </div>
@@ -1703,6 +1777,26 @@ export default function App() {
             onOpenMarkdown={openMarkdown}
             onOpenPath={openPathWithBase}
           />
+        ) : view === "studio" ? (
+          <StudioView
+            snapshot={snapshot}
+            run={run}
+            onOpenTask={(taskId, opts) => {
+              openTask(taskId);
+              if (opts?.openBrowser) {
+                setPanel(true);
+                setTab("Navegador");
+              }
+            }}
+            onOpenBrowserUrl={(url) => {
+              setView("browser");
+              void run(() => api("browser.goto", { url }));
+            }}
+          />
+        ) : view === "browser" ? (
+          <div className="browser-view-shell">
+            <BrowserPane run={run} />
+          </div>
         ) : view !== "workspace" ? (
           <SettingsView
             snapshot={snapshot}
@@ -1859,6 +1953,10 @@ export default function App() {
                   onOpenImage={openImage}
                   onOpenPath={openPath}
                   onShowPlan={showPlan}
+                  onOpenBrowser={() => {
+                    setPanel(true);
+                    setTab("Navegador");
+                  }}
                 />
                 {task.status === "running" && (
                   <div className="working">
@@ -3345,6 +3443,7 @@ const EntryView = memo(
     onOpenImage,
     onOpenPath,
     onShowPlan,
+    onOpenBrowser,
     who,
     toText,
   }: {
@@ -3366,6 +3465,7 @@ const EntryView = memo(
     // Opens any path the chat mentions where it belongs.
     onOpenPath: (path: string) => Promise<void>;
     onShowPlan: () => void;
+    onOpenBrowser?: () => void;
   }) {
     useLanguage();
     return (
@@ -3520,6 +3620,7 @@ const EntryView = memo(
             taskId={taskId}
             run={run}
             onShowPlan={onShowPlan}
+            onOpenBrowser={onOpenBrowser}
           />
         )}
         {e.kind === "image" &&

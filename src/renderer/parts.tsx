@@ -260,6 +260,7 @@ export function RequestCard({
   run,
   onRespond,
   onShowPlan,
+  onOpenBrowser,
 }: {
   entry: Entry;
   taskId: string;
@@ -268,6 +269,8 @@ export function RequestCard({
   onRespond?: (value: any) => Promise<unknown>;
   // Opens the plan in the side panel, for plan approvals.
   onShowPlan?: () => void;
+  // Opens the internal browser pane for browser_request_human prompts.
+  onOpenBrowser?: () => void;
 }) {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [sending, setSending] = useState(false);
@@ -283,10 +286,14 @@ export function RequestCard({
     }
   }
   return (
-    <div className={`request-card ${entry.resolved ? "resolved" : "pending"}`}>
+    <div
+      className={`request-card ${entry.resolved ? "resolved" : "pending"} ${r.browser ? "browser-request" : ""}`}
+    >
       <div className="request-heading">
         {r.plan ? (
           <ListChecks size={19} />
+        ) : r.browser ? (
+          <Globe size={18} />
         ) : r.social ? (
           <Share2 size={18} />
         ) : r.discord ? (
@@ -297,6 +304,24 @@ export function RequestCard({
         <strong>{r.title}</strong>
         {entry.resolved && <span className="badge">Resolvida</span>}
       </div>
+      {r.browser && !entry.resolved && (
+        <div className="request-browser-note">
+          <span>
+            {tr("O Modo Manual foi ativado no Navegador interno.")}
+            {r.browser.url ? ` (${r.browser.url})` : ""}
+          </span>
+          {onOpenBrowser && (
+            <button
+              type="button"
+              className="quiet compact"
+              onClick={onOpenBrowser}
+            >
+              <Globe size={13} />
+              {tr("Abrir Navegador")}
+            </button>
+          )}
+        </div>
+      )}
       {r.blast && <BlastView blast={r.blast} />}
       {r.detail && <pre>{r.detail}</pre>}
       {r.discord && !entry.resolved && (
@@ -399,11 +424,13 @@ export function RequestCard({
               >
                 {r.plan
                   ? "Continuar planejando"
-                  : r.social
-                    ? "Não publicar"
-                    : r.blast || r.discord
-                      ? "Cancelar"
-                      : "Recusar"}
+                  : r.browser
+                    ? "Cancelar"
+                    : r.social
+                      ? "Não publicar"
+                      : r.blast || r.discord
+                        ? "Cancelar"
+                        : "Recusar"}
               </button>
               <button
                 className="primary"
@@ -412,11 +439,13 @@ export function RequestCard({
               >
                 {r.plan
                   ? "Aprovar e executar"
-                  : r.social
-                    ? "Publicar"
-                    : r.discord
-                      ? "Confirmar no Discord"
-                      : "Permitir"}
+                  : r.browser
+                    ? "Já concluí · Continuar"
+                    : r.social
+                      ? "Publicar"
+                      : r.discord
+                        ? "Confirmar no Discord"
+                        : "Permitir"}
               </button>
             </>
           ) : (

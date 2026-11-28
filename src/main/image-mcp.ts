@@ -4,19 +4,27 @@ import { answerHook } from "./agy-hook";
 import { postBridge } from "./bridge-client";
 import { discordTools } from "./discord-tools";
 import { orchestratorTools } from "./orchestrator";
+import { browserTools } from "./browser-tools";
 const send = (id: any, result: any) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
 if (
   process.env.CODEBIT_TOOLS &&
-  !["images", "social", "discord", "skills", "orchestrator", "hook"].includes(
-    process.env.CODEBIT_TOOLS,
-  )
+  ![
+    "images",
+    "social",
+    "discord",
+    "skills",
+    "orchestrator",
+    "browser",
+    "hook",
+  ].includes(process.env.CODEBIT_TOOLS)
 )
   throw new Error("Esta ferramenta interna foi removida do Codebit.");
 const social = process.env.CODEBIT_TOOLS === "social";
 const discord = process.env.CODEBIT_TOOLS === "discord";
 const skills = process.env.CODEBIT_TOOLS === "skills";
 const orchestrator = process.env.CODEBIT_TOOLS === "orchestrator";
+const browser = process.env.CODEBIT_TOOLS === "browser";
 const imageList = {
   type: "array",
   maxItems: 10,
@@ -180,7 +188,9 @@ const tools = discord
       ? skillTools
       : orchestrator
         ? orchestratorTools
-        : [
+        : browser
+          ? browserTools
+          : [
         {
           name: "generate_image",
           description:
@@ -253,7 +263,9 @@ input?.on("line", async (line) => {
                 ? "codebit-skills"
                 : orchestrator
                   ? "codebit-orchestrator"
-                  : "codebit-images",
+                  : browser
+                    ? "codebit-browser"
+                    : "codebit-images",
           version: appVersion,
         },
       });
@@ -263,12 +275,12 @@ input?.on("line", async (line) => {
       if (!tools.some((t) => t.name === msg.params.name))
         throw new Error("Ferramenta desconhecida.");
       const args = msg.params.arguments;
-      if (social || discord || skills || orchestrator) {
+      if (social || discord || skills || orchestrator || browser) {
         const { ok, data } = await postBridge(
           process.env.CODEBIT_TOOL_URL!,
           process.env.CODEBIT_TOOL_TOKEN,
           JSON.stringify({ tool: msg.params.name, args: args ?? {} }),
-          // The user approves each post and each risky Discord action,
+          // The user approves each post, risky Discord action and browser_request_human,
           // which can take a while; session_wait caps at 120s.
           skills ? 30_000 : orchestrator ? 180_000 : 3_600_000,
         );

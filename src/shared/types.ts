@@ -248,6 +248,13 @@ export interface Task {
     category: string;
     createdAt: string;
   };
+  // Video Studio (Quadro) link: keeps episode Edição / Assets sessions tied to their episode.
+  studio?: {
+    channelId: string;
+    seriesId: string;
+    episodeId: string;
+    role: "edicao" | "assets";
+  };
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -275,6 +282,8 @@ export interface RequestPrompt {
   discord?: boolean;
   // A command that deletes files or throws away work: what it reaches.
   blast?: BlastPreview;
+  // An internal browser step waiting for the human user (OAuth, 2FA, CAPTCHA).
+  browser?: { reason: string; url?: string };
 }
 // What a destructive command would reach, measured before it runs.
 export interface BlastPreview {
@@ -730,7 +739,38 @@ export type AppEvent =
   // A task got a new plan: show it in the side panel.
   | { type: "plan"; taskId: string }
   | { type: "quick"; run: QuickRun }
-  | { type: "quick-removed"; id: string };
+  | { type: "quick-removed"; id: string }
+  | { type: "browser"; state: BrowserState }
+  | { type: "browser-frame"; data: string; width: number; height: number; at: number }
+  | { type: "studio-refresh" };
+export interface BrowserTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+}
+export interface BrowserHumanPrompt {
+  taskId: string;
+  reason: string;
+  url: string;
+  requestedAt: string;
+}
+export interface BrowserState {
+  running: boolean;
+  mode: "local" | "remote";
+  manualControl: boolean;
+  activeTabId: string;
+  tabs: BrowserTabInfo[];
+  url: string;
+  title: string;
+  loading: boolean;
+  viewport: { width: number; height: number };
+  streaming: boolean;
+  controlledByTaskId?: string;
+  humanPrompt?: BrowserHumanPrompt;
+  lastError?: string;
+  lastAction?: string;
+}
 export interface RemoteServerInfo {
   mode: "desktop" | "headless";
   version: string;

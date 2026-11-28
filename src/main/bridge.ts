@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { Runtime } from "./runtime";
 import { discordToolNames } from "./discord-tools";
 import { validateOrchestratorCall } from "./orchestrator";
+import { validateBrowserCall } from "./browser-tools";
 // hook: Antigravity CLI's tool hook, keyed by session instead of task.
 export type BridgeKind =
   | "images"
@@ -10,12 +11,17 @@ export type BridgeKind =
   | "discord"
   | "skills"
   | "orchestrator"
+  | "browser"
   | "hook";
 const socialTools = ["social_accounts", "instagram_publish", "linkedin_publish", "patreon_publish"];
 const skillTools = ["skills_list", "skill_read", "skill_file"];
 function validate(kind: BridgeKind, args: any) {
   if (kind === "orchestrator") {
     validateOrchestratorCall(args);
+    return;
+  }
+  if (kind === "browser") {
+    validateBrowserCall(args);
     return;
   }
   if (kind === "skills") {
@@ -136,9 +142,11 @@ export class ImageBridge {
                   ? await runtime.skillsTool(grant.taskId, args)
                   : grant.kind === "orchestrator"
                     ? await runtime.orchestratorTool(grant.taskId, args)
-                    : grant.kind === "hook"
-                      ? await runtime.hookTool(grant.taskId, args)
-                      : (() => { throw new Error("Ferramenta removida."); })();
+                    : grant.kind === "browser"
+                      ? await runtime.browserTool(grant.taskId, args)
+                      : grant.kind === "hook"
+                        ? await runtime.hookTool(grant.taskId, args)
+                        : (() => { throw new Error("Ferramenta removida."); })();
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -163,9 +171,15 @@ export class ImageBridge {
     env: Record<string, string> = {},
   ) {
     if (
-      !["images", "social", "discord", "skills", "orchestrator", "hook"].includes(
-        kind,
-      )
+      ![
+        "images",
+        "social",
+        "discord",
+        "skills",
+        "orchestrator",
+        "browser",
+        "hook",
+      ].includes(kind)
     )
       throw new Error("Ferramenta removida.");
     for (const [key, grant] of this.tokens)

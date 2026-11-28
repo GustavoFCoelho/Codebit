@@ -49,6 +49,7 @@ import type { RequestPrompt, SocialPreview } from "../shared/types";
 import type { SocialService } from "./social";
 import { discordReply, type DiscordService } from "./discord";
 import { discordRisk } from "./discord-tools";
+import type { BrowserService } from "./browser";
 import {
   executeOrchestratorTool,
   orchestratorPromptNotes,
@@ -125,6 +126,8 @@ export class Runtime {
   social?: SocialService;
   // The projects' Discord bots, like social.
   discord?: DiscordService;
+  // Internal interactive browser exposed to UI and MCP codebit_browser.
+  browser?: BrowserService;
   // The user's secrets, given to every agent session; set by the app.
   secrets?: SecretVault;
   // What an agent sees of the image it made: the app sends a reduced copy,
@@ -525,6 +528,7 @@ export class Runtime {
     orchestratorParentId?: string;
     orchestratorRole?: string;
     nativeSubagents?: boolean;
+    studio?: Task["studio"];
     parentId?: string;
     // An existing folder, for a saved prompt's run kept as a conversation.
     cwd?: string;
@@ -574,6 +578,7 @@ export class Runtime {
       ...(input.nativeSubagents !== undefined
         ? { nativeSubagents: input.nativeSubagents }
         : {}),
+      ...(input.studio ? { studio: input.studio } : {}),
     };
     this.store.put("task", task);
     this.refresh();
@@ -1009,6 +1014,9 @@ export class Runtime {
           : {}),
         ...(task.projectId && this.discord?.connection(task.projectId)
           ? { codebit_discord: this.bridgeConfig(task.id, "discord") }
+          : {}),
+        ...(this.browser
+          ? { codebit_browser: this.bridgeConfig(task.id, "browser") }
           : {}),
       },
       this.secrets?.env(task.agent),
@@ -2817,6 +2825,88 @@ export class Runtime {
       return discordReply(result);
     }
     return discordReply(await this.discord.run(bot, call.tool, args));
+  }
+  // The codebit_browser tools: live interactive browser available both locally
+  // and on remote headless cloud VMs. Login/2FA/CAPTCHA pause for the human.
+  async browserTool(taskId: string, call: { tool: string; args: any }) {
+    taskId = roomOf(taskId);
+    const task = this.task(taskId);
+    if (!this.browser) {
+      throw new Error("O Navegador interno não está ativo neste processo.");
+    }
+    const args = call.args ?? {};
+    const mutating = ["browser_click", "browser_type", "browser_press"];
+    if (task.mode === "plan" && mutating.includes(call.tool)) {
+      throw new Error(
+        "Interações de escrita/clique no Navegador estão desabilitadas no modo Planejar. Use leitura, inspeção ou captura.",
+      );
+    }
+    if (call.tool === "browser_request_human") {
+      if (args.url) {
+        await this.browser.goto(String(args.url), taskId);
+      } else if (!(await this.browser.state()).running) {
+        await this.browser.start();
+      }
+      const before = await this.browser.state();
+      const reason = String(args.reason || "Ação manual necessária no navegador.");
+      await this.browser.setHumanPrompt({
+        taskId,
+        reason,
+        url: before.url || args.url || "",
+        requestedAt: new Date().toISOString(),
+      });
+      this.entry(taskId, "activity", `Navegador · aguardando usuário: ${reason}`);
+      let accepted = false;
+      try {
+        accepted = await this.askApproval(taskId, {
+          title: "Login ou ação necessária no Navegador",
+          detail: reason,
+          browser: { reason, url: before.url || args.url },
+        });
+      } finally {
+        await this.browser.setHumanPrompt(undefined).catch(() => {});
+      }
+      const after = await this.browser.state();
+      this.entry(
+        taskId,
+        "activity",
+        accepted
+          ? `Navegador · usuário retomou controle (${after.url || "aba ativa"})`
+          : "Navegador · usuário cancelou a ação solicitada",
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              resumed: accepted,
+              url: after.url,
+              title: after.title,
+              note: accepted
+                ? "O usuário concluiu a etapa manual no Navegador. Continue a tarefa."
+                : "O usuário cancelou a etapa manual. Não insista; pergunte como proceder.",
+            }),
+          },
+        ],
+      };
+    }
+
+    const result = await this.browser.runAgentTool(taskId, call.tool, args);
+    this.entry(taskId, "activity", `Navegador · ${result.summary}`);
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(result.data) },
+        ...(result.image
+          ? [
+              {
+                type: "image",
+                mimeType: result.image.mimeType,
+                data: result.image.data,
+              },
+            ]
+          : []),
+      ],
+    };
   }
   // An image of the task (generated or attached) by its id, or a file by
   // its path, absolute or from the task folder.

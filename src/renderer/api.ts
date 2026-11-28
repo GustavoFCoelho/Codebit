@@ -259,6 +259,22 @@ export const fileAbsUrl = (path: string, version?: number) => {
   return `codebit://file/_abs?path=${encodeURIComponent(path)}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}`;
 };
 
+// Media (video/image/audio) inside a Video Studio episode folder.
+export const studioMediaUrl = (episodeId: string, file: string) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/studio/${encodeURIComponent(episodeId)}?file=${encodeURIComponent(file)}&token=${encodeURIComponent(remote.token)}`;
+  return `codebit://studio-media/${encodeURIComponent(episodeId)}?file=${encodeURIComponent(file)}`;
+};
+
+// Cast/Style reference images inside a Video Studio series folder.
+export const studioSeriesMediaUrl = (seriesId: string, file: string) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/studio-series/${encodeURIComponent(seriesId)}?file=${encodeURIComponent(file)}&token=${encodeURIComponent(remote.token)}`;
+  return `codebit://studio-series/${encodeURIComponent(seriesId)}?file=${encodeURIComponent(file)}`;
+};
+
 export const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 export const fileDir = (path: string) => {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
