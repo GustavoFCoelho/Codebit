@@ -84,6 +84,21 @@ else
 fi
 
 echo "=== [5/7] Clonando/atualizando Codebit e compilando servidor ==="
+GIT_ENV=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  ASKPASS="/tmp/codebit-git-askpass.sh"
+  cat >"$ASKPASS" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  *Username*) echo "x-access-token" ;;
+  *) echo "$GITHUB_TOKEN" ;;
+esac
+EOF
+  chmod 700 "$ASKPASS"
+  export GIT_ASKPASS="$ASKPASS"
+  export GIT_TERMINAL_PROMPT=0
+fi
+
 if [ -d "$APP_DIR/.git" ]; then
   git -C "$APP_DIR" fetch --all --prune -q
   git -C "$APP_DIR" checkout -q "$CODEBIT_BRANCH"

@@ -58,6 +58,7 @@ Nunca cole chaves ou senhas diretamente nas células do notebook. Use o cofre na
 |---|---|---|
 | `CODEBIT_VAULT_PASSPHRASE` | Crie uma senha forte sua (ex.: frase secreta) | Criptografa com `AES-256-CBC + PBKDF2` suas sessões de login do `agy`, `claude` e `codex` antes de salvar no Google Drive |
 | `TS_AUTHKEY` | Cole a chave `tskey-auth-...` gerada na Parte 1 | Conecta a VM Colab automaticamente na sua rede privada Tailscale |
+| `GITHUB_TOKEN` | Personal Access Token (Fine-grained, leitura de `Contents` em `Codebit`) | Permite clonar/atualizar o repositório privado `GustavoFCoelho/Codebit` sem gravar token na URL nem em `.git/config` |
 
 ---
 
