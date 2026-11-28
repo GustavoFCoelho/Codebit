@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # Codebit Cloud — Etapa 2A: Toolchain de Criação na VM Colab G4 (Linux x64)
 # Instala de forma idempotente no SSD efêmero (/opt):
@@ -125,6 +126,7 @@ done
 cat >/usr/local/bin/use-java <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 VER="${1:-25}"
 TARGET="/opt/jdks/jdk-${VER}"
 if [ ! -x "$TARGET/bin/java" ]; then
@@ -241,4 +243,5 @@ PY
 fi
 
 chown -R "$RUN_USER:$RUN_USER" "$ASSETS_DST" "$RUN_HOME/.config" 2>/dev/null || true
+chmod -R a+rX /opt/blender /opt/blockbench /opt/jdks /opt/dotnet /opt/er-venv /opt/ms-playwright 2>/dev/null || true
 echo "Toolchain 2A pronta!"

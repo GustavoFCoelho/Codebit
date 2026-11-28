@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # Codebit Cloud — Bootstrap para VM Google Colab G4 (RTX PRO 6000 Blackwell 96 GB)
 # Sobe Node 22+, Claude Code CLI, Codex CLI, Antigravity CLI (agy), Tailscale
@@ -92,9 +93,11 @@ done
 echo "=== [4/7] Restaurando credenciais dos CLIs para $RUN_HOME ==="
 # Guarda a senha em RAM (/run, root-only chmod 600) para stop.sh atualizar tokens renovados
 if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
-  umask 077
-  printf '%s' "$CODEBIT_VAULT_PASSPHRASE" >/run/codebit-vault.pass
-  chmod 600 /run/codebit-vault.pass
+  (
+    umask 077
+    printf '%s' "$CODEBIT_VAULT_PASSPHRASE" >/run/codebit-vault.pass
+    chmod 600 /run/codebit-vault.pass
+  )
 fi
 if [ -f "$VAULT_FILE" ]; then
   if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
@@ -152,6 +155,9 @@ if [ ! -d node_modules ]; then
 fi
 echo "Compilando codebit-server e interface web..."
 npm run build --loglevel=warn
+# Garante leitura/execução pelo usuário não-root codebit mesmo se uma execução anterior usou umask restritiva
+chmod a+rx "$APP_DIR"
+chmod -R a+rX "$APP_DIR/dist" "$APP_DIR/node_modules" "$APP_DIR/cloud" 2>/dev/null || true
 
 # Workspace local efêmero (SSD NVMe) + staging de entregas (sincronizado ao Drive pelo sync-drive.sh)
 ln -sfn "$DELIVERABLES_STAGE" "$WORKSPACE_DIR/deliverables"
