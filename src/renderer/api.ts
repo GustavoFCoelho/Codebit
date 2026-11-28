@@ -1,22 +1,264 @@
-import type { DesktopAPI } from "../shared/types";
+import type { AppEvent, DesktopAPI, RemoteServerInfo } from "../shared/types";
+
 declare global {
   interface Window {
     codebit: DesktopAPI;
   }
 }
-export const api = <T = any>(method: string, args?: any): Promise<T> =>
-  window.codebit.call<T>(method, args);
-export const artifactUrl = (id: string) =>
-  `codebit://artifact/${encodeURIComponent(id)}`;
+
+export interface RemoteConfig {
+  url: string;
+  token: string;
+  label?: string;
+  active: boolean;
+}
+
+const STORAGE_KEY = "codebit.remote.v1";
+
+// Window chrome and OS-external links remain handled by the local Electron host
+// even when the workspace itself is connected to a remote Cloud VM.
+const LOCAL_ONLY_METHODS = new Set([
+  "window.minimize",
+  "window.maximize",
+  "window.close",
+  "external.open",
+]);
+
+export function hasDesktopShell(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as unknown as { codebit?: DesktopAPI }).codebit?.call ===
+      "function"
+  );
+}
+
+function normalizeUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+export function getRemoteConfig(): RemoteConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        url: typeof parsed.url === "string" ? normalizeUrl(parsed.url) : "",
+        token: typeof parsed.token === "string" ? parsed.token.trim() : "",
+        label: typeof parsed.label === "string" ? parsed.label.trim() : "",
+        active: Boolean(parsed.active),
+      };
+    }
+  } catch {
+    /* localStorage unavailable in restricted contexts. */
+  }
+  if (!hasDesktopShell() && typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      url: normalizeUrl(window.location.origin),
+      token: params.get("token")?.trim() || "",
+      label: "Nuvem",
+      active: true,
+    };
+  }
+  return { url: "", token: "", label: "", active: false };
+}
+
+let currentRemote: RemoteConfig = getRemoteConfig();
+const connectionListeners = new Set<() => void>();
+const eventHandlers = new Set<(event: AppEvent) => void>();
+let activeStreamCleanup: (() => void) | undefined;
+
+export function isRemoteConnected(): boolean {
+  if (typeof window === "undefined") return false;
+  if (!hasDesktopShell()) return true;
+  return !!(currentRemote.active && currentRemote.url && currentRemote.token);
+}
+
+export function activeRemoteBase(): { url: string; token: string } | null {
+  if (!isRemoteConnected()) return null;
+  return {
+    url: currentRemote.url || normalizeUrl(window.location.origin),
+    token: currentRemote.token,
+  };
+}
+
+function dispatchEvent(event: AppEvent) {
+  for (const h of eventHandlers) {
+    try {
+      h(event);
+    } catch {
+      /* Isolate subscriber failures. */
+    }
+  }
+}
+
+function bindEventSource() {
+  activeStreamCleanup?.();
+  activeStreamCleanup = undefined;
+
+  const remote = activeRemoteBase();
+  if (remote) {
+    if (!remote.token || typeof EventSource === "undefined") return;
+    const url = `${remote.url}/api/events?token=${encodeURIComponent(remote.token)}`;
+    const es = new EventSource(url);
+    es.onmessage = (msg) => {
+      try {
+        dispatchEvent(JSON.parse(msg.data) as AppEvent);
+      } catch {
+        /* Ignore malformed event frame. */
+      }
+    };
+    activeStreamCleanup = () => es.close();
+    return;
+  }
+
+  if (hasDesktopShell()) {
+    activeStreamCleanup = window.codebit!.onEvent(dispatchEvent);
+  }
+}
+
+export function onAppEvent(handler: (event: AppEvent) => void): () => void {
+  const first = eventHandlers.size === 0;
+  eventHandlers.add(handler);
+  if (first) bindEventSource();
+  return () => {
+    eventHandlers.delete(handler);
+    if (eventHandlers.size === 0) {
+      activeStreamCleanup?.();
+      activeStreamCleanup = undefined;
+    }
+  };
+}
+
+export function onConnectionChange(listener: () => void): () => void {
+  connectionListeners.add(listener);
+  return () => connectionListeners.delete(listener);
+}
+
+function persistRemote(next: RemoteConfig) {
+  currentRemote = {
+    url: normalizeUrl(next.url),
+    token: next.token.trim(),
+    label: next.label?.trim() || "",
+    active: next.active,
+  };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(currentRemote));
+  } catch {
+    /* Ignore storage quota errors. */
+  }
+  if (eventHandlers.size > 0) bindEventSource();
+  for (const l of connectionListeners) l();
+}
+
+export function saveRemoteConfig(next: Partial<RemoteConfig>) {
+  persistRemote({ ...currentRemote, ...next });
+}
+
+export function connectRemote(url: string, token: string, label?: string) {
+  persistRemote({
+    url: normalizeUrl(url),
+    token: token.trim(),
+    label: label?.trim() || currentRemote.label,
+    active: true,
+  });
+}
+
+export function disconnectRemote() {
+  persistRemote({ ...currentRemote, active: false });
+}
+
+async function remoteCall<T>(
+  baseUrl: string,
+  token: string,
+  method: string,
+  args?: any,
+): Promise<T> {
+  const res = await fetch(`${normalizeUrl(baseUrl)}/api/call`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token.trim()}`,
+    },
+    body: JSON.stringify({ method, args: args ?? {} }),
+  });
+  let payload: any;
+  try {
+    payload = await res.json();
+  } catch {
+    throw new Error(
+      `Servidor remoto respondeu HTTP ${res.status} (verifique a URL Tailscale e se o codebit-server está rodando).`,
+    );
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new Error(payload?.error || `Erro HTTP ${res.status} no servidor remoto.`);
+  }
+  return payload.result as T;
+}
+
+export async function testRemoteConnection(
+  url: string,
+  token: string,
+): Promise<RemoteServerInfo> {
+  const cleanUrl = normalizeUrl(url);
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    throw new Error("Informe uma URL começando com http:// ou https:// (ex.: http://codebit-colab:4789).");
+  }
+  if (!token.trim()) {
+    throw new Error("Informe o token de acesso exibido pelo codebit-server.");
+  }
+  return remoteCall<RemoteServerInfo>(cleanUrl, token, "server.info", {});
+}
+
+export const api = <T = any>(method: string, args?: any): Promise<T> => {
+  if (LOCAL_ONLY_METHODS.has(method) && hasDesktopShell()) {
+    return window.codebit!.call<T>(method, args);
+  }
+  const remote = activeRemoteBase();
+  if (remote) {
+    if (method === "external.open" && typeof args?.url === "string") {
+      window.open(args.url, "_blank", "noopener,noreferrer");
+      return Promise.resolve(undefined as T);
+    }
+    return remoteCall<T>(remote.url, remote.token, method, args);
+  }
+  if (!hasDesktopShell()) {
+    return Promise.reject(new Error("Conecte-se a um servidor Codebit remoto."));
+  }
+  return window.codebit!.call<T>(method, args);
+};
+
+export const artifactUrl = (id: string) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/artifact/${encodeURIComponent(id)}?token=${encodeURIComponent(remote.token)}`;
+  return `codebit://artifact/${encodeURIComponent(id)}`;
+};
+
 // An image mentioned in a task's chat; relative paths use the task folder.
-export const fileUrl = (taskId: string, path: string) =>
-  `codebit://file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`;
+export const fileUrl = (taskId: string, path: string) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}&token=${encodeURIComponent(remote.token)}`;
+  return `codebit://file/${encodeURIComponent(taskId)}?path=${encodeURIComponent(path)}`;
+};
+
 // An image referenced from a Markdown file outside (or inside) a task folder.
-export const fileDirUrl = (dir: string, path: string) =>
-  `codebit://file/_dir?base=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}`;
+export const fileDirUrl = (dir: string, path: string) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/file/_dir?base=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}&token=${encodeURIComponent(remote.token)}`;
+  return `codebit://file/_dir?base=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}`;
+};
+
 // Any local image opened in Codebit's built-in image viewer.
-export const fileAbsUrl = (path: string, version?: number) =>
-  `codebit://file/_abs?path=${encodeURIComponent(path)}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}`;
+export const fileAbsUrl = (path: string, version?: number) => {
+  const remote = activeRemoteBase();
+  if (remote)
+    return `${remote.url}/media/file/_abs?path=${encodeURIComponent(path)}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}&token=${encodeURIComponent(remote.token)}`;
+  return `codebit://file/_abs?path=${encodeURIComponent(path)}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}`;
+};
+
 export const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 export const fileDir = (path: string) => {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));

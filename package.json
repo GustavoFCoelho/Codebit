@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "tsc --noEmit && node scripts/build.mjs",
+    "build:server": "node scripts/build.mjs --server-only",
+    "server": "node dist/server/index.cjs",
     "start": "electron .",
     "test": "vitest run",
     "test:e2e": "playwright test",

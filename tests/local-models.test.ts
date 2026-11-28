@@ -56,7 +56,7 @@ function fixture(manager: LocalModels) {
 describe("modelos locais gerenciados", () => {
   it("expõe as operações locais na ponte restrita do renderer", async () => {
     const preload = await readFile(resolve("src/preload/index.ts"), "utf8");
-    const main = await readFile(resolve("src/main/index.ts"), "utf8");
+    const main = await readFile(resolve("src/main/rpc.ts"), "utf8");
     for (const name of ["state", "configure", "enginePath", "install", "import", "download", "remove", "stop", "cancel"]) {
       expect(preload).toContain(`"local.${name}"`);
       expect(main).toContain(`case "local.${name}"`);

@@ -25,7 +25,7 @@ import HtmlWorker from "monaco-editor/language/html/html.worker.js?worker";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { api, artifactUrl, fileName, fileUrl } from "./api";
+import { api, artifactUrl, fileName, fileUrl, onAppEvent } from "./api";
 import { isImagePath, isMarkdownPath, type PathBase } from "./mentions";
 import { MarkdownDocumentPane, MarkdownRenderer } from "./MarkdownView";
 import { tr, useLanguage } from "./i18n";
@@ -1068,7 +1068,7 @@ function TerminalPane({
     term.open(container.current!);
     termRef.current = term;
     fitRef.current = fit;
-    const unsub = window.codebit.onEvent((e) => {
+    const unsub = onAppEvent((e) => {
       if (e.type === "terminal" && e.taskId === task.id) term.write(e.data);
     });
     const data = term.onData(

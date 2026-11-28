@@ -28,7 +28,7 @@ import type {
   TaskMode,
 } from "../shared/types";
 import { agentIds, agentNames } from "../shared/types";
-import { api } from "./api";
+import { api, onAppEvent } from "./api";
 import { formatTokens, RequestCard } from "./parts";
 import { MarkdownRenderer } from "./MarkdownView";
 import { tr, useLanguage } from "./i18n";
@@ -180,7 +180,7 @@ export function SkillTester({
         .catch(() => {});
     };
     load();
-    const off = window.codebit.onEvent((e) => {
+    const off = onAppEvent((e) => {
       if (e.type === "refresh") load();
     });
     const timer = setInterval(load, 2500);

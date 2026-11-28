@@ -6,7 +6,7 @@ import {
   type VoiceState,
   type VoicePhase,
 } from "../shared/voice";
-import { api } from "./api";
+import { api, onAppEvent } from "./api";
 import { tr, useLanguage } from "./i18n";
 import "./styles/voice.css";
 const label = (phase: VoicePhase) =>
@@ -44,7 +44,7 @@ export function VoicePanel({
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    const unsub = window.codebit.onEvent((e) => {
+    const unsub = onAppEvent((e) => {
       if (e.type === "voice" && live) setState(e.state);
     });
     void api<VoiceState>("voice.state")

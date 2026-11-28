@@ -778,4 +778,33 @@ export const en: Record<string, string> = {
   "Expandir sub-sessões": "Expand sub-sessions",
   "Orquestrador · {count} sub-sessões": "Orchestrator · {count} sub-sessions",
   "{count} sub-sessões ativas": "{count} active sub-sessions",
+  "Nuvem · VM Colab / Tailscale": "Cloud · Colab VM / Tailscale",
+  "Conectar à Nuvem (VM Tailscale)": "Connect to Cloud (Tailscale VM)",
+  "Conecte o Codebit Desktop ao codebit-server rodando na sua VM Colab G4 pela rede privada Tailscale. Os CLIs (Antigravity, Claude e Codex), projetos e GPU rodam na nuvem.":
+    "Connect Codebit Desktop to the codebit-server running on your Colab G4 VM over your private Tailscale network. CLIs (Antigravity, Claude and Codex), projects and GPU run in the cloud.",
+  "Nome do servidor": "Server label",
+  "Endereço Tailscale do codebit-server": "Tailscale address of codebit-server",
+  "Token de acesso (Bearer)": "Access token (Bearer)",
+  "Cole o token exibido no notebook do Colab":
+    "Paste the token printed in the Colab notebook",
+  "Testar conexão": "Test connection",
+  "Desligar VM (stop.sh)": "Shut down VM (stop.sh)",
+  "Voltar ao Local": "Back to Local",
+  "Conectar à Nuvem": "Connect to Cloud",
+  Reconectar: "Reconnect",
+  "Conexão verificada: {host} ({platform})":
+    "Connection verified: {host} ({platform})",
+  "Ligada há {uptime}": "Up for {uptime}",
+  "{count} tarefas ativas": "{count} active tasks",
+  "Deseja salvar o backup no Google Drive e desligar a VM Colab agora? Isso encerra o consumo de Compute Units.":
+    "Save backup to Google Drive and shut down the Colab VM now? This stops Compute Units billing.",
+  "Abrir pasta na VM": "Open folder on VM",
+  "Pasta anterior": "Parent folder",
+  Ir: "Go",
+  "Carregando…": "Loading…",
+  "Nenhuma subpasta aqui.": "No subfolders here.",
+  "Abrir esta pasta": "Open this folder",
+  "Nuvem · {label}": "Cloud · {label}",
+  "Alternar entre Workspace local e VM na nuvem (Tailscale)":
+    "Switch between Local workspace and Cloud VM (Tailscale)",
 };

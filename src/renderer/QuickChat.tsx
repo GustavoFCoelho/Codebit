@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { AgentId, QuickRun, Snapshot, Task } from "../shared/types";
 import { agentIds, agentNames } from "../shared/types";
-import { api } from "./api";
+import { api, onAppEvent } from "./api";
 import { getDraft, saveDraft } from "./drafts";
 import { RequestCard } from "./parts";
 import {
@@ -82,7 +82,7 @@ function updateRun(run: QuickRun) {
   });
 }
 // Answers keep arriving with the panel closed.
-window.codebit.onEvent((e) => {
+onAppEvent((e) => {
   if (e.type === "quick" && e.run.kind === "chat") updateRun(e.run);
 });
 const subscribe = (listener: () => void) => {

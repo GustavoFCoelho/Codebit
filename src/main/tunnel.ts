@@ -10,26 +10,36 @@ import { capture, launch } from "./process";
 export async function findCloudflared(): Promise<
   { path: string; version: string } | undefined
 > {
-  const candidates = [
-    join(
-      process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)",
-      "cloudflared",
-      "cloudflared.exe",
-    ),
-    join(
-      process.env.ProgramFiles || "C:\\Program Files",
-      "cloudflared",
-      "cloudflared.exe",
-    ),
-    join(
-      process.env.LOCALAPPDATA || "",
-      "Microsoft",
-      "WinGet",
-      "Links",
-      "cloudflared.exe",
-    ),
-  ].filter((p) => existsSync(p));
-  const where = await capture("where.exe", ["cloudflared"]).catch(() => null);
+  const candidates =
+    process.platform === "win32"
+      ? [
+          join(
+            process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)",
+            "cloudflared",
+            "cloudflared.exe",
+          ),
+          join(
+            process.env.ProgramFiles || "C:\\Program Files",
+            "cloudflared",
+            "cloudflared.exe",
+          ),
+          join(
+            process.env.LOCALAPPDATA || "",
+            "Microsoft",
+            "WinGet",
+            "Links",
+            "cloudflared.exe",
+          ),
+        ].filter((p) => existsSync(p))
+      : [
+          "/usr/local/bin/cloudflared",
+          "/usr/bin/cloudflared",
+          join(process.env.HOME || "", ".local", "bin", "cloudflared"),
+        ].filter((p) => existsSync(p));
+  const where = await capture(
+    process.platform === "win32" ? "where.exe" : "which",
+    ["cloudflared"],
+  ).catch(() => null);
   if (where?.code === 0)
     candidates.push(
       ...where.stdout

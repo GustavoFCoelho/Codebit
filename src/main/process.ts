@@ -53,6 +53,15 @@ export function killTree(child: { pid?: number; kill: () => boolean }) {
       return;
     } catch {}
   }
+  if (process.platform !== "win32" && child.pid) {
+    try {
+      const killer = spawn("pkill", ["-TERM", "-P", String(child.pid)], {
+        stdio: "ignore",
+      });
+      killer.on("error", () => {});
+      killer.unref();
+    } catch {}
+  }
   try {
     child.kill();
   } catch {}

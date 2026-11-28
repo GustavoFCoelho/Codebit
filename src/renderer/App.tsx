@@ -58,6 +58,7 @@ import {
   Brain,
   Network,
   CornerDownRight,
+  Cloud,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -75,6 +76,7 @@ import type {
   Model,
   Project,
   QuickRun,
+  RemoteServerInfo,
   SavedPrompt,
   Snapshot,
   Task,
@@ -86,7 +88,18 @@ import {
   imageProviderNames,
   codexCli,
 } from "../shared/types";
-import { api, artifactUrl, fileName, fileUrl, readBase64 } from "./api";
+import {
+  api,
+  artifactUrl,
+  fileName,
+  fileUrl,
+  getRemoteConfig,
+  isRemoteConnected,
+  onAppEvent,
+  onConnectionChange,
+  readBase64,
+} from "./api";
+import { CloudConnectModal, RemoteFolderModal } from "./CloudConnect";
 import {
   ActivityIcon,
   AgentMark,
@@ -222,6 +235,10 @@ export default function App() {
   const [imageLoading, setImageLoading] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickSelected, setQuickSelected] = useState<string>();
+  const [cloudModal, setCloudModal] = useState(false);
+  const [remoteFolderModal, setRemoteFolderModal] = useState(false);
+  const [remoteActive, setRemoteActive] = useState(() => isRemoteConnected());
+  const [remoteInfo, setRemoteInfo] = useState<RemoteServerInfo>();
   // The quick chat panel; its messages live in QuickChat.tsx.
   const [chatOpen, setChatOpen] = useState(false);
   const quickChat = quickChatStatus(useQuickChat());
@@ -378,7 +395,28 @@ export default function App() {
         if (pending) void run(() => openImageModal(pending));
       })
       .catch(() => {});
-    return window.codebit.onEvent((event) => {
+    const syncRemoteInfo = () => {
+      const active = isRemoteConnected();
+      setRemoteActive(active);
+      if (active) {
+        void api<RemoteServerInfo>("server.info")
+          .then((info) => setRemoteInfo(info))
+          .catch(() => setRemoteInfo(undefined));
+      } else {
+        setRemoteInfo(undefined);
+      }
+    };
+    syncRemoteInfo();
+    const offConn = onConnectionChange(() => {
+      loaded.current = undefined;
+      setSelected("");
+      setTask(undefined);
+      setEntries([]);
+      setArtifacts([]);
+      syncRemoteInfo();
+      void run(refresh);
+    });
+    const offEvents = onAppEvent((event) => {
       if (event.type === "refresh") void run(refresh);
       // A new plan opens in the side panel of the task on screen.
       if (event.type === "plan" && event.taskId === selectedRef.current) {
@@ -401,6 +439,10 @@ export default function App() {
           setImageProgress(event.message);
       }
     });
+    return () => {
+      offConn();
+      offEvents();
+    };
   }, []);
   useEffect(() => {
     loaded.current = undefined;
@@ -726,7 +768,21 @@ export default function App() {
     setDraft(`${task && codexCli(task.agent) ? "$" : "/"}${c.name} `);
   }
   async function addProject() {
+    if (isRemoteConnected()) {
+      setRemoteFolderModal(true);
+      return;
+    }
     const p = await api<Project | null>("project.add");
+    if (p) {
+      await refresh();
+      setProjectId(p.id);
+      setTitle("");
+      setModal("new");
+    }
+  }
+  async function addRemoteProject(path: string) {
+    setRemoteFolderModal(false);
+    const p = await api<Project | null>("project.add", { path });
     if (p) {
       await refresh();
       setProjectId(p.id);
@@ -981,14 +1037,14 @@ export default function App() {
         const mdFile = files.find((f) => isMarkdownPath(f.name));
         if (mdFile) {
           e.preventDefault();
-          const filePath = window.codebit.filePath?.(mdFile);
+          const filePath = window.codebit?.filePath?.(mdFile);
           if (filePath) void run(() => openMarkdown(filePath));
           return;
         }
         const imgFile = files.find((f) => isImagePath(f.name));
         if (imgFile) {
           e.preventDefault();
-          const filePath = window.codebit.filePath?.(imgFile);
+          const filePath = window.codebit?.filePath?.(imgFile);
           if (filePath) void run(() => openImageModal(filePath));
         }
       }}
@@ -1314,10 +1370,24 @@ export default function App() {
             </div>
           )}
           <div className="sidebar-footer">
-            <span className="local-label" title={`Codebit v${appVersion}`}>
-              <span className="status-dot" />
-              {tr("Seu workspace local")}
-            </span>
+            <button
+              type="button"
+              className={`cloud-status-btn ${remoteActive ? "is-remote" : ""}`}
+              title={tr(
+                "Alternar entre Workspace local e VM na nuvem (Tailscale)",
+              )}
+              onClick={() => setCloudModal(true)}
+            >
+              <span className={`status-dot ${remoteActive ? "pulse" : ""}`} />
+              {remoteActive
+                ? tr("Nuvem · {label}", {
+                    label:
+                      getRemoteConfig().label ||
+                      remoteInfo?.hostname ||
+                      "VM",
+                  })
+                : tr("Seu workspace local")}
+            </button>
             <button
               className={`icon ${showArchived ? "active-link" : ""}`}
               title={
@@ -1437,6 +1507,27 @@ export default function App() {
             )}
           </div>
           <div className="title-actions">
+            {remoteActive && (
+              <button
+                type="button"
+                className="cloud-title-pill"
+                title={
+                  remoteInfo?.gpu
+                    ? `${remoteInfo.hostname} · ${remoteInfo.gpu}`
+                    : tr("Nuvem · VM Colab / Tailscale")
+                }
+                onClick={() => setCloudModal(true)}
+              >
+                <Cloud size={12} />
+                <span>
+                  {remoteInfo?.gpu
+                    ? remoteInfo.gpu.split("·")[0].trim()
+                    : getRemoteConfig().label ||
+                      remoteInfo?.hostname ||
+                      "Nuvem"}
+                </span>
+              </button>
+            )}
             {task && view === "workspace" && (
               <>
                 {!task.orchestratorParentId && (
@@ -3033,6 +3124,19 @@ export default function App() {
           </form>
         </div>
       )}
+      <CloudConnectModal
+        open={cloudModal}
+        serverInfo={remoteInfo}
+        onClose={() => setCloudModal(false)}
+        onConnected={() => {
+          void run(refresh);
+        }}
+      />
+      <RemoteFolderModal
+        open={remoteFolderModal}
+        onClose={() => setRemoteFolderModal(false)}
+        onSelect={(path) => void run(() => addRemoteProject(path))}
+      />
     </div>
   );
 }

@@ -731,6 +731,25 @@ export type AppEvent =
   | { type: "plan"; taskId: string }
   | { type: "quick"; run: QuickRun }
   | { type: "quick-removed"; id: string };
+export interface RemoteServerInfo {
+  mode: "desktop" | "headless";
+  version: string;
+  hostname: string;
+  platform: string;
+  arch: string;
+  cwd: string;
+  home: string;
+  workspaceDir: string;
+  gpu?: string;
+  uptimeSec: number;
+  activeTasks: number;
+  canStopRemote: boolean;
+}
+export interface RemoteDirListing {
+  path: string;
+  parent?: string;
+  entries: { name: string; path: string; isGit: boolean }[];
+}
 export interface DesktopAPI {
   call<T = any>(method: string, args?: any): Promise<T>;
   onEvent(handler: (event: AppEvent) => void): () => void;

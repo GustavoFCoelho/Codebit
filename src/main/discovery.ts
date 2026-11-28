@@ -90,11 +90,31 @@ function candidates(agent: AgentId, override?: string) {
   const roots = (process.env.PATH || "")
     .split(process.platform === "win32" ? ";" : ":")
     .filter(Boolean);
+  if (process.env.CODEBIT_EXTRA_BIN_DIRS)
+    roots.push(
+      ...process.env.CODEBIT_EXTRA_BIN_DIRS.split(
+        process.platform === "win32" ? ";" : ":",
+      ).filter(Boolean),
+    );
   roots.push(
     join(homedir(), ".local", "bin"),
-    join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "npm"),
     join(homedir(), ".cargo", "bin"),
   );
+  if (process.platform === "win32") {
+    roots.push(
+      join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "npm"),
+    );
+  } else {
+    roots.push(
+      "/usr/local/bin",
+      "/usr/bin",
+      "/opt/conda/bin",
+      join(homedir(), ".npm-global", "bin"),
+      join(homedir(), ".bun", "bin"),
+      join(homedir(), ".agy", "bin"),
+      join(homedir(), ".local", "share", "agy", "bin"),
+    );
+  }
   if (agent === "codex" || agent === "venice" || agent === "local") {
     const bundled = join(
       process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),

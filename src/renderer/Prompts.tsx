@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { Project, QuickRun, SavedPrompt, Task } from "../shared/types";
 import { agentNames } from "../shared/types";
-import { api } from "./api";
+import { api, onAppEvent } from "./api";
 import { RequestCard, SectionLabel } from "./parts";
 import { MarkdownLink, markdownUrl, type PathBase } from "./mentions";
 import { tr } from "./i18n";
@@ -254,7 +254,7 @@ export const QuickPanel = memo(function QuickPanel({
     void api<QuickRun[]>("quick.list").then((all) =>
       setRuns(all.filter((r) => r.kind !== "chat")),
     );
-    return window.codebit.onEvent((e) => {
+    return onAppEvent((e) => {
       if (e.type === "quick" && e.run.kind !== "chat")
         setRuns((all) =>
           all.some((r) => r.id === e.run.id)

@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { startCodebitServer } from "../src/server/index";
+import { browseDirectory, createFileCrypto } from "../src/main/platform";
+import type { AgentId, Installation } from "../src/shared/types";
+
+const fixture = resolve("tests/fixtures/agent.mjs");
+const cleanups: (() => Promise<void> | void)[] = [];
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+
+async function tempDir(prefix = "codebit-cloud-") {
+  const dir = await mkdtemp(join(resolve(tmpdir()), prefix));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function fakeInstallation(agent: AgentId): Installation {
+  return {
+    agent,
+    path: fixture,
+    command: process.execPath,
+    args: [fixture, agent],
+    version: "1.0.0",
+  };
+}
+
+describe("Codebit Headless Server e Camada Linux (Fase 1)", () => {
+  it("cifra e decifra segredos com AES-256-GCM e rejeita adulteração", async () => {
+    const dir = await tempDir();
+    const keyFile = join(dir, "master.key");
+    const box1 = createFileCrypto(keyFile, "");
+    const ciphertext = box1.encrypt("minha-chave-secreta-123");
+    expect(ciphertext.startsWith("v1:")).toBe(true);
+    expect(ciphertext).not.toContain("minha-chave-secreta-123");
+
+    // A second instance reading the persisted master.key decrypts cleanly.
+    const box2 = createFileCrypto(keyFile, "");
+    expect(box2.decrypt(ciphertext)).toBe("minha-chave-secreta-123");
+
+    // Tampering with ciphertext fails GCM authentication.
+    const parts = ciphertext.split(":");
+    parts[3] = Buffer.from("adulterado").toString("base64");
+    expect(() => box2.decrypt(parts.join(":"))).toThrow();
+  });
+
+  it("navega diretórios remotos e sinaliza repositórios Git", async () => {
+    const root = await tempDir();
+    await mkdir(join(root, "jogo-alpha", ".git"), { recursive: true });
+    await mkdir(join(root, "videos"), { recursive: true });
+    await mkdir(join(root, ".oculto"), { recursive: true });
+
+    const listing = await browseDirectory(root);
+    expect(listing.path).toBe(resolve(root));
+    expect(listing.entries.map((e) => e.name)).toEqual([
+      "jogo-alpha",
+      "videos",
+    ]);
+    expect(listing.entries[0].isGit).toBe(true);
+    expect(listing.entries[1].isGit).toBe(false);
+  });
+
+  it("expõe RPC autenticado, SSE, mídia e execução de agente via HTTP sem Electron", async () => {
+    const dataDir = await tempDir("codebit-srv-data-");
+    const workspace = await tempDir("codebit-srv-ws-");
+    const projDir = join(workspace, "meu-jogo");
+    await mkdir(projDir, { recursive: true });
+    // Minimal 1x1 PNG inside the project folder to test authenticated /media/file.
+    const png1x1 = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await writeFile(join(projDir, "preview.png"), png1x1);
+    await writeFile(join(projDir, "secret.txt"), "nao-servir-texto");
+
+    const srv = await startCodebitServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      autoDetect: false,
+      imageMcpPath: "noop",
+    });
+    cleanups.push(() => srv.close());
+
+    srv.runtime.agents = (["claude", "codex", "antigravity"] as AgentId[]).map(
+      (id) => ({
+        id,
+        name: id,
+        auth: "ready",
+        models: [],
+        installations: [fakeInstallation(id)],
+        selected: fakeInstallation(id),
+      }),
+    );
+
+    const call = async (
+      method: string,
+      args: any = {},
+      token = srv.token,
+    ) => {
+      const res = await fetch(`${srv.url}/api/call`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ method, args }),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+
+    // 1. Health endpoint works without auth and leaks no sensitive data.
+    const health = await fetch(`${srv.url}/api/health`).then((r) => r.json());
+    expect(health.ok).toBe(true);
+    expect(health.mode).toBe("headless");
+
+    // 2. Unauthorized requests are blocked with 401.
+    expect((await call("server.info", {}, "")).status).toBe(401);
+    expect((await call("server.info", {}, "token-errado")).status).toBe(401);
+
+    // 3. Unknown RPC method is blocked with 403.
+    expect((await call("system.exec", {})).status).toBe(403);
+
+    // 4. server.info reports headless mode and host metadata.
+    const info = await call("server.info");
+    expect(info.status).toBe(200);
+    expect(info.body.ok).toBe(true);
+    expect(info.body.result.mode).toBe("headless");
+
+    // 5. Open SSE stream before creating/sending a task to verify live refresh events.
+    const sseAbort = new AbortController();
+    cleanups.push(() => sseAbort.abort());
+    const sseRes = await fetch(
+      `${srv.url}/api/events?token=${encodeURIComponent(srv.token)}`,
+      { signal: sseAbort.signal },
+    );
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    const readPump = (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        /* Aborted during cleanup. */
+      }
+    })();
+
+    // 6. Save a secret (encrypted with AES-256-GCM) and verify snapshot never leaks its value.
+    const savedSecret = await call("secrets.save", {
+      name: "CLOUD_TEST_TOKEN",
+      value: "segredo-ultra-confidencial",
+      description: "Teste",
+    });
+    expect(savedSecret.body.ok).toBe(true);
+    const snap = await call("snapshot");
+    expect(JSON.stringify(snap.body)).not.toContain(
+      "segredo-ultra-confidencial",
+    );
+
+    // 7. Add remote project by path, trust it, create a task and run a turn with fixture CLI.
+    const added = await call("project.add", { path: projDir });
+    expect(added.body.ok).toBe(true);
+    const project = added.body.result;
+    await call("project.trust", { id: project.id, trusted: true });
+
+    const created = await call("task.create", {
+      projectId: project.id,
+      title: "Teste Remoto",
+      agent: "claude",
+    });
+    expect(created.body.ok).toBe(true);
+    const taskId = created.body.result.id;
+
+    const sent = await call("task.send", {
+      id: taskId,
+      text: "Oi servidor remoto",
+    });
+    expect(sent.body.ok).toBe(true);
+
+    // Wait for fixture turn completion.
+    let taskState: any;
+    for (let i = 0; i < 40; i++) {
+      const read = await call("task.read", { id: taskId });
+      taskState = read.body.result;
+      if (
+        taskState.task.status === "idle" &&
+        taskState.entries.some((e: any) => e.kind === "assistant")
+      )
+        break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(taskState.task.status).toBe("idle");
+    expect(
+      taskState.entries.some(
+        (e: any) =>
+          e.kind === "assistant" && e.text.includes("Olá, ação concluída."),
+      ),
+    ).toBe(true);
+
+    // 8. Media endpoint serves images inside the task folder and refuses non-images.
+    const imgRes = await fetch(
+      `${srv.url}/media/file/${encodeURIComponent(taskId)}?path=preview.png&token=${encodeURIComponent(srv.token)}`,
+    );
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get("content-type")).toBe("image/png");
+
+    const txtRes = await fetch(
+      `${srv.url}/media/file/${encodeURIComponent(taskId)}?path=secret.txt&token=${encodeURIComponent(srv.token)}`,
+    );
+    expect(txtRes.status).toBe(404);
+
+    // 9. SSE stream received refresh events during execution.
+    expect(sseBuffer).toContain('"type":"refresh"');
+    sseAbort.abort();
+    await readPump;
+  });
+});
