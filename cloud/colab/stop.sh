@@ -31,6 +31,10 @@ if [ -d "$SCRATCH_ROOT" ]; then
   rm -rf "${SCRATCH_ROOT:?}"/* 2>/dev/null || true
 fi
 
+echo "[stop] Atualizando cofre criptografado de sessões dos CLIs (tokens renovados)..."
+bash "$APP_DIR/cloud/colab/save-auth.sh" || true
+rm -f /run/codebit-vault.pass
+
 echo "[stop] Executando backup final (somente metadados leves) para o Google Drive..."
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
 

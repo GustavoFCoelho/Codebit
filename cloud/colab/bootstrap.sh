@@ -90,6 +90,12 @@ for bin in claude codex agy; do
 done
 
 echo "=== [4/7] Restaurando credenciais dos CLIs para $RUN_HOME ==="
+# Guarda a senha em RAM (/run, root-only chmod 600) para stop.sh atualizar tokens renovados
+if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
+  umask 077
+  printf '%s' "$CODEBIT_VAULT_PASSPHRASE" >/run/codebit-vault.pass
+  chmod 600 /run/codebit-vault.pass
+fi
 if [ -f "$VAULT_FILE" ]; then
   if [ -n "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \

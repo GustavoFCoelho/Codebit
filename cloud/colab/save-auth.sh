@@ -8,6 +8,11 @@ DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
 VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
 AUTH_HOME="${CODEBIT_AUTH_HOME:-$([ -d /home/codebit ] && echo /home/codebit || echo "$HOME")}"
 
+if [ -z "${CODEBIT_VAULT_PASSPHRASE:-}" ] && [ -r /run/codebit-vault.pass ]; then
+  CODEBIT_VAULT_PASSPHRASE="$(cat /run/codebit-vault.pass)"
+  export CODEBIT_VAULT_PASSPHRASE
+fi
+
 if [ -z "${CODEBIT_VAULT_PASSPHRASE:-}" ]; then
   echo "Defina CODEBIT_VAULT_PASSPHRASE antes de executar save-auth.sh." >&2
   exit 1
@@ -22,6 +27,8 @@ CANDIDATES=(
   ".gemini"
   ".config/agy"
   ".config/antigravity"
+  ".config/google-antigravity"
+  ".local/share/keyrings"
 )
 
 EXISTING=()
