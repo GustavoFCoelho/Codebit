@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Box,
   ChevronRight,
   Copy,
   Download,
   ExternalLink,
   File,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   Image as ImageIcon,
@@ -26,7 +28,14 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api, artifactUrl, fileName, fileUrl, onAppEvent } from "./api";
-import { isImagePath, isMarkdownPath, type PathBase } from "./mentions";
+import {
+  isImagePath,
+  isMarkdownPath,
+  isMediaPath,
+  isModel3DPath,
+  isVideoPath,
+  type PathBase,
+} from "./mentions";
 import { MarkdownDocumentPane, MarkdownRenderer } from "./MarkdownView";
 import { tr, useLanguage } from "./i18n";
 import type { Artifact, Task } from "../shared/types";
@@ -175,6 +184,7 @@ export function Inspector({
   onOpenPath,
   onOpenMarkdown,
   onOpenImageModal,
+  onOpenMediaModal,
   planRequest,
   tab,
   setTab,
@@ -197,6 +207,7 @@ export function Inspector({
   onOpenPath?: (path: string) => Promise<void>;
   onOpenMarkdown?: (path: string, base?: PathBase) => Promise<void>;
   onOpenImageModal?: (path: string, base?: PathBase) => Promise<void>;
+  onOpenMediaModal?: (path: string, base?: PathBase) => Promise<void>;
   // The plan approval still waiting in the chat, if any.
   planRequest?: string;
   tab: string;
@@ -355,6 +366,8 @@ export function Inspector({
                           });
                         } else if (isImagePath(f.path) && onOpenImageModal) {
                           await onOpenImageModal(f.path, { id: task.id });
+                        } else if (isMediaPath(f.path) && onOpenMediaModal) {
+                          await onOpenMediaModal(f.path, { id: task.id });
                         } else {
                           setTab("Arquivos");
                           await openFile(f.path);
@@ -509,6 +522,8 @@ export function Inspector({
                       if (item.directory) setFolder(item.path);
                       else if (isImagePath(item.path) && onOpenImageModal)
                         await onOpenImageModal(item.path, { id: task.id });
+                      else if (isMediaPath(item.path) && onOpenMediaModal)
+                        await onOpenMediaModal(item.path, { id: task.id });
                       else await openFile(item.path);
                     })
                   }
@@ -517,6 +532,10 @@ export function Inspector({
                     <Folder size={16} />
                   ) : isImagePath(item.name) ? (
                     <ImageIcon size={15} />
+                  ) : isModel3DPath(item.name) ? (
+                    <Box size={15} />
+                  ) : isVideoPath(item.name) ? (
+                    <Film size={15} />
                   ) : isMarkdownPath(item.name) ? (
                     <FileText size={15} />
                   ) : (

@@ -468,6 +468,15 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
               ),
             ).toString(),
           );
+        if (url.hostname === "media") {
+          const resolved = await rpc.mediaAsset(
+            url.searchParams.get("path") ?? "",
+            url.searchParams.get("base") ?? undefined,
+          );
+          return net.fetch(pathToFileURL(resolved).toString(), {
+            headers: request.headers,
+          });
+        }
         if (url.hostname === "studio-media") {
           const epId = decodeURIComponent(url.pathname.slice(1));
           const file = url.searchParams.get("file") ?? "";

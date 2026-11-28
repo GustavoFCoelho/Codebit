@@ -1,0 +1,197 @@
+/* Built-in Video & 3D (.glb/.gltf) Viewer + VM/Local Media Loader. */
+.mv-modal {
+  position: relative;
+}
+
+.mv-stage {
+  background: #0b0e12;
+}
+
+.mv-stage.drag-active,
+.mv-picker.drag-active {
+  outline: 2px dashed var(--green);
+  outline-offset: -8px;
+}
+
+.mv-3d-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.mv-3d-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+
+.mv-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.mv-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(11, 14, 18, 0.72);
+  color: var(--text-2);
+  font-size: 13px;
+  pointer-events: none;
+  padding: 20px;
+  text-align: center;
+}
+
+.mv-overlay.mv-error {
+  pointer-events: auto;
+  color: var(--red);
+}
+
+.mv-overlay p {
+  margin: 0;
+  color: var(--text);
+}
+
+.mv-video {
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 20px);
+  width: auto;
+  height: auto;
+  border-radius: var(--radius);
+  background: #000;
+  box-shadow: 0 8px 30px #0008;
+  outline: none;
+}
+
+.mv-active {
+  background: var(--green-bg) !important;
+  color: var(--green) !important;
+  border-color: var(--green-border) !important;
+}
+
+.mv-select {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text);
+}
+
+.mv-download-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  color: inherit;
+}
+
+.mv-picker {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.mv-picker-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.mv-roots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mv-path-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mv-path-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text);
+  font-size: 12px;
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+
+.mv-drop-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.mv-dir-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mv-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.mv-entry-row:hover {
+  background: var(--surface-2);
+  border-color: var(--green-border);
+}
+
+.mv-entry-row .truncate {
+  flex: 1;
+  min-width: 0;
+}
+
+.mv-entry-icon.dir {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.mv-entry-icon.model3d {
+  color: var(--green);
+  flex-shrink: 0;
+}
+
+.mv-entry-icon.video {
+  color: var(--devin);
+  flex-shrink: 0;
+}
+
+.mv-entry-size {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}

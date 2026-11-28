@@ -30,6 +30,12 @@ import {
   isImageFile,
   readImageDocument,
 } from "./image-viewer";
+import {
+  isMediaFile,
+  listMediaDirectory,
+  readMediaDocument,
+  resolveMediaAssetPath,
+} from "./media-viewer";
 import { findCloudflared } from "./tunnel";
 import { capture } from "./process";
 import {
@@ -189,6 +195,9 @@ export const rpcMethods = new Set([
   "image.association",
   "image.associate",
   "image.unassociate",
+  "media.read",
+  "media.list",
+  "media.pick",
   "link.menu",
   "window.minimize",
   "window.maximize",
@@ -1649,6 +1658,50 @@ export function createRpcHandler(ctx: RpcContext) {
       case "image.unassociate":
         if (!ctx.desktop) return { supported: false, associated: false };
         return ctx.desktop.unassociateImage();
+      case "media.read": {
+        const raw = z.string().min(1).max(4000).parse(args.path);
+        const base = args.id || args.cwd ? pathBase(args) : undefined;
+        return readMediaDocument(raw, base);
+      }
+      case "media.list": {
+        const dir =
+          typeof args?.path === "string" && args.path.trim()
+            ? z.string().max(4000).parse(args.path)
+            : undefined;
+        const taskCwd =
+          typeof args?.taskId === "string" && args.taskId.trim()
+            ? (() => {
+                try {
+                  return runtime.task(id.parse(args.taskId)).cwd;
+                } catch {
+                  return undefined;
+                }
+              })()
+            : undefined;
+        return listMediaDirectory(dir, taskCwd);
+      }
+      case "media.pick": {
+        if (!ctx.desktop) return null;
+        const paths = await ctx.desktop.pickFiles(tr("Abrir vídeo ou modelo 3D"), {
+          filters: [
+            {
+              name: tr("Vídeos e 3D (.glb, .mp4…)"),
+              extensions: [
+                "glb",
+                "gltf",
+                "mp4",
+                "webm",
+                "mov",
+                "m4v",
+                "mkv",
+                "ogg",
+                "ogv",
+              ],
+            },
+          ],
+        });
+        return paths[0] ?? null;
+      }
       case "link.menu": {
         if (!ctx.desktop) return;
         const target = z.string().min(1).max(4000).parse(args.target);
@@ -2186,8 +2239,10 @@ export function createRpcHandler(ctx: RpcContext) {
     handle,
     snapshot,
     mentionedImage,
+    mediaAsset: resolveMediaAssetPath,
     closeTerminals,
     isMarkdownFile,
     isImageFile,
+    isMediaFile,
   };
 }

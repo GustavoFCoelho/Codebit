@@ -62,6 +62,11 @@ const MIME: Record<string, string> = {
   ".webm": "video/webm",
   ".mov": "video/quicktime",
   ".m4v": "video/mp4",
+  ".mkv": "video/x-matroska",
+  ".ogv": "video/ogg",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".bin": "application/octet-stream",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".ogg": "audio/ogg",
@@ -149,6 +154,7 @@ async function serveMediaWithRange(
   req: IncomingMessage,
   res: ServerResponse,
   filePath: string,
+  downloadName?: string,
 ) {
   const info = await stat(filePath).catch(() => null);
   if (!info?.isFile()) {
@@ -158,6 +164,11 @@ async function serveMediaWithRange(
   const size = info.size;
   const ext = extname(filePath).toLowerCase();
   const contentType = MIME[ext] || "application/octet-stream";
+  const dispHeader: Record<string, string> = downloadName
+    ? {
+        "Content-Disposition": `attachment; filename="${downloadName.replace(/["\\\r\n]/g, "_")}"`,
+      }
+    : {};
   const range = req.headers.range;
   if (range) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -183,6 +194,7 @@ async function serveMediaWithRange(
       "Accept-Ranges": "bytes",
       "Content-Length": end - start + 1,
       "Cache-Control": "no-store",
+      ...dispHeader,
     });
     createReadStream(filePath, { start, end }).pipe(res);
     return;
@@ -192,6 +204,7 @@ async function serveMediaWithRange(
     "Accept-Ranges": "bytes",
     "Content-Length": size,
     "Cache-Control": "no-store",
+    ...dispHeader,
   });
   createReadStream(filePath).pipe(res);
 }
@@ -454,6 +467,23 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
           url.searchParams.get("base") ?? undefined,
         );
         await serveFile(res, resolved);
+      } catch {
+        res.writeHead(404).end();
+      }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/media/asset") {
+      try {
+        const resolved = await rpc.mediaAsset(
+          url.searchParams.get("path") ?? "",
+          url.searchParams.get("base") ?? undefined,
+        );
+        const dl =
+          url.searchParams.get("download") === "1"
+            ? resolved.split(/[\\/]/).pop() || "download"
+            : undefined;
+        await serveMediaWithRange(req, res, resolved, dl);
       } catch {
         res.writeHead(404).end();
       }

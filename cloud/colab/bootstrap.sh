@@ -149,9 +149,12 @@ fi
 cd "$APP_DIR"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-if [ ! -d node_modules ]; then
+LOCK_HASH="$(sha256sum package-lock.json 2>/dev/null | awk '{print $1}' || echo none)"
+INSTALLED_HASH="$(cat node_modules/.codebit-lock.sha256 2>/dev/null || echo '')"
+if [ ! -d node_modules ] || [ "$LOCK_HASH" != "$INSTALLED_HASH" ]; then
   echo "Instalando dependências Node (sem baixar binário do Electron)..."
   npm ci --no-audit --no-fund --loglevel=warn
+  printf '%s' "$LOCK_HASH" >node_modules/.codebit-lock.sha256
 fi
 echo "Compilando codebit-server e interface web..."
 npm run build --loglevel=warn

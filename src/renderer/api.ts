@@ -282,6 +282,25 @@ export const fileAbsUrl = (path: string, version?: number) => {
   return `codebit://file/_abs?path=${encodeURIComponent(path)}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}`;
 };
 
+// Any video or 3D model (.glb/.gltf + companion assets) opened in Codebit's media viewer.
+export const mediaAssetUrl = (
+  path: string,
+  version?: number,
+  opts?: { download?: boolean; base?: string },
+) => {
+  const params = new URLSearchParams();
+  params.set("path", path);
+  if (opts?.base) params.set("base", opts.base);
+  if (version !== undefined) params.set("v", String(version));
+  if (opts?.download) params.set("download", "1");
+  const remote = activeRemoteBase();
+  if (remote) {
+    params.set("token", remote.token);
+    return `${remote.url}/media/asset?${params.toString()}`;
+  }
+  return `codebit://media/_abs?${params.toString()}`;
+};
+
 // Media (video/image/audio) inside a Video Studio episode folder.
 export const studioMediaUrl = (episodeId: string, file: string) => {
   const remote = activeRemoteBase();

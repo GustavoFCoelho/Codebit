@@ -1042,4 +1042,54 @@ export const en: Record<string, string> = {
     "Google blocks sign-in in automated browsers",
   "O aviso “Este navegador ou app pode não ser seguro” é uma política de segurança do Google para Chromium/Playwright. Para YouTube, use as contas já importadas no Estúdio de Vídeo; para sites na VM (Higgsfield, Patreon), prefira login com e-mail e senha ou abra a página no navegador do seu PC.":
     "The “This browser or app may not be secure” warning is a Google security policy for Chromium/Playwright. For YouTube, use the accounts already imported into Video Studio; for sites on the VM (Higgsfield, Patreon), prefer email and password login or open the page in your PC browser.",
+  "Abrir vídeo ou modelo 3D": "Open video or 3D model",
+  "Vídeos e 3D (.glb, .mp4…)": "Videos & 3D (.glb, .mp4…)",
+  "Vídeo & 3D": "Video & 3D",
+  "Visualizador de Vídeo e 3D": "Video & 3D Viewer",
+  "Carregador de Vídeo e 3D": "Video & 3D Loader",
+  "Abrir outro vídeo ou modelo 3D": "Open another video or 3D model",
+  Carregar: "Load",
+  "Auto-girar": "Auto-rotate",
+  Wireframe: "Wireframe",
+  "Mostrar grade": "Show grid",
+  "Estúdio escuro": "Dark studio",
+  "Fundo neutro": "Neutral background",
+  "Fundo claro": "Light background",
+  "Resetar câmera (R)": "Reset camera (R)",
+  "Reproduzir animação": "Play animation",
+  "Pausar animação": "Pause animation",
+  "Repetir vídeo (loop)": "Loop video",
+  "Velocidade de reprodução": "Playback speed",
+  "Quadro anterior (,)": "Previous frame (,)",
+  "Próximo quadro (.)": "Next frame (.)",
+  "Recarregar arquivo de mídia": "Reload media file",
+  "Baixar cópia": "Download copy",
+  "Abrir arquivo do PC (.glb, .gltf, .mp4…)":
+    "Open file from PC (.glb, .gltf, .mp4…)",
+  "Arraste um arquivo .glb/.mp4 aqui ou navegue pelas pastas da VM / computador.":
+    "Drag a .glb/.mp4 file here or browse folders on the VM / computer.",
+  "Caminho de pasta ou arquivo (.glb, .mp4) na VM ou local…":
+    "Folder or file path (.glb, .mp4) on VM or locally…",
+  "Nenhum vídeo ou modelo 3D (.glb/.gltf) nesta pasta.":
+    "No videos or 3D models (.glb/.gltf) in this folder.",
+  "Carregando modelo 3D…": "Loading 3D model…",
+  "Carregando modelo 3D… {percent}%": "Loading 3D model… {percent}%",
+  "Não foi possível carregar o modelo 3D.": "Could not load the 3D model.",
+  "Não foi possível reproduzir este vídeo.": "Could not play this video.",
+  "Formatos compatíveis: MP4 (H.264/H.265), WebM, MOV e OGG.":
+    "Supported formats: MP4 (H.264/H.265), WebM, MOV and OGG.",
+  "Abrindo mídia…": "Opening media…",
+  "Arquivo anterior (←)": "Previous file (←)",
+  "Próximo arquivo (→)": "Next file (→)",
+  "Arrastar: girar · Botão direito: mover · Scroll: zoom · R: resetar câmera":
+    "Drag: orbit · Right-click: pan · Scroll: zoom · R: reset camera",
+  "Espaço: play/pausa · , / .: quadro a quadro":
+    "Space: play/pause · , / .: frame step",
+  "Modelo 3D": "3D Model",
+  Vídeo: "Video",
+  "Voltar ao visualizador": "Back to viewer",
+  "{tris} tris · {verts} verts · {meshes} malhas":
+    "{tris} tris · {verts} verts · {meshes} meshes",
+  "{tris} tris · {verts} verts · 1 malha":
+    "{tris} tris · {verts} verts · 1 mesh",
 };

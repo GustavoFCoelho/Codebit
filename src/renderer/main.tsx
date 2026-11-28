@@ -15,6 +15,7 @@ import "./styles/member-badge.css";
 import "./styles/reviewer.css";
 import "./styles/markdown.css";
 import "./styles/image-viewer.css";
+import "./styles/media-viewer.css";
 import "./styles/skills.css";
 import "./styles/skill-tester.css";
 import "./styles/browser.css";

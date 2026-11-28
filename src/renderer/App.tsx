@@ -64,6 +64,7 @@ import {
   Monitor,
   Power,
   SlidersHorizontal,
+  Box,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -78,6 +79,7 @@ import type {
   ImageDocument,
   ImageModel,
   MarkdownDocument,
+  MediaDocument,
   Model,
   Project,
   QuickRun,
@@ -124,6 +126,8 @@ import { PromptList, PromptModal, QuickPanel } from "./Prompts";
 import {
   isImagePath,
   isMarkdownPath,
+  isMediaPath,
+  isModel3DPath,
   linkedImage,
   linkMenu,
   LinkedText,
@@ -137,6 +141,7 @@ import {
 import { Inspector } from "./Inspector";
 import { MarkdownModal } from "./MarkdownView";
 import { ImageViewerModal } from "./ImageViewer";
+import { MediaViewerModal } from "./MediaViewer";
 import { ReviewerControl } from "./Reviewer";
 import { SkillsControl } from "./SkillsManager";
 import { Board, taskMime } from "./Board";
@@ -252,6 +257,10 @@ export default function App() {
   // Image file opened in the built-in image viewer.
   const [imageDoc, setImageDoc] = useState<ImageDocument>();
   const [imageLoading, setImageLoading] = useState(false);
+  // Video / 3D (.glb/.gltf) file opened in the built-in media viewer + loader.
+  const [mediaDoc, setMediaDoc] = useState<MediaDocument>();
+  const [mediaLoading, setMediaLoading] = useState(false);
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickSelected, setQuickSelected] = useState<string>();
   const [cloudModal, setCloudModal] = useState(false);
@@ -959,6 +968,65 @@ export default function App() {
   const openImage = useStable((path: string) => {
     void run(() => openImageModal(path, task ? { id: task.id } : undefined));
   });
+  const openMediaModal = useStable(async (path: string, base?: PathBase) => {
+    setMediaLoading(true);
+    try {
+      const doc = await api<MediaDocument>("media.read", {
+        ...(base ?? {}),
+        path,
+      });
+      setMediaDoc((prev) => {
+        if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+        return doc;
+      });
+      setMediaPickerOpen(false);
+    } finally {
+      setMediaLoading(false);
+    }
+  });
+  const openLocalMediaFile = useStable((file: File) => {
+    const localPath = !isRemoteConnected()
+      ? window.codebit?.filePath?.(file)
+      : "";
+    if (localPath) {
+      void run(() => openMediaModal(localPath));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const ext = file.name.includes(".")
+      ? "." + file.name.split(".").pop()!.toLowerCase()
+      : "";
+    setMediaDoc((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return {
+        path: file.name,
+        name: file.name,
+        ext,
+        kind: isModel3DPath(file.name) ? "model3d" : "video",
+        size: file.size,
+        mtimeMs: file.lastModified || Date.now(),
+        siblings: [file.name],
+        index: 0,
+        objectUrl,
+      };
+    });
+    setMediaPickerOpen(false);
+  });
+  const refreshMedia = useStable(async () => {
+    if (!mediaDoc || mediaDoc.objectUrl) return;
+    const doc = await api<MediaDocument>("media.read", {
+      path: mediaDoc.path,
+    });
+    setMediaDoc(doc);
+  });
+  const closeMediaModal = useStable(() => {
+    setMediaDoc((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return undefined;
+    });
+    setMediaLoading(false);
+    setMediaPickerOpen(false);
+  });
   const openMarkdown = useStable(async (path: string, base?: PathBase) => {
     setMarkdownLoading(true);
     try {
@@ -1006,6 +1074,8 @@ export default function App() {
       return openMarkdown(found.path, base);
     if (found.kind === "file" && isImagePath(found.path))
       return openImageModal(found.path, base);
+    if (found.kind === "file" && isMediaPath(found.path))
+      return openMediaModal(found.path, base);
     if (
       found.kind === "file" &&
       found.relative &&
@@ -1148,6 +1218,12 @@ export default function App() {
           e.preventDefault();
           const filePath = window.codebit?.filePath?.(imgFile);
           if (filePath) void run(() => openImageModal(filePath));
+          return;
+        }
+        const mediaFile = files.find((f) => isMediaPath(f.name));
+        if (mediaFile) {
+          e.preventDefault();
+          openLocalMediaFile(mediaFile);
         }
       }}
     >
@@ -1233,6 +1309,14 @@ export default function App() {
         >
           <Globe size={17} />
           {tr("Navegador")}
+        </button>
+        <button
+          className={`board-link ${mediaDoc || mediaPickerOpen ? "active-link" : ""}`}
+          title={tr("Carregador de Vídeo e 3D")}
+          onClick={() => setMediaPickerOpen(true)}
+        >
+          <Box size={17} />
+          {tr("Vídeo & 3D")}
         </button>
         <button
           className={`board-link ${chatOpen ? "active-link" : ""}`}
@@ -2914,6 +2998,7 @@ export default function App() {
                 onOpenPath={openPath}
                 onOpenMarkdown={openMarkdown}
                 onOpenImageModal={openImageModal}
+                onOpenMediaModal={openMediaModal}
                 tab={tab}
                 setTab={setTab}
                 patch={patch}
@@ -3022,6 +3107,20 @@ export default function App() {
             setImageDoc(undefined);
             setImageLoading(false);
           }}
+        />
+      )}
+      {(mediaDoc || mediaLoading || mediaPickerOpen) && (
+        <MediaViewerModal
+          doc={mediaDoc}
+          loading={mediaLoading}
+          pickerOpen={mediaPickerOpen}
+          taskId={task?.id}
+          run={run}
+          onOpenPath={(path) => openMediaModal(path)}
+          onOpenLocalFile={openLocalMediaFile}
+          onRefresh={refreshMedia}
+          onTogglePicker={setMediaPickerOpen}
+          onClose={closeMediaModal}
         />
       )}
       {promptForm && snapshot && (

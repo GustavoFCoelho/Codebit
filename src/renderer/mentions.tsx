@@ -8,8 +8,9 @@ import { api } from "./api";
 const segment = "[\\p{L}\\p{N}_.@()+…-]+";
 const extension = "\\.(?=[\\p{L}\\p{N}]{0,9}\\p{L})[\\p{L}\\p{N}]{1,10}";
 const images = "\\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)";
+const mediaExts = "\\.(?:mp4|webm|mov|m4v|mkv|ogv|ogg|glb|gltf)";
 // In running text: absolute paths, ./ ~/ and /x/y paths, relative paths with
-// a folder and an extension, and image names.
+// a folder and an extension, and image / video / 3D model names.
 const pathMention = new RegExp(
   // Paths start at a word start, never inside dates or web addresses.
   "(?<![\\p{L}\\p{N}_.@+…:\\\\/-])(?:" +
@@ -19,6 +20,7 @@ const pathMention = new RegExp(
       `[\\\\/](?:${segment}[\\\\/])+${segment}`,
       `(?:${segment}[\\\\/])+${segment}${extension}`,
       `${segment}${images}`,
+      `${segment}${mediaExts}`,
     ]
       .map((p) => `(?:${p})`)
       .join("|") +
@@ -43,6 +45,24 @@ export const isImagePath = (text: string) => {
     !/[\n<>"|*?]/.test(t)
   );
 };
+export const isVideoPath = (text: string) => {
+  const t = text.trim();
+  return (
+    /\.(?:mp4|webm|mov|m4v|mkv|ogv|ogg)$/i.test(t) &&
+    !/^(?:https?|data|blob|codebit):/i.test(t) &&
+    !/[\n<>"|*?]/.test(t)
+  );
+};
+export const isModel3DPath = (text: string) => {
+  const t = text.trim();
+  return (
+    /\.(?:glb|gltf)$/i.test(t) &&
+    !/^(?:https?|data|blob|codebit):/i.test(t) &&
+    !/[\n<>"|*?]/.test(t)
+  );
+};
+export const isMediaPath = (text: string) =>
+  isVideoPath(text) || isModel3DPath(text);
 export const isMarkdownPath = (text: string) => {
   const t = text.trim().replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, "");
   return (
@@ -148,7 +168,7 @@ export function remarkFilePaths() {
         const code = child.value.trim();
         const path = linkedPath(code) ?? code;
         if (!path || web.test(path) || /\s{2,}|\n/.test(path)) return [child];
-        if (whole.test(path) || isImagePath(path))
+        if (whole.test(path) || isImagePath(path) || isMediaPath(path))
           return [link(openScheme, path, [child])];
         if (!/\s/.test(path) && maybe.test(path))
           return [link(maybeScheme, path, [child])];
@@ -229,7 +249,7 @@ export function MarkdownLink({
       title={
         path
           ? `${found?.path ?? path} · ${
-              isImagePath(path) || isMarkdownPath(path)
+              isImagePath(path) || isMarkdownPath(path) || isMediaPath(path)
                 ? "abre no Codebit; botão direito para mais opções"
                 : "clique para abrir; botão direito para mais opções"
             }`

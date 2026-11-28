@@ -724,6 +724,32 @@ export interface ImageAssociation {
   associated: boolean;
   command?: string;
 }
+export type MediaKind = "video" | "model3d";
+export interface MediaDocument {
+  path: string;
+  name: string;
+  ext: string;
+  kind: MediaKind;
+  relative?: string;
+  size: number;
+  mtimeMs: number;
+  siblings: string[];
+  index: number;
+  objectUrl?: string;
+}
+export interface MediaDirEntry {
+  name: string;
+  path: string;
+  kind: "dir" | MediaKind;
+  size?: number;
+  mtimeMs?: number;
+}
+export interface MediaDirListing {
+  path: string;
+  parent?: string;
+  roots: { label: string; path: string }[];
+  entries: MediaDirEntry[];
+}
 export type AppEvent =
   | { type: "voice"; state: import("./voice").VoiceState }
   | { type: "task-signal"; signal: import("./voice").TaskSignal }
