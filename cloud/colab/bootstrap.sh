@@ -228,10 +228,17 @@ touch /tmp/codebit-server.log
 chown "$RUN_USER:$RUN_USER" /tmp/codebit-server.log
 
 NODE_BIN="$(command -v node)"
+NPM_GLOBAL_BIN="$(npm prefix -g 2>/dev/null)/bin"
+FULL_PATH="$RUN_HOME/.local/bin:$NPM_GLOBAL_BIN:/tools/node/bin:/usr/local/bin:/usr/bin:/bin"
+if ! grep -q "CODEBIT_PATH_INIT" "$RUN_HOME/.bashrc" 2>/dev/null; then
+  printf '\n# CODEBIT_PATH_INIT\nexport PATH="%s:$PATH"\n' "$FULL_PATH" >>"$RUN_HOME/.bashrc"
+  chown "$RUN_USER:$RUN_USER" "$RUN_HOME/.bashrc"
+fi
+
 nohup sudo -u "$RUN_USER" -H env \
   HOME="$RUN_HOME" \
   USER="$RUN_USER" \
-  PATH="$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+  PATH="$FULL_PATH" \
   CODEBIT_DATA_DIR="$LOCAL_DATA" \
   CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR" \
   CODEBIT_EPHEMERAL_VM="1" \
