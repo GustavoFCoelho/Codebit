@@ -524,7 +524,7 @@ if not already_mounted and rclone_conf:
         f.write(rclone_conf + "\\n")
     os.chmod(conf_path, 0o600)
     if not shutil.which("rclone"):
-        run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null 2>&1 || (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1)"])
+        run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq fuse3 unzip >/dev/null 2>&1; (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1) || apt-get install -y -qq rclone >/dev/null 2>&1"])
     os.makedirs(drive_root, exist_ok=True)
     subprocess.run(["bash", "-lc", f"fusermount3 -uz '{drive_root}' 2>/dev/null || fusermount -uz '{drive_root}' 2>/dev/null || true"], check=False)
     subprocess.run(["bash", "-lc", 'grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null || echo user_allow_other >> /etc/fuse.conf'], check=False)
@@ -650,6 +650,7 @@ export class ColabService {
       crypto: CryptoBox;
       emit: (event: AppEvent) => void;
       dataDir?: string;
+      openExternal?: (url: string) => void;
       secretFallback?: (name: string) => string | undefined;
       runner?: ColabRunner;
       rcloneExec?: (
@@ -1017,12 +1018,17 @@ export class ColabService {
     }
     const normalized = normalizeRcloneConf(raw);
     const hasRefreshToken = rcloneConfHasRefreshToken(normalized);
+    // When a refresh_token is present, test the QR-compacted config (expired access_token)
+    // so rclone performs a real refresh_token exchange right now and proves it works on Colab/APK.
+    const testConf = hasRefreshToken
+      ? compactRcloneConfForQr(normalized)
+      : normalized;
     const m = /^\[([^\]]+)\]/m.exec(normalized);
     const remote = m ? m[1].trim() : "gdrive";
     const scratch = mkdtempSync(join(tmpdir(), "codebit-rclone-test-"));
     const confPath = join(scratch, "rclone.conf");
     try {
-      writeFileSync(confPath, normalized + "\n", { encoding: "utf8", mode: 0o600 });
+      writeFileSync(confPath, testConf + "\n", { encoding: "utf8", mode: 0o600 });
       const res = await this.runRclone(
         ["about", `${remote}:`, "--json", "--config", confPath],
         25_000,
@@ -1110,13 +1116,20 @@ export class ColabService {
     } else {
       const bin = await this.ensureRcloneBinary();
       combined = await new Promise<string>((resolve, reject) => {
-        const child = spawn(bin, ["authorize", "drive"], {
+        // Use --auth-no-open-browser so we can intercept rclone's local /auth redirect
+        // and append prompt=consent — guaranteeing Google ALWAYS issues a permanent refresh_token
+        // even if the user previously authorized rclone on their Google account.
+        const args = this.deps.openExternal
+          ? ["authorize", "drive", "--auth-no-open-browser"]
+          : ["authorize", "drive"];
+        const child = spawn(bin, args, {
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
         this.rcloneAuthChild = child;
         let out = "";
         let err = "";
+        let browserOpened = false;
         const timer = setTimeout(() => {
           this.cancelRcloneAuthorize();
           reject(
@@ -1125,11 +1138,38 @@ export class ColabService {
             ),
           );
         }, 180_000);
+        const maybeOpenAuthBrowser = (chunk: string) => {
+          if (browserOpened || !this.deps.openExternal) return;
+          const m = /http:\/\/127\.0\.0\.1:\d+\/auth\S+/.exec(chunk);
+          if (!m) return;
+          browserOpened = true;
+          const localUrl = m[0];
+          void (async () => {
+            try {
+              const resp = await fetch(localUrl, { redirect: "manual" });
+              const loc = resp.headers.get("location") || "";
+              if (loc.startsWith("https://accounts.google.com/")) {
+                const u = new URL(loc);
+                u.searchParams.set("prompt", "consent");
+                u.searchParams.set("access_type", "offline");
+                this.deps.openExternal?.(u.toString());
+                return;
+              }
+            } catch {
+              /* Fallback to rclone's local redirect URL. */
+            }
+            this.deps.openExternal?.(localUrl);
+          })();
+        };
         child.stdout?.on("data", (d: Buffer) => {
-          out += d.toString("utf8");
+          const text = d.toString("utf8");
+          out += text;
+          maybeOpenAuthBrowser(text);
         });
         child.stderr?.on("data", (d: Buffer) => {
-          err += d.toString("utf8");
+          const text = d.toString("utf8");
+          err += text;
+          maybeOpenAuthBrowser(text);
         });
         child.on("error", (e) => {
           clearTimeout(timer);

@@ -223,6 +223,7 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       crypto: electronCrypto,
       emit,
       dataDir: app.getPath("userData"),
+      openExternal: (url) => void shell.openExternal(url),
       secretFallback: (name) =>
         runtime.secrets?.value(name) || process.env[name],
     });

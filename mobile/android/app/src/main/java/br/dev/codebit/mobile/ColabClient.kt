@@ -728,7 +728,7 @@ if not already_mounted and rclone_conf:
         f.write(rclone_conf + "\n")
     os.chmod(conf_path, 0o600)
     if not shutil.which("rclone"):
-        run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null 2>&1 || (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1)"])
+        run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq fuse3 unzip >/dev/null 2>&1; (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1) || apt-get install -y -qq rclone >/dev/null 2>&1"])
     os.makedirs(drive_root, exist_ok=True)
     subprocess.run(["bash", "-lc", f"fusermount3 -uz '{drive_root}' 2>/dev/null || fusermount -uz '{drive_root}' 2>/dev/null || true"], check=False)
     subprocess.run(["bash", "-lc", 'grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null || echo user_allow_other >> /etc/fuse.conf'], check=False)
