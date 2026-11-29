@@ -445,11 +445,13 @@ class ColabClient(private val store: ColabStore) {
     fun unassign(endpoint: String) {
         val url = "$colabDomain/tun/m/unassign/$endpoint?authuser=0"
         val (getCode, getBody) = colabRequest(url, "GET")
+        if (getCode == 404) return
         if (getCode !in 200..299) {
             throw IllegalStateException("Falha ao solicitar unassign (HTTP $getCode).")
         }
         val xsrf = JSONObject(getBody).getString("token")
         val (postCode, _) = colabRequest(url, "POST", mapOf("X-Goog-Colab-Token" to xsrf))
+        if (postCode == 404) return
         if (postCode !in 200..299) {
             throw IllegalStateException("Falha ao encerrar runtime (HTTP $postCode).")
         }
@@ -792,8 +794,26 @@ class ColabClient(private val store: ColabStore) {
         return text.trim()
     }
 
-    private fun buildBootstrapPython(cfg: ColabBootConfig): String {
-        val json = JSONObject()
+    private fun buildBootstrapPython(cfg: ColabBootConfig, endpoint: String = ""): String {
+        if (endpoint.isNotBlank()) {
+            try {
+                ensureAccessToken()
+            } catch (_: Exception) {
+            }
+        }
+        val tokens = store.loadTokens()
+        val keepaliveJson = if (endpoint.isNotBlank() && tokens != null && tokens.accessToken.isNotBlank()) {
+            JSONObject()
+                .put("endpoint", endpoint)
+                .put("accessToken", tokens.accessToken)
+                .put("refreshToken", tokens.refreshToken)
+                .put("expiresAtMs", tokens.expiresAtMs)
+                .put("clientId", BuildConfig.COLAB_OAUTH_CLIENT_ID)
+                .put("clientSecret", BuildConfig.COLAB_OAUTH_CLIENT_SECRET)
+        } else {
+            null
+        }
+        val jsonObj = JSONObject()
             .put("repo", cfg.repo)
             .put("branch", cfg.branch)
             .put("tsHostname", cfg.tsHostname)
@@ -802,13 +822,32 @@ class ColabClient(private val store: ColabStore) {
             .put("tsAuthKey", cfg.tsAuthKey)
             .put("githubToken", cfg.githubToken)
             .put("rcloneConf", normalizeRcloneConf(cfg.rcloneConf))
-            .toString()
-        val payload = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        if (keepaliveJson != null) {
+            jsonObj.put("colabKeepalive", keepaliveJson)
+        }
+        val payload = Base64.encodeToString(jsonObj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
         return """
 import base64, json, os, re, shutil, subprocess, time
 
 cfg = json.loads(base64.b64decode("$payload").decode("utf-8"))
+
+ka = cfg.get("colabKeepalive")
+if isinstance(ka, dict) and ka.get("endpoint") and ka.get("accessToken"):
+    ka_path = "/run/codebit-colab-keepalive.json"
+    ka_fd = os.open(ka_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(ka_fd, "w", encoding="utf-8") as kf:
+            json.dump(ka, kf)
+    except Exception:
+        try:
+            os.close(ka_fd)
+        except OSError:
+            pass
+    try:
+        os.chmod(ka_path, 0o600)
+    except OSError:
+        pass
 
 def run_stream(cmd, env=None):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
@@ -1132,7 +1171,7 @@ else:
         var bootDoneStatus: String? = null
         var activeKernelId = ""
 
-        val bootScript = buildBootstrapPython(cfg)
+        val bootScript = buildBootstrapPython(cfg, liveAssignment.endpoint)
         val launchScript = buildDetachedLaunchPython(bootScript)
 
         // Phase 1: launch detached bootstrap runner so mid-boot WebSocket drops never kill bootstrap.sh.
@@ -1253,7 +1292,9 @@ else:
             val stopCode = """
 import os, subprocess
 if os.path.exists('/content/codebit/cloud/colab/stop.sh'):
-    subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], check=False)
+    env = os.environ.copy()
+    env['CODEBIT_SKIP_UNASSIGN'] = '1'
+    subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], env=env, check=False)
 """.trimIndent()
             executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 2) {
                 onLog(it)

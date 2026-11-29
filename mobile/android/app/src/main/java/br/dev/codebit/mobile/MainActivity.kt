@@ -35,6 +35,8 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -94,6 +96,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallFile: File? = null
     private var downloadingUpdate = false
     private var colabBusy = false
+    private var pausedAtMs = 0L
     private var selectedGpu = "G4"
     private val logLines = ArrayDeque<String>()
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -177,6 +180,56 @@ class MainActivity : AppCompatActivity() {
         val incoming = intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT)
         if (!incoming.isNullOrBlank() && (ColabStore.isAutonomousBundle(incoming) || ServerStore.parsePairingText(incoming) != null)) {
             handleIncomingPairingText(incoming)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pausedAtMs = System.currentTimeMillis()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val sleptMs = if (pausedAtMs > 0L) System.currentTimeMillis() - pausedAtMs else 0L
+        pausedAtMs = 0L
+        if (sleptMs < 15_000L || colabBusy) return
+        if (colabOverlay.visibility == View.VISIBLE || serverManagerOverlay.visibility == View.VISIBLE) return
+        val active = store.active() ?: return
+        ioExecutor.execute {
+            val healthUrl = "${active.baseUrl.trimEnd('/')}/api/health"
+            var reachable = false
+            for (attempt in 1..2) {
+                try {
+                    val conn = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        requestMethod = "GET"
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            reachable = true
+                            break
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {
+                }
+                if (attempt == 1) {
+                    try {
+                        Thread.sleep(1500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || colabBusy) return@runOnUiThread
+                if (store.active()?.id != active.id) return@runOnUiThread
+                if (reachable && offlineOverlay.visibility == View.VISIBLE) {
+                    loadServer(active)
+                }
+            }
         }
     }
 

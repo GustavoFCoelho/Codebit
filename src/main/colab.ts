@@ -475,6 +475,15 @@ export function formatRcloneDriveHint(rawErr: string): string {
   return clean;
 }
 
+export interface ColabKeepalivePayload {
+  endpoint: string;
+  accessToken: string;
+  refreshToken?: string;
+  expiresAtMs?: number;
+  clientId?: string;
+  clientSecret?: string;
+}
+
 export function buildColabBootstrapPython(params: {
   repo: string;
   branch: string;
@@ -484,6 +493,7 @@ export function buildColabBootstrapPython(params: {
   tsAuthKey?: string;
   githubToken?: string;
   rcloneConf?: string;
+  colabKeepalive?: ColabKeepalivePayload;
 }): string {
   const payload = Buffer.from(
     JSON.stringify({
@@ -495,6 +505,7 @@ export function buildColabBootstrapPython(params: {
       tsAuthKey: params.tsAuthKey || "",
       githubToken: params.githubToken || "",
       rcloneConf: params.rcloneConf ? normalizeRcloneConf(params.rcloneConf) : "",
+      ...(params.colabKeepalive ? { colabKeepalive: params.colabKeepalive } : {}),
     }),
     "utf8",
   ).toString("base64");
@@ -505,6 +516,23 @@ export function buildColabBootstrapPython(params: {
 import base64, json, os, re, shutil, subprocess, sys, time
 
 cfg = json.loads(base64.b64decode("${payload}").decode("utf-8"))
+
+ka = cfg.get("colabKeepalive")
+if isinstance(ka, dict) and ka.get("endpoint") and ka.get("accessToken"):
+    ka_path = "/run/codebit-colab-keepalive.json"
+    ka_fd = os.open(ka_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(ka_fd, "w", encoding="utf-8") as kf:
+            json.dump(ka, kf)
+    except Exception:
+        try:
+            os.close(ka_fd)
+        except OSError:
+            pass
+    try:
+        os.chmod(ka_path, 0o600)
+    except OSError:
+        pass
 
 def run_stream(cmd, env=None):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
@@ -2163,6 +2191,50 @@ export class ColabService {
     }
   }
 
+  private async readDesktopKeepalivePayload(
+    spec: ColabCommandSpec,
+    sessionName: string,
+  ): Promise<ColabKeepalivePayload | undefined> {
+    if (!this.runner.runPython) return undefined;
+    try {
+      const py = [
+        "import json, sys",
+        "from colab_cli.common import state",
+        "from colab_cli.auth import _get_token_from_keyring",
+        "name = sys.argv[1] if len(sys.argv) > 1 else 'codebit'",
+        "s = state.store.get(name)",
+        "ep = getattr(s, 'endpoint', '') if s else ''",
+        "if not ep:",
+        "    for a in state.client.list_assignments():",
+        "        ep = getattr(a, 'endpoint', '')",
+        "        if ep: break",
+        "raw = _get_token_from_keyring()",
+        "if not ep or not raw:",
+        "    sys.exit(0)",
+        "d = json.loads(raw)",
+        "out = {",
+        "    'endpoint': ep,",
+        "    'accessToken': d.get('token') or '',",
+        "    'refreshToken': d.get('refresh_token') or '',",
+        "    'clientId': d.get('client_id') or '',",
+        "    'clientSecret': d.get('client_secret') or '',",
+        "}",
+        "if out['accessToken']:",
+        "    print(json.dumps(out))",
+      ].join("\n");
+      const res = await this.runner.runPython(spec, py, [sessionName], {
+        timeoutMs: 15_000,
+      });
+      if (res.code !== 0) return undefined;
+      const line = res.stdout.trim().split(/\r?\n/).pop()?.trim();
+      if (!line || !line.startsWith("{")) return undefined;
+      const parsed = JSON.parse(line) as ColabKeepalivePayload;
+      return parsed.endpoint && parsed.accessToken ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async runBootstrapOnSession(
     spec: ColabCommandSpec,
     sessionName: string,
@@ -2180,6 +2252,10 @@ export class ColabService {
     }
     const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
     const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+    const colabKeepalive = await this.readDesktopKeepalivePayload(
+      spec,
+      sessionName,
+    );
 
     if (!rcloneConf) {
       this.pushLog(
@@ -2199,6 +2275,7 @@ export class ColabService {
       tsAuthKey: tsKey || undefined,
       githubToken: ghToken || undefined,
       rcloneConf: rcloneConf || undefined,
+      colabKeepalive,
     });
 
     let readyUrl = "";
@@ -2335,7 +2412,7 @@ export class ColabService {
         "try:",
         "    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)",
         "    try:",
-        "        rt.execute_code(\"import os, subprocess\\nif os.path.exists('/content/codebit/cloud/colab/stop.sh'):\\n subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], check=False)\\n\", timeout=45)",
+        "        rt.execute_code(\"import os, subprocess\\nif os.path.exists('/content/codebit/cloud/colab/stop.sh'):\\n env = os.environ.copy(); env['CODEBIT_SKIP_UNASSIGN'] = '1'\\n subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], env=env, check=False)\\n\", timeout=45)",
         "    except Exception:",
         "        pass",
         "    try:",

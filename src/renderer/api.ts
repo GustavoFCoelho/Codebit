@@ -200,6 +200,31 @@ function bindEventSource() {
           /* Ignore malformed event frame. */
         }
       };
+      let hiddenAt = 0;
+      const onVisibility = () => {
+        if (document.visibilityState === "hidden") {
+          hiddenAt = Date.now();
+          return;
+        }
+        // After sleeping on mobile/Android Doze, rebind SSE so live updates resume immediately.
+        if (hiddenAt > 0 && Date.now() - hiddenAt >= 10_000 && eventHandlers.size > 0) {
+          hiddenAt = 0;
+          bindEventSource();
+        }
+      };
+      const onOnline = () => {
+        if (eventHandlers.size > 0) bindEventSource();
+      };
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibility);
+        cleanups.push(() =>
+          document.removeEventListener("visibilitychange", onVisibility),
+        );
+      }
+      if (typeof window !== "undefined") {
+        window.addEventListener("online", onOnline);
+        cleanups.push(() => window.removeEventListener("online", onOnline));
+      }
       cleanups.push(() => es.close());
     }
     // Keep listening to local Desktop-only Colab controller events even while

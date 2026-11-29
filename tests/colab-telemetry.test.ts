@@ -14,6 +14,7 @@ import {
   ColabService,
   ELDEN_RING_ESSENTIAL_FILTERS,
   QUADRO_REUSABLE_FILTERS,
+  buildColabBootstrapPython,
   extractRcloneAuthorizeToken,
   formatRcloneDriveHint,
   normalizeRcloneConf,
@@ -602,6 +603,116 @@ describe("MobileBridge HTTP server", () => {
     } finally {
       await bridge.stop();
       store.close();
+    }
+  });
+
+  it("executes keepalive.py ping (with 401 OAuth refresh & X-Colab-Tunnel header) and clean unassign", async () => {
+    const { createServer } = await import("node:http");
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { readFileSync } = await import("node:fs");
+    const execFileAsync = promisify(execFile);
+
+    const dir = tempDir();
+    const stateFile = join(dir, "keepalive.json");
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        endpoint: "gpu-g4-s-test-999",
+        accessToken: "expired-access-token",
+        refreshToken: "valid-refresh-token",
+        expiresAtMs: Date.now() + 600_000,
+        clientId: "cid-123",
+        clientSecret: "csec-456",
+      }),
+      "utf8",
+    );
+
+    const seen: Array<{ method: string; url: string; auth?: string; tunnel?: string; xsrf?: string }> = [];
+    const srv = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const url = req.url || "";
+        seen.push({
+          method: req.method || "",
+          url,
+          auth: String(req.headers.authorization || ""),
+          tunnel: String(req.headers["x-colab-tunnel"] || ""),
+          xsrf: String(req.headers["x-goog-colab-token"] || ""),
+        });
+        if (url === "/token") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ access_token: "fresh-access-token", expires_in: 3600 }));
+          return;
+        }
+        if (url === "/tun/m/gpu-g4-s-test-999/keep-alive/") {
+          if (req.headers.authorization !== "Bearer fresh-access-token") {
+            res.writeHead(401).end();
+            return;
+          }
+          res.writeHead(200).end("ok");
+          return;
+        }
+        if (url.startsWith("/tun/m/unassign/gpu-g4-s-test-999")) {
+          if (req.method === "GET") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(")]}'\n" + JSON.stringify({ token: "xsrf-abc" }));
+            return;
+          }
+          if (req.method === "POST" && req.headers["x-goog-colab-token"] === "xsrf-abc") {
+            res.writeHead(200).end("unassigned");
+            return;
+          }
+        }
+        res.writeHead(404).end();
+      });
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const env = {
+      ...process.env,
+      CODEBIT_COLAB_KEEPALIVE_FILE: stateFile,
+      CODEBIT_COLAB_DOMAIN: base,
+      CODEBIT_OAUTH_TOKEN_URL: `${base}/token`,
+    };
+
+    try {
+      await execFileAsync(pyBin, ["cloud/colab/keepalive.py", "ping"], { env });
+      expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+        "GET /tun/m/gpu-g4-s-test-999/keep-alive/",
+        "POST /token",
+        "GET /tun/m/gpu-g4-s-test-999/keep-alive/",
+      ]);
+      expect(seen[2].tunnel).toBe("Google");
+      expect(seen[2].auth).toBe("Bearer fresh-access-token");
+
+      const updated = JSON.parse(readFileSync(stateFile, "utf8"));
+      expect(updated.accessToken).toBe("fresh-access-token");
+
+      await execFileAsync(pyBin, ["cloud/colab/keepalive.py", "unassign"], { env });
+      expect(seen.slice(-2).map((s) => `${s.method} ${s.url}`)).toEqual([
+        "GET /tun/m/unassign/gpu-g4-s-test-999?authuser=0",
+        "POST /tun/m/unassign/gpu-g4-s-test-999?authuser=0",
+      ]);
+      expect(seen[seen.length - 1].xsrf).toBe("xsrf-abc");
+
+      const bootPy = buildColabBootstrapPython({
+        repo: "https://example.com/repo.git",
+        branch: "main",
+        tsHostname: "codebit-colab",
+        idleMinutes: 25,
+        colabKeepalive: {
+          endpoint: "gpu-g4-s-test-999",
+          accessToken: "fresh-access-token",
+        },
+      });
+      expect(bootPy).toContain("/run/codebit-colab-keepalive.json");
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
 });

@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Watchdog:
-# 1. Sincroniza o banco leve (codebit.sqlite) com o Google Drive a cada 5 min;
-# 2. Monitora o disco efêmero (/tmp) e limpa scratches antigos se passar de 80%;
-# 3. Aciona stop.sh automaticamente após IDLE_MINUTES sem tarefas ativas.
+# 1. Envia keep-alive ao Tunnel Frontend do Colab a cada 60s para a VM não cair sem o celular/PC aberto;
+# 2. Sincroniza o banco leve (codebit.sqlite) com o Google Drive a cada 5 min;
+# 3. Monitora o disco efêmero (/tmp) e limpa scratches antigos se passar de 80%;
+# 4. Aciona stop.sh (com unassign da GPU) após IDLE_MINUTES sem tarefas ativas.
 
 IDLE_LIMIT="${1:-25}"
 APP_DIR="${CODEBIT_APP_DIR:-/content/codebit}"
@@ -14,9 +15,18 @@ PORT="${CODEBIT_SERVER_PORT:-4789}"
 IDLE_MIN=0
 SYNC_COUNTER=0
 
+# Ping inicial imediato no Colab TFE para atualizar LastActiveTime logo após o boot
+if [ -f "$APP_DIR/cloud/colab/keepalive.py" ]; then
+  python3 "$APP_DIR/cloud/colab/keepalive.py" ping || true
+fi
+
 while true; do
   sleep 60
   SYNC_COUNTER=$((SYNC_COUNTER + 1))
+
+  if [ -f "$APP_DIR/cloud/colab/keepalive.py" ]; then
+    python3 "$APP_DIR/cloud/colab/keepalive.py" ping || true
+  fi
 
   if [ "$SYNC_COUNTER" -ge 5 ]; then
     bash "$APP_DIR/cloud/colab/sync-drive.sh" || true

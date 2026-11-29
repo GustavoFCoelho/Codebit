@@ -60,3 +60,11 @@ rm -f /run/codebit-rclone.conf
 # Sinaliza para a célula monitora do Colab chamar runtime.unassign()
 date -Iseconds >/tmp/codebit-stop-requested
 echo "[stop] Backup concluído. Sinal de desligamento gravado em /tmp/codebit-stop-requested."
+
+# Quando desligado pelo watchdog de ociosidade ou pelo botão interno do Codebit (sem chamador externo),
+# encerra a alocação da GPU diretamente na API do Colab para parar a cobrança de Compute Units.
+if [ "${CODEBIT_SKIP_UNASSIGN:-0}" != "1" ] && [ -f "$APP_DIR/cloud/colab/keepalive.py" ] && [ -f /run/codebit-colab-keepalive.json ]; then
+  echo "[stop] Solicitando encerramento (unassign) da GPU no Google Colab..."
+  python3 "$APP_DIR/cloud/colab/keepalive.py" unassign || true
+fi
+rm -f /run/codebit-colab-keepalive.json
