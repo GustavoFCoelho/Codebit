@@ -17,6 +17,7 @@ import {
   normalizeRcloneConf,
   parseColabSessions,
   parseColabUsage,
+  rcloneConfHasRefreshToken,
   type ColabRunner,
 } from "../src/main/colab";
 import { MobileBridge } from "../src/main/mobile-bridge";
@@ -311,6 +312,19 @@ describe("ColabService (hermetic)", () => {
       "<---End paste",
     ].join("\n");
     expect(extractRcloneAuthorizeToken(rawAuthorizeOut)).toContain("1//0fresh-refresh-token");
+    expect(
+      rcloneConfHasRefreshToken(
+        '[gdrive]\ntype = drive\ntoken = {"access_token":"ya29.only","expiry":"2026-11-29T00:00:00Z"}',
+      ),
+    ).toBe(false);
+    expect(
+      rcloneConfHasRefreshToken(
+        '[gdrive]\ntype = drive\ntoken = {"access_token":"ya29.ok","refresh_token":"1//0permanent-refresh-token"}',
+      ),
+    ).toBe(true);
+    expect(formatRcloneDriveHint("token expired and there's no refresh token")).toContain(
+      "refresh_token",
+    );
     expect(formatRcloneDriveHint("oauth2: invalid_grant Token has been expired or revoked")).toContain(
       "Conectar Google Drive (1 clique)",
     );
