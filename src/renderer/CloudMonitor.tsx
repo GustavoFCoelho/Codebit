@@ -203,6 +203,9 @@ export function CloudMonitor({
   );
   const [branch, setBranch] = useState(colab?.config.branch ?? "main");
   const [rcloneConf, setRcloneConf] = useState("");
+  const [showDriveOAuth, setShowDriveOAuth] = useState(false);
+  const [driveClientId, setDriveClientId] = useState("");
+  const [driveClientSecret, setDriveClientSecret] = useState("");
   const [tsAuthKey, setTsAuthKey] = useState("");
   const [vaultPassphrase, setVaultPassphrase] = useState("");
   const [githubToken, setGithubToken] = useState("");
@@ -583,9 +586,15 @@ export function CloudMonitor({
         freeBytes?: number;
         totalBytes?: number;
         error?: string;
-      }>("colab.rclone.authorize");
+      }>("colab.rclone.authorize", {
+        ...(driveClientId.trim() ? { clientId: driveClientId.trim() } : {}),
+        ...(driveClientSecret.trim()
+          ? { clientSecret: driveClientSecret.trim() }
+          : {}),
+      });
       onColabChange(res.state);
       setRcloneConf("");
+      setDriveClientSecret("");
       setBundleNonce((n) => n + 1);
       if (res.ok) {
         const quota =
@@ -1478,7 +1487,39 @@ export function CloudMonitor({
                             {tr("Testar Drive")}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="quiet compact"
+                          onClick={() => setShowDriveOAuth((v) => !v)}
+                        >
+                          {showDriveOAuth
+                            ? tr("Ocultar client_id próprio")
+                            : tr("Usar client_id próprio (Google Cloud)")}
+                        </button>
                       </div>
+                      {showDriveOAuth && (
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: 8,
+                            marginBottom: 8,
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={driveClientId}
+                            onChange={(e) => setDriveClientId(e.target.value)}
+                            placeholder="Google OAuth client_id (.apps.googleusercontent.com)"
+                          />
+                          <input
+                            type="password"
+                            value={driveClientSecret}
+                            onChange={(e) => setDriveClientSecret(e.target.value)}
+                            placeholder="Google OAuth client_secret (GOCSPX-...)"
+                          />
+                        </div>
+                      )}
                       <textarea
                         rows={3}
                         value={rcloneConf}

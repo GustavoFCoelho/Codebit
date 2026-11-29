@@ -1268,4 +1268,6 @@ export const en: Record<string, string> = {
   "Conectar Google Drive (1 clique)": "Connect Google Drive (1 click)",
   "Testar Drive": "Test Drive",
   "APK / Externa": "APK / External",
+  "Ocultar client_id próprio": "Hide custom client_id",
+  "Usar client_id próprio (Google Cloud)": "Use custom client_id (Google Cloud)",
 };

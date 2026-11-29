@@ -770,7 +770,13 @@ export function createRpcHandler(ctx: RpcContext) {
           throw new Error(
             "Autorização do Google Drive (rclone) só está disponível no Codebit Desktop.",
           );
-        return ctx.colab.authorizeRclone();
+        const a = z
+          .object({
+            clientId: z.string().trim().max(256).optional(),
+            clientSecret: z.string().trim().max(256).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.authorizeRclone(a);
       }
       case "colab.rclone.cancel": {
         ctx.colab?.cancelRcloneAuthorize();

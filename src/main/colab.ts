@@ -206,7 +206,7 @@ function runSubprocess(
       } catch {
         /* Process already terminated. */
       }
-      stderr += "\nTempo esgotado ao executar google-colab-cli.";
+      stderr += "\nTempo esgotado ao executar o comando.";
       finish(124);
     }, opts.timeoutMs ?? 60_000);
 
@@ -455,6 +455,9 @@ export function rcloneConfHasRefreshToken(raw: string): boolean {
 export function formatRcloneDriveHint(rawErr: string): string {
   const clean = rawErr.replace(/\r/g, "").trim();
   if (!clean) return "Falha ao conectar no Google Drive via rclone.";
+  if (/rateLimitExceeded|userRateLimitExceeded|429|Tempo esgotado/i.test(clean)) {
+    return `O client_id compartilhado do rclone atingiu limite/lentidão no Google Drive (em desativação em 2026). O token já foi salvo — você pode clicar em "Testar Drive" novamente ou informar seu próprio client_id/client_secret gratuito do Google Cloud para acesso instantâneo e sem limites. (${clean})`;
+  }
   if (/no refresh token/i.test(clean)) {
     return `O RCLONE_CONF salvo era um token temporário (sem refresh_token, expira em 1h). Clique em "Conectar Google Drive (1 clique)" no Desktop para gerar um token fixo com renovação automática e reimporte o QR no celular. (${clean})`;
   }
@@ -1030,8 +1033,22 @@ export class ColabService {
     try {
       writeFileSync(confPath, testConf + "\n", { encoding: "utf8", mode: 0o600 });
       const res = await this.runRclone(
-        ["about", `${remote}:`, "--json", "--config", confPath],
-        25_000,
+        [
+          "about",
+          `${remote}:`,
+          "--json",
+          "--config",
+          confPath,
+          "--retries",
+          "1",
+          "--low-level-retries",
+          "2",
+          "--timeout",
+          "12s",
+          "--contimeout",
+          "10s",
+        ],
+        30_000,
       );
       if (res.code !== 0) {
         return {
@@ -1091,7 +1108,10 @@ export class ColabService {
     }
   }
 
-  async authorizeRclone(): Promise<{
+  async authorizeRclone(opts?: {
+    clientId?: string;
+    clientSecret?: string;
+  }): Promise<{
     ok: boolean;
     state: ColabState;
     totalBytes?: number;
@@ -1100,9 +1120,21 @@ export class ColabService {
     error?: string;
   }> {
     this.cancelRcloneAuthorize();
+    const clientId = opts?.clientId?.trim() || "";
+    const clientSecret = opts?.clientSecret?.trim() || "";
+    if ((clientId && !clientSecret) || (!clientId && clientSecret)) {
+      throw new Error(
+        "Informe tanto o client_id quanto o client_secret (ou deixe ambos em branco).",
+      );
+    }
+    const baseAuthArgs =
+      clientId && clientSecret
+        ? ["authorize", "drive", clientId, clientSecret]
+        : ["authorize", "drive"];
+
     let combined = "";
     if (this.deps.rcloneExec) {
-      const res = await this.deps.rcloneExec(["authorize", "drive"], {
+      const res = await this.deps.rcloneExec(baseAuthArgs, {
         timeoutMs: 180_000,
       });
       if (res.code !== 0) {
@@ -1120,8 +1152,8 @@ export class ColabService {
         // and append prompt=consent — guaranteeing Google ALWAYS issues a permanent refresh_token
         // even if the user previously authorized rclone on their Google account.
         const args = this.deps.openExternal
-          ? ["authorize", "drive", "--auth-no-open-browser"]
-          : ["authorize", "drive"];
+          ? [...baseAuthArgs, "--auth-no-open-browser"]
+          : baseAuthArgs;
         const child = spawn(bin, args, {
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
@@ -1199,7 +1231,13 @@ export class ColabService {
         "O rclone concluiu, mas não retornou um token JSON válido do Google Drive.",
       );
     }
-    const rcloneConf = `[gdrive]\ntype = drive\nscope = drive\ntoken = ${tokenJson}`;
+    const confLines = ["[gdrive]", "type = drive", "scope = drive"];
+    if (clientId && clientSecret) {
+      confLines.push(`client_id = ${clientId}`);
+      confLines.push(`client_secret = ${clientSecret}`);
+    }
+    confLines.push(`token = ${tokenJson}`);
+    const rcloneConf = confLines.join("\n");
     if (!rcloneConfHasRefreshToken(rcloneConf)) {
       throw new Error(
         "O Google não emitiu um refresh_token permanente (provavelmente o rclone já estava autorizado antes). Remova o acesso do rclone em https://myaccount.google.com/permissions e clique em Conectar Google Drive novamente.",
