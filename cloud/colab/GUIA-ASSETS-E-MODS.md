@@ -10,30 +10,58 @@ Na VM Colab, as pastas do Google Drive são montadas sob demanda via `rclone mou
 
 | Conteúdo | No PC Windows | No Google Drive (`MyDrive/CodebitCloud/`) | Na VM Colab (Linux) | Variável de Ambiente | Persistência |
 |---|---|---|---|---|---|
-| **Elden Ring descompactado (Essencial ~13,4 GB)** | `D:\SteamLibrary\steamapps\common\ELDEN RING\Game` | `elden-ring/Game/` | `/content/elden-ring` | `$CODEBIT_ER_GAME_DIR` | Somente leitura (referência) |
-| **Smithbox (Defs, EMEDF, TAE, DLLs ~560 MB)** | `C:\Users\<user>\OneDrive\Documentos\Smithbox` | `assets/Smithbox/` | `/content/assets/Smithbox` | `$SMITHBOX_DIR` | Somente leitura (referência) |
-| **Bodyref v003, docs ER e erpatch** | `D:\AI\GameDev\{Bodyref,docs/elden-ring,tools/modding/erpatch}` | `assets/{Bodyref,docs,tools}/` | `/content/assets/` | `$CODEBIT_ASSETS_DIR` / `$CODEBIT_BODYREF` | Somente leitura (referência) |
-| **Assets reutilizáveis do Quadro (~4,2 GB)** | `D:\Video Works` | `quadro-assets/` | `/content/video-works` (e `/content/quadro-assets`) | `$CODEBIT_VIDEO_WORKS` / `$CODEBIT_STUDIO_DIR` | **Leitura + Escrita direta no Drive (~1s)** |
+| **Elden Ring descompactado (Essencial ~13,1 GB)** | `D:\SteamLibrary\steamapps\common\ELDEN RING\Game` | `elden-ring/Game/` | `/content/elden-ring` | `$CODEBIT_ER_GAME_DIR` | Somente leitura (referência) |
+| **Smithbox (Defs, EMEDF, TAE, DLLs) + Bodyref + docs + erpatch (~736 MB)** | `C:\Users\<user>\OneDrive\Documentos\Smithbox` + `D:\AI\GameDev\{Bodyref,docs/elden-ring,tools/modding/erpatch}` | `assets/{Smithbox,Bodyref,docs,tools}/` | `/content/assets/` (`Smithbox`, `Bodyref`, `docs`, `tools`) | `$SMITHBOX_DIR` / `$CODEBIT_ASSETS_DIR` / `$CODEBIT_BODYREF` | Somente leitura (referência) |
+| **Assets reutilizáveis do Quadro (~3,9 GB)** | `D:\Video Works` | `quadro-assets/` | `/content/video-works` (e `/content/quadro-assets`) | `$CODEBIT_VIDEO_WORKS` / `$CODEBIT_STUDIO_DIR` | **Leitura + Escrita direta no Drive (~1s)** |
 | **Novos assets reutilizáveis (3D, texturas, rigs, mods)** | `D:\AI\GameDev\generated-assets` | `generated-assets/` | `/content/assets/generated` (e `/content/generated-assets`) | `$CODEBIT_GENERATED_ASSETS_DIR` | **Leitura + Escrita direta no Drive (~1s)** |
 | **Entregas finais prontas (`.dcx`, `.mp4`, `.glb`, `.jar`)** | *(via Drive ou download no Codebit)* | `deliverables/` | `/content/deliverables` | `$CODEBIT_DELIVERABLES` | Sync a cada 5 min + no `stop.sh` |
 | **Temporários pesados (`.blend` WIP, frames, bakes)** | — | *(nunca sobe pro Drive)* | `/tmp/codebit-scratch/<taskId>` | `$CODEBIT_SCRATCH` | Efêmero (NVMe rápido, limpo ao desligar) |
 
 ---
 
-## 2. Como Enviar os Arquivos do PC para o Google Drive (1 Clique)
+## 2. Como Enviar as 3 Pastas para o Google Drive
 
-Você **não precisa digitar nenhum comando `rclone`** — o Codebit Desktop reutiliza automaticamente o seu `RCLONE_CONF` já validado e criptografado:
+O conteúdo já foi filtrado e separado em **3 pastas prontas** dentro de `D:\CodebitCloud-Upload\`, com os nomes exatos esperados pelo `bootstrap.sh` da VM Colab (total ~17,7 GB, sem nenhum arquivo sensível):
 
-1. Abra o **Codebit Desktop** → aba **Nuvem & VM**.
-2. Role até o card **Referências & Assets no Google Drive (Elden Ring + Quadro)**.
-3. Confira os 3 pacotes marcados (você pode enviar todos juntos ou um de cada vez):
-   - **`Smithbox + Bodyref + docs (~570 MB)`**: envia Defs de params, EMEDF, templates TAE, DLLs `Andre.SoulsFormats`/`HKLib`, `corpo_padrao_feminino_v003.blend`, `docs/elden-ring` e `erpatch`.
-   - **`Assets reutilizáveis do Quadro (~4,2 GB)`**: envia todos os `.quadro/BIBLIA.md`, `.quadro/serie.json`, kits de marca (`avatar`, `banner`, `logo`, `vinheta`, `watermark`, `fonts`, `marca`, `brand`), `scripts/`, `engine/`, `refs/`, `analise-publico/` e `historias-parkour/gameplay`.
-     - *Excluídos automaticamente por segurança e economia de espaço:* `_vendor`, `app-estudio`, `node_modules`, `.venv*`, `models`, `episodios/` antigos já renderizados, `estudo-geografia`, `estudo-quimica`, `crozaoo-cortes` e qualquer arquivo sensível (`*chave*`, `*token*`, `*secret*`, `*.key`, `*.env`, `quadro-config-import.json`).
-   - **`Elden Ring Modding Essencial (~13,4 GB)`**: envia exclusivamente as pastas descompactadas necessárias para criar/portar mods: `parts/`, `chr/`, `menu/`, `shader/`, `sfx/`, `msg/`, `font/`, `action/`, `param/`, `event/`, `script/`, `material/`, `mtd/`, `facegen/`, `other/`, `sound/` e `regulation.bin`.
-     - *Excluídos automaticamente:* arquivos `.bdt`/`.bhd`, executáveis, `map/` (28,5 GB), `asset/` (18,2 GB), `sd/` (5,1 GB), `movie/`/`cutscene/`, `_backup`, `crashdumps` e mods externos.
-4. Clique em **`Enviar selecionados para o Drive`** e acompanhe o progresso ao vivo.
-   - A transferência usa **`rclone copy`** (aditivo e retomável): se pausar, cancelar ou cair a internet, clicar novamente continua exatamente de onde parou — e **nunca apaga novos assets que a VM já tiver criado no Drive**.
+1. **`D:\CodebitCloud-Upload\assets\` (~736 MB · 8.923 arquivos)**
+   - Contém `Smithbox/` (Defs de params, EMEDF, templates TAE, DLLs `Andre.SoulsFormats`/`HKLib`), `Bodyref/corpo_padrao_feminino_v003.blend`, `docs/elden-ring/` e `tools/erpatch/`.
+2. **`D:\CodebitCloud-Upload\quadro-assets\` (~3,9 GB · 3.314 arquivos)**
+   - Contém todos os `.quadro/BIBLIA.md`, `.quadro/serie.json`, kits de marca (`avatar`, `banner`, `logo`, `vinheta`, `watermark`, `fonts`, `marca`, `brand`), `scripts/`, `engine/`, `refs/`, `analise-publico/` e `historias-parkour/gameplay`.
+   - *Excluídos automaticamente por segurança e economia de espaço:* `_vendor`, `app-estudio`, `node_modules`, `.venv*`, `models`, `episodios/` antigos já renderizados, `estudo-geografia`, `estudo-quimica`, `crozaoo-cortes` e qualquer arquivo sensível (`*chave*`, `*token*`, `*secret*`, `*.key`, `*.env`, `quadro-config-import.json`).
+3. **`D:\CodebitCloud-Upload\elden-ring\` (~13,1 GB · 7.976 arquivos)**
+   - Contém `Game/` com exclusivamente as 16 pastas descompactadas essenciais para modding (`parts/`, `chr/`, `menu/`, `shader/`, `sfx/`, `msg/`, `font/`, `action/`, `param/`, `event/`, `script/`, `material/`, `mtd/`, `facegen/`, `other/`, `sound/`) e `regulation.bin`.
+   - *Excluídos automaticamente:* arquivos `.bdt`/`.bhd`, executáveis, `map/` (28,5 GB), `asset/` (18,2 GB), `sd/` (5,1 GB), `movie/`/`cutscene/`, `_backup`, `crashdumps` e mods externos.
+
+### Passo a passo do envio
+1. Abra o **Google Drive** (pelo navegador ou pelo Google Drive para Desktop) e entre na pasta:
+   ```text
+   Meu Drive / CodebitCloud
+   ```
+2. Arraste as **3 pastas** (`assets`, `quadro-assets` e `elden-ring`) de `D:\CodebitCloud-Upload\` diretamente para dentro de `Meu Drive / CodebitCloud/`.
+   - Se o Drive avisar que alguma dessas pastas já existe (criada pelo boot anterior da VM), escolha **Mesclar / Substituir itens existentes**.
+3. Ao final do upload, a estrutura no Drive deve ficar assim:
+   ```text
+   Meu Drive/CodebitCloud/
+   ├── assets/
+   │   ├── Bodyref/
+   │   ├── Smithbox/
+   │   ├── docs/
+   │   └── tools/
+   ├── quadro-assets/
+   │   ├── mangatopixel/
+   │   ├── baseplatefiles/
+   │   ├── historias-parkour/
+   │   └── ...
+   ├── elden-ring/
+   │   └── Game/
+   │       ├── parts/
+   │       ├── chr/
+   │       ├── regulation.bin
+   │       └── ...
+   └── generated-assets/   (criada automaticamente pela VM)
+   ```
+4. Depois que o envio terminar, você pode apagar `D:\CodebitCloud-Upload\` para liberar os ~17,7 GB no disco `D:` (seus arquivos originais em `D:\Video Works`, `D:\SteamLibrary`, `D:\AI\GameDev` e `OneDrive\Documentos\Smithbox` não foram movidos nem alterados).
+5. Reinicie ou ligue a VM Colab (pelo Desktop ou pelo APK): o `bootstrap.sh` cria todos os symlinks automaticamente.
 
 ---
 
