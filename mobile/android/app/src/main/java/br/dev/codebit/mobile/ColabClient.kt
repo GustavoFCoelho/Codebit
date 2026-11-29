@@ -168,7 +168,8 @@ class ColabClient(private val store: ColabStore) {
         .retryOnConnectionFailure(true)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     fun hasOAuthClientConfig(): Boolean =
@@ -454,27 +455,51 @@ class ColabClient(private val store: ColabStore) {
         }
     }
 
-    private fun ensureKernelId(proxyUrl: String, proxyToken: String): String {
+    private fun refreshAssignment(current: ColabAssignment): ColabAssignment {
+        return try {
+            listAssignments().firstOrNull { it.endpoint == current.endpoint } ?: current
+        } catch (_: Exception) {
+            current
+        }
+    }
+
+    private fun ensureKernelId(
+        proxyUrl: String,
+        proxyToken: String,
+        forceNew: Boolean = false
+    ): String {
         val base = proxyUrl.trimEnd('/')
         var lastErr: Exception? = null
         for (attempt in 1..4) {
             try {
-                val getReq = Request.Builder()
-                    .url("$base/api/kernels")
-                    .header("Accept", "application/json")
-                    .header("X-Colab-Client-Agent", "colab-cli")
-                    .header("X-Colab-Runtime-Proxy-Token", proxyToken)
-                    .header("Authorization", "Bearer $proxyToken")
-                    .get()
-                    .build()
-                http.newCall(getReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val arr = JSONArray(resp.body?.string() ?: "[]")
-                        if (arr.length() > 0) {
-                            val id = arr.getJSONObject(0).optString("id")
-                            if (id.isNotBlank()) return id
+                if (!forceNew) {
+                    val getReq = Request.Builder()
+                        .url("$base/api/kernels")
+                        .header("Accept", "application/json")
+                        .header("X-Colab-Client-Agent", "colab-cli")
+                        .header("X-Colab-Runtime-Proxy-Token", proxyToken)
+                        .header("Authorization", "Bearer $proxyToken")
+                        .get()
+                        .build()
+                    val existingId = http.newCall(getReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val arr = JSONArray(resp.body?.string() ?: "[]")
+                            var found = ""
+                            for (i in 0 until arr.length()) {
+                                val k = arr.getJSONObject(i)
+                                val state = k.optString("execution_state", "")
+                                val id = k.optString("id", "")
+                                if (id.isNotBlank() && state != "dead") {
+                                    found = id
+                                    break
+                                }
+                            }
+                            found
+                        } else {
+                            ""
                         }
                     }
+                    if (existingId.isNotBlank()) return existingId
                 }
                 val postReq = Request.Builder()
                     .url("$base/api/kernels")
@@ -484,14 +509,15 @@ class ColabClient(private val store: ColabStore) {
                     .header("Authorization", "Bearer $proxyToken")
                     .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                http.newCall(postReq).execute().use { resp ->
+                val createdId = http.newCall(postReq).execute().use { resp ->
                     val raw = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
-                        val id = JSONObject(raw).getString("id")
-                        if (id.isNotBlank()) return id
+                        JSONObject(raw).optString("id", "")
+                    } else {
+                        throw IllegalStateException("Falha ao iniciar kernel (HTTP ${resp.code}): $raw")
                     }
-                    throw IllegalStateException("Falha ao iniciar kernel (HTTP ${resp.code}): $raw")
                 }
+                if (createdId.isNotBlank()) return createdId
             } catch (e: Exception) {
                 lastErr = e
                 Thread.sleep(attempt * 2000L)
@@ -512,25 +538,34 @@ class ColabClient(private val store: ColabStore) {
         return JSONObject(text)
     }
 
-    fun executePython(
+    private data class WsExecAttemptResult(
+        val opened: Boolean,
+        val httpCode: Int?,
+        val error: String?
+    )
+
+    private fun executePythonOnce(
         proxyUrl: String,
         proxyToken: String,
+        kernelId: String,
         code: String,
-        timeoutMinutes: Long = 12,
+        timeoutMinutes: Long,
         onLine: (String) -> Unit
-    ) {
-        val kernelId = ensureKernelId(proxyUrl, proxyToken)
+    ): WsExecAttemptResult {
         val sessionId = UUID.randomUUID().toString()
         val msgId = UUID.randomUUID().toString()
         val wsBase = proxyUrl.trimEnd('/')
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
-        val wsUrl = "$wsBase/api/kernels/$kernelId/channels?session_id=$sessionId&colab-runtime-proxy-token=${Uri.encode(proxyToken)}"
+        val encodedToken = Uri.encode(proxyToken)
+        val wsUrl = "$wsBase/api/kernels/$kernelId/channels?session_id=$sessionId&token=$encodedToken&colab-runtime-proxy-token=$encodedToken"
 
         val latch = CountDownLatch(1)
+        val opened = AtomicBoolean(false)
         val gotIdle = AtomicBoolean(false)
         val gotReply = AtomicBoolean(false)
         val errorRef = AtomicReference<String?>(null)
+        val httpCodeRef = AtomicReference<Int?>(null)
         val lineBuf = StringBuilder()
 
         fun maybeDone() {
@@ -602,10 +637,12 @@ class ColabClient(private val store: ColabStore) {
             .url(wsUrl)
             .header("X-Colab-Client-Agent", "colab-cli")
             .header("X-Colab-Runtime-Proxy-Token", proxyToken)
+            .header("Authorization", "Bearer $proxyToken")
             .build()
 
         val ws = wsHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                opened.set(true)
                 val frame = JSONObject()
                     .put("channel", "shell")
                     .put(
@@ -649,11 +686,24 @@ class ColabClient(private val store: ColabStore) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                errorRef.compareAndSet(null, "Conexão WebSocket falhou: ${t.message}")
+                val code = response?.code
+                if (code != null) httpCodeRef.compareAndSet(null, code)
+                val httpPart = if (code != null) "HTTP $code ${response.message}".trim() else ""
+                val errPart = listOfNotNull(
+                    t.javaClass.simpleName.takeIf { it.isNotBlank() },
+                    t.message?.takeIf { it.isNotBlank() }
+                ).joinToString(": ")
+                val detail = listOf(httpPart, errPart).filter { it.isNotBlank() }.joinToString(" · ")
+                    .ifBlank { "queda de rede" }
+                errorRef.compareAndSet(null, "Conexão WebSocket falhou ($detail)")
                 latch.countDown()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!gotReply.get()) {
+                    val extra = reason.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+                    errorRef.compareAndSet(null, "Conexão WebSocket encerrada pelo Colab (código $code$extra)")
+                }
                 latch.countDown()
             }
         })
@@ -665,9 +715,64 @@ class ColabClient(private val store: ColabStore) {
             if (rest.isNotBlank()) onLine(rest)
         }
         if (!finished) {
-            throw IllegalStateException("Tempo esgotado executando bootstrap na VM Colab.")
+            return WsExecAttemptResult(
+                opened = opened.get(),
+                httpCode = httpCodeRef.get(),
+                error = "Tempo esgotado executando comando na VM Colab."
+            )
         }
-        errorRef.get()?.let { throw IllegalStateException(it) }
+        return WsExecAttemptResult(
+            opened = opened.get(),
+            httpCode = httpCodeRef.get(),
+            error = errorRef.get()
+        )
+    }
+
+    private fun interruptKernel(proxyUrl: String, proxyToken: String, kernelId: String) {
+        if (kernelId.isBlank()) return
+        try {
+            val req = Request.Builder()
+                .url("${proxyUrl.trimEnd('/')}/api/kernels/$kernelId/interrupt")
+                .header("Accept", "application/json")
+                .header("X-Colab-Client-Agent", "colab-cli")
+                .header("X-Colab-Runtime-Proxy-Token", proxyToken)
+                .header("Authorization", "Bearer $proxyToken")
+                .post("".toRequestBody(null))
+                .build()
+            http.newCall(req).execute().use { }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun executePython(
+        proxyUrl: String,
+        proxyToken: String,
+        code: String,
+        timeoutMinutes: Long = 12,
+        onKernelId: ((String) -> Unit)? = null,
+        onLine: (String) -> Unit
+    ) {
+        var forceNewKernel = false
+        var lastError = "Conexão WebSocket falhou."
+        for (attempt in 1..4) {
+            val kernelId = ensureKernelId(proxyUrl, proxyToken, forceNew = forceNewKernel)
+            onKernelId?.invoke(kernelId)
+            val res = executePythonOnce(proxyUrl, proxyToken, kernelId, code, timeoutMinutes, onLine)
+            if (res.error == null) return
+            lastError = res.error
+            // Retry automatically when the WebSocket handshake itself failed before execution began
+            // (common on brand-new Colab runtimes returning 502/503/504 or stale 404 kernel IDs).
+            if (!res.opened && attempt < 4) {
+                if (res.httpCode == 404 || res.httpCode == 410 || attempt >= 2) {
+                    forceNewKernel = true
+                }
+                onLine("[codebit] Reconectando WebSocket ao kernel Colab (tentativa ${attempt + 1}/4)…")
+                Thread.sleep(attempt * 2000L)
+            } else {
+                throw IllegalStateException(lastError)
+            }
+        }
+        throw IllegalStateException(lastError)
     }
 
     private fun normalizeRcloneConf(raw: String): String {
@@ -869,7 +974,148 @@ if token:
         onLog: (String) -> Unit
     ): MobileBootResult {
         onLog("[codebit] Reiniciando serviço na VM ativa (${assignment.accelerator} · ${assignment.endpoint}) mantendo a GPU…")
-        return runBootstrap(assignment, store.loadConfig(), onLog)
+        val fresh = refreshAssignment(assignment)
+        return runBootstrap(fresh, store.loadConfig(), onLog)
+    }
+
+    private fun buildDetachedLaunchPython(bootScript: String): String {
+        val wrapped = buildString {
+            appendLine("import os, sys, traceback")
+            appendLine("DONE_PATH = '/tmp/codebit-mobile-boot.done'")
+            appendLine("PID_PATH = '/tmp/codebit-mobile-boot.pid'")
+            appendLine("SCRIPT_PATH = '/tmp/codebit-mobile-boot.py'")
+            appendLine("try:")
+            for (line in bootScript.lines()) {
+                append("    ")
+                appendLine(line)
+            }
+            appendLine("    with open(DONE_PATH, 'w', encoding='utf-8') as _f:")
+            appendLine("        _f.write('OK\\n')")
+            appendLine("except Exception as _exc:")
+            appendLine("    _msg = f'{type(_exc).__name__}: {_exc}'")
+            appendLine("    print(f'[erro] {_msg}', flush=True)")
+            appendLine("    with open(DONE_PATH, 'w', encoding='utf-8') as _f:")
+            appendLine("        _f.write('ERR:' + _msg.replace('\\n', ' ') + '\\n')")
+            appendLine("finally:")
+            appendLine("    for _p in (SCRIPT_PATH, PID_PATH):")
+            appendLine("        try:")
+            appendLine("            os.remove(_p)")
+            appendLine("        except OSError:")
+            appendLine("            pass")
+        }
+        val scriptB64 = Base64.encodeToString(wrapped.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return """
+import base64, os, signal, subprocess, sys
+
+LOG_PATH = "/tmp/codebit-mobile-boot.log"
+DONE_PATH = "/tmp/codebit-mobile-boot.done"
+PID_PATH = "/tmp/codebit-mobile-boot.pid"
+SCRIPT_PATH = "/tmp/codebit-mobile-boot.py"
+
+if os.path.exists(PID_PATH):
+    try:
+        old_pid = int(open(PID_PATH, "r", encoding="utf-8").read().strip())
+        if old_pid > 1:
+            os.killpg(old_pid, signal.SIGTERM)
+    except Exception:
+        pass
+
+for p in (LOG_PATH, DONE_PATH, PID_PATH, SCRIPT_PATH):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+with open(SCRIPT_PATH, "wb") as f:
+    f.write(base64.b64decode("$scriptB64"))
+os.chmod(SCRIPT_PATH, 0o600)
+
+log_fd = os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+try:
+    proc = subprocess.Popen(
+        [sys.executable, "-u", SCRIPT_PATH],
+        stdout=log_fd,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+finally:
+    os.close(log_fd)
+
+with open(PID_PATH, "w", encoding="utf-8") as f:
+    f.write(str(proc.pid))
+os.chmod(PID_PATH, 0o600)
+print("CODEBIT_BOOT_LAUNCHED=1", flush=True)
+        """.trimIndent()
+    }
+
+    private fun buildTailBootstrapPython(startOffset: Long, maxSeconds: Long): String {
+        return """
+import os, time
+
+LOG_PATH = "/tmp/codebit-mobile-boot.log"
+DONE_PATH = "/tmp/codebit-mobile-boot.done"
+PID_PATH = "/tmp/codebit-mobile-boot.pid"
+pos = $startOffset
+deadline = time.time() + $maxSeconds
+last_emit = time.time()
+
+def flush_chunk(final=False):
+    global pos, last_emit
+    if not os.path.exists(LOG_PATH):
+        return
+    with open(LOG_PATH, "rb") as f:
+        f.seek(pos)
+        data = f.read()
+    if not data:
+        return
+    if final:
+        to_emit = data
+        pos += len(data)
+    else:
+        nl = data.rfind(b"\n")
+        if nl < 0:
+            return
+        to_emit = data[:nl + 1]
+        pos += nl + 1
+    text = to_emit.decode("utf-8", "replace")
+    if text:
+        print(text, end="" if text.endswith("\n") else "\n", flush=True)
+        print(f"CODEBIT_LOG_OFFSET={pos}", flush=True)
+        last_emit = time.time()
+
+while time.time() < deadline:
+    flush_chunk(final=False)
+    if os.path.exists(DONE_PATH):
+        flush_chunk(final=True)
+        status = open(DONE_PATH, "r", encoding="utf-8", errors="replace").read().strip() or "OK"
+        print(f"CODEBIT_BOOT_DONE={status}", flush=True)
+        break
+    if os.path.exists(PID_PATH):
+        try:
+            pid = int(open(PID_PATH, "r", encoding="utf-8").read().strip())
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            time.sleep(0.3)
+            if os.path.exists(DONE_PATH):
+                flush_chunk(final=True)
+                status = open(DONE_PATH, "r", encoding="utf-8", errors="replace").read().strip() or "OK"
+                print(f"CODEBIT_BOOT_DONE={status}", flush=True)
+            else:
+                flush_chunk(final=True)
+                print("CODEBIT_BOOT_DONE=ERR:Processo de bootstrap encerrou inesperadamente na VM.", flush=True)
+            break
+        except Exception:
+            pass
+    if time.time() - last_emit >= 15:
+        print("CODEBIT_WS_KEEPALIVE", flush=True)
+        last_emit = time.time()
+    time.sleep(0.4)
+else:
+    flush_chunk(final=False)
+    print("CODEBIT_TAIL_CONTINUE=1", flush=True)
+        """.trimIndent()
     }
 
     private fun runBootstrap(
@@ -877,31 +1123,114 @@ if token:
         cfg: ColabBootConfig,
         onLog: (String) -> Unit
     ): MobileBootResult {
+        var liveAssignment = assignment
         var readyUrl = ""
         var readyDns = ""
         var readyToken = ""
         var readyGpu = assignment.accelerator
+        var logOffset = 0L
+        var bootDoneStatus: String? = null
+        var activeKernelId = ""
 
-        val script = buildBootstrapPython(cfg)
-        executePython(assignment.proxyUrl, assignment.proxyToken, script, timeoutMinutes = 12) { line ->
-            when {
-                line.startsWith("CODEBIT_READY_URL=") -> {
-                    readyUrl = line.removePrefix("CODEBIT_READY_URL=").trim()
-                    onLog("[codebit] Servidor pronto em $readyUrl")
+        val bootScript = buildBootstrapPython(cfg)
+        val launchScript = buildDetachedLaunchPython(bootScript)
+
+        // Phase 1: launch detached bootstrap runner so mid-boot WebSocket drops never kill bootstrap.sh.
+        var launched = false
+        var lastLaunchErr: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                executePython(
+                    liveAssignment.proxyUrl,
+                    liveAssignment.proxyToken,
+                    launchScript,
+                    timeoutMinutes = 2,
+                    onKernelId = { activeKernelId = it }
+                ) { line ->
+                    if (line.trim() == "CODEBIT_BOOT_LAUNCHED=1") {
+                        launched = true
+                    } else if (line.isNotBlank()) {
+                        onLog(line)
+                    }
                 }
-                line.startsWith("CODEBIT_READY_DNS=") -> {
-                    readyDns = line.removePrefix("CODEBIT_READY_DNS=").trim()
+                if (launched) break
+            } catch (e: Exception) {
+                lastLaunchErr = e
+                if (attempt < 3) {
+                    onLog("[codebit] WebSocket oscilou ao iniciar bootstrap (${e.message}); tentando novamente ($attempt/3)…")
+                    Thread.sleep(attempt * 2000L)
+                    liveAssignment = refreshAssignment(liveAssignment)
                 }
-                line.startsWith("CODEBIT_READY_TOKEN=") -> {
-                    readyToken = line.removePrefix("CODEBIT_READY_TOKEN=").trim()
-                    onLog("[codebit] Token recebido com segurança.")
-                }
-                line.startsWith("CODEBIT_READY_GPU=") -> {
-                    readyGpu = line.removePrefix("CODEBIT_READY_GPU=").trim().ifBlank { assignment.accelerator }
-                }
-                line.contains("Token de acesso:", ignoreCase = true) -> Unit
-                else -> onLog(line)
             }
+        }
+        if (!launched) {
+            throw lastLaunchErr ?: IllegalStateException("Não foi possível iniciar o bootstrap na VM Colab.")
+        }
+
+        // Phase 2: stream bootstrap log in short 45s WebSocket slices with automatic reconnect & resume.
+        val deadlineMs = System.currentTimeMillis() + 12 * 60_000L
+        var reconnectAttempt = 0
+        val maxReconnects = 8
+        while (bootDoneStatus == null && System.currentTimeMillis() < deadlineMs) {
+            val remainingSec = ((deadlineMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(10L)
+            val sliceSec = remainingSec.coerceAtMost(45L)
+            val tailScript = buildTailBootstrapPython(logOffset, sliceSec)
+            try {
+                executePython(
+                    liveAssignment.proxyUrl,
+                    liveAssignment.proxyToken,
+                    tailScript,
+                    timeoutMinutes = 2,
+                    onKernelId = { activeKernelId = it }
+                ) { line ->
+                    when {
+                        line == "CODEBIT_WS_KEEPALIVE" || line == "CODEBIT_TAIL_CONTINUE=1" -> Unit
+                        line.startsWith("CODEBIT_LOG_OFFSET=") -> {
+                            line.removePrefix("CODEBIT_LOG_OFFSET=").trim().toLongOrNull()?.let {
+                                if (it > logOffset) logOffset = it
+                            }
+                        }
+                        line.startsWith("CODEBIT_BOOT_DONE=") -> {
+                            bootDoneStatus = line.removePrefix("CODEBIT_BOOT_DONE=").trim()
+                        }
+                        line.startsWith("CODEBIT_READY_URL=") -> {
+                            readyUrl = line.removePrefix("CODEBIT_READY_URL=").trim()
+                            onLog("[codebit] Servidor pronto em $readyUrl")
+                        }
+                        line.startsWith("CODEBIT_READY_DNS=") -> {
+                            readyDns = line.removePrefix("CODEBIT_READY_DNS=").trim()
+                        }
+                        line.startsWith("CODEBIT_READY_TOKEN=") -> {
+                            readyToken = line.removePrefix("CODEBIT_READY_TOKEN=").trim()
+                            onLog("[codebit] Token recebido com segurança.")
+                        }
+                        line.startsWith("CODEBIT_READY_GPU=") -> {
+                            readyGpu = line.removePrefix("CODEBIT_READY_GPU=").trim().ifBlank { liveAssignment.accelerator }
+                        }
+                        line.contains("Token de acesso:", ignoreCase = true) -> Unit
+                        else -> onLog(line)
+                    }
+                }
+                reconnectAttempt = 0
+            } catch (e: Exception) {
+                reconnectAttempt += 1
+                if (reconnectAttempt > maxReconnects || System.currentTimeMillis() >= deadlineMs) {
+                    throw IllegalStateException(
+                        e.message ?: "Conexão WebSocket com a VM Colab falhou durante o boot.",
+                        e
+                    )
+                }
+                onLog("[codebit] WebSocket oscilou (${e.message}); reconectando e retomando log ($reconnectAttempt/$maxReconnects)…")
+                interruptKernel(liveAssignment.proxyUrl, liveAssignment.proxyToken, activeKernelId)
+                Thread.sleep((reconnectAttempt * 2000L).coerceAtMost(8000L))
+                liveAssignment = refreshAssignment(liveAssignment)
+            }
+        }
+
+        val status = bootDoneStatus
+            ?: throw IllegalStateException("Tempo esgotado executando bootstrap na VM Colab.")
+        if (status.startsWith("ERR:")) {
+            throw IllegalStateException(status.removePrefix("ERR:").trim().ifBlank { "Erro durante o bootstrap na VM Colab." })
         }
 
         val finalUrl = readyUrl.ifBlank { readyDns }
@@ -913,11 +1242,12 @@ if token:
             dnsUrl = readyDns.ifBlank { null },
             token = readyToken,
             gpu = readyGpu,
-            endpoint = assignment.endpoint
+            endpoint = liveAssignment.endpoint
         )
     }
 
     fun stopAssignmentGracefully(assignment: ColabAssignment, onLog: (String) -> Unit) {
+        val fresh = refreshAssignment(assignment)
         onLog("[codebit] Salvando backup no Google Drive (stop.sh)…")
         try {
             val stopCode = """
@@ -925,14 +1255,14 @@ import os, subprocess
 if os.path.exists('/content/codebit/cloud/colab/stop.sh'):
     subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], check=False)
 """.trimIndent()
-            executePython(assignment.proxyUrl, assignment.proxyToken, stopCode, timeoutMinutes = 2) {
+            executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 2) {
                 onLog(it)
             }
         } catch (_: Exception) {
             onLog("[codebit] Aviso: não foi possível rodar stop.sh; encerrando runtime diretamente.")
         }
-        onLog("[codebit] Encerrando runtime ${assignment.endpoint} no Google Colab…")
-        unassign(assignment.endpoint)
+        onLog("[codebit] Encerrando runtime ${fresh.endpoint} no Google Colab…")
+        unassign(fresh.endpoint)
         onLog("[codebit] VM encerrada e cobrança de Compute Units parada!")
     }
 }

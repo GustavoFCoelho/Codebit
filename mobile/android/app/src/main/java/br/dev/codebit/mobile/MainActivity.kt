@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -498,6 +499,11 @@ class MainActivity : AppCompatActivity() {
         btnMobileStartVm.text = if (colabBusy) "Ligando VM…" else "▶ Ligar VM ($selectedGpu)"
         btnMobileStartVm.isEnabled = !colabBusy
         btnMobileStartVm.alpha = if (colabBusy) 0.6f else 1f
+        if (colabBusy) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun renderGpuChips() {
