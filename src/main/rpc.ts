@@ -730,9 +730,10 @@ export function createRpcHandler(ctx: RpcContext) {
         const a = z
           .object({
             sessionName: z.string().trim().min(1).max(64).optional(),
+            endpoint: z.string().trim().min(1).max(128).optional(),
           })
           .parse(args ?? {});
-        return ctx.colab.restartService(a.sessionName);
+        return ctx.colab.restartService(a.sessionName, a.endpoint);
       }
       case "colab.stopVm": {
         if (!ctx.colab)
@@ -742,9 +743,10 @@ export function createRpcHandler(ctx: RpcContext) {
         const a = z
           .object({
             sessionName: z.string().trim().min(1).max(64).optional(),
+            endpoint: z.string().trim().min(1).max(128).optional(),
           })
           .parse(args ?? {});
-        return ctx.colab.stopVm(a.sessionName);
+        return ctx.colab.stopVm(a.sessionName, a.endpoint);
       }
       case "colab.exportMobileBundle": {
         if (!ctx.colab)

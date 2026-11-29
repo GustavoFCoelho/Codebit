@@ -364,6 +364,86 @@ describe("ColabService (hermetic)", () => {
     expect(testRes.remote).toBe("gdrive");
     store.close();
   });
+
+  it("stops and restarts externally started (APK '[?]') Colab VMs directly by endpoint", async () => {
+    const dir = tempDir();
+    const store = new Store(dir);
+    const crypto = createFileCrypto(join(dir, "master.key"));
+    const cliCalls: string[][] = [];
+    const pyCalls: Array<{ code: string; args: string[] }> = [];
+    let activeEndpoint: string | null = "gpu-l4-s-apk-123";
+
+    const runner: ColabRunner = {
+      async detect() {
+        return {
+          spec: { bin: "mock-colab", prefixArgs: [] },
+          version: "colab 0.8.0",
+        };
+      },
+      async run(_spec, args, opts) {
+        cliCalls.push(args);
+        if (args.includes("usage")) {
+          return {
+            code: 0,
+            stdout: `Current balance: 180.00 compute units\nUsage rate: 2.00/hr\nActive assignments: ${activeEndpoint ? 1 : 0}\n`,
+            stderr: "",
+            needsAuth: false,
+          };
+        }
+        if (args.includes("sessions")) {
+          return {
+            code: 0,
+            stdout: activeEndpoint
+              ? `[?] ${activeEndpoint} | Hardware: L4 | Shape: Standard | Variant: GPU\n`
+              : "[colab] No active sessions found on server.\n",
+            stderr: "",
+            needsAuth: false,
+          };
+        }
+        if (args.includes("exec")) {
+          opts?.onLine?.("CODEBIT_READY_GPU=NVIDIA L4", "stdout");
+          opts?.onLine?.("CODEBIT_READY_URL=http://100.88.1.9:4789", "stdout");
+          opts?.onLine?.("CODEBIT_READY_TOKEN=tok-adopted-123", "stdout");
+          return { code: 0, stdout: "", stderr: "", needsAuth: false };
+        }
+        if (args.includes("stop")) {
+          return {
+            code: 0,
+            stdout: "[colab] Session 'codebit' not found.\n",
+            stderr: "",
+            needsAuth: false,
+          };
+        }
+        return { code: 0, stdout: "", stderr: "", needsAuth: false };
+      },
+      async runPython(_spec, code, args) {
+        pyCalls.push({ code, args });
+        if (code.includes("state.client.unassign")) {
+          activeEndpoint = null;
+        }
+        return { code: 0, stdout: "ok", stderr: "", needsAuth: false };
+      },
+      spawnInteractive() {
+        throw new Error("not used");
+      },
+    };
+
+    const service = new ColabService({ store, crypto, emit: () => {}, runner });
+    await service.refresh();
+    expect(service.state().sessions[0]?.name).toBe("?");
+
+    // Restarting an APK-started VM should adopt it as "codebit" then run exec -s codebit.
+    const restarted = await service.restartService("?", "gpu-l4-s-apk-123");
+    expect(restarted.url).toBe("http://100.88.1.9:4789");
+    expect(pyCalls.some((c) => c.code.includes("state.store.add") && c.args[0] === "gpu-l4-s-apk-123")).toBe(true);
+    expect(cliCalls.some((a) => a.includes("exec") && a.includes("codebit"))).toBe(true);
+
+    // Stopping an APK-started VM should unassign it directly by endpoint even without local sessions.json entry.
+    const afterStop = await service.stopVm("?", "gpu-l4-s-apk-123");
+    expect(pyCalls.some((c) => c.code.includes("state.client.unassign") && c.args[0] === "gpu-l4-s-apk-123")).toBe(true);
+    expect(afterStop.sessions).toHaveLength(0);
+    store.close();
+  });
 });
 
 describe("MobileBridge HTTP server", () => {

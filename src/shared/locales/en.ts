@@ -1267,4 +1267,5 @@ export const en: Record<string, string> = {
   "Aguardando login no navegador…": "Waiting for browser login…",
   "Conectar Google Drive (1 clique)": "Connect Google Drive (1 click)",
   "Testar Drive": "Test Drive",
+  "APK / Externa": "APK / External",
 };

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Store } from "./store";
 import type { CryptoBox } from "./platform";
@@ -65,6 +65,12 @@ export interface ColabRunner {
   detect(): Promise<{ spec?: ColabCommandSpec; version?: string }>;
   run(
     spec: ColabCommandSpec,
+    args: string[],
+    opts?: ColabRunOptions,
+  ): Promise<ColabRunResult>;
+  runPython?(
+    spec: ColabCommandSpec,
+    code: string,
     args: string[],
     opts?: ColabRunOptions,
   ): Promise<ColabRunResult>;
@@ -302,6 +308,44 @@ const defaultColabRunner: ColabRunner = {
   },
   run(spec, args, opts) {
     return runSubprocess(spec.bin, [...spec.prefixArgs, ...args], opts);
+  },
+  async runPython(spec, code, args, opts) {
+    const candidates: Array<{ bin: string; prefix: string[] }> = [];
+    if (spec.prefixArgs.includes("-m")) {
+      const pyPrefix = spec.prefixArgs.includes("-3") ? ["-3"] : [];
+      candidates.push({ bin: spec.bin, prefix: pyPrefix });
+    } else if (process.platform === "win32" && /colab(\.exe)?$/i.test(spec.bin)) {
+      const scriptsDir = dirname(spec.bin);
+      const siblingPy = join(dirname(scriptsDir), "python.exe");
+      if (existsSync(siblingPy)) {
+        candidates.push({ bin: siblingPy, prefix: [] });
+      }
+    }
+    for (const py of process.platform === "win32"
+      ? ["python", "py", "python3"]
+      : ["python3", "python"]) {
+      candidates.push({ bin: py, prefix: py === "py" ? ["-3"] : [] });
+    }
+    let lastRes: ColabRunResult | undefined;
+    for (const c of candidates) {
+      const res = await runSubprocess(
+        c.bin,
+        [...c.prefix, "-c", code, ...args],
+        opts,
+      );
+      lastRes = res;
+      if (res.code === 0 || !/No module named 'colab_cli'|not found|ENOENT/i.test(res.stderr + res.stdout)) {
+        return res;
+      }
+    }
+    return (
+      lastRes ?? {
+        code: 1,
+        stdout: "",
+        stderr: "Interpretador Python com colab_cli não encontrado.",
+        needsAuth: false,
+      }
+    );
   },
   spawnInteractive(spec, args) {
     return spawn(spec.bin, [...spec.prefixArgs, ...args], {
@@ -1432,25 +1476,89 @@ export class ColabService {
 
   // Re-runs Drive mount + git sync + bootstrap.sh on the ALREADY RUNNING Colab VM
   // without unassigning the GPU or allocating a new runtime.
-  async restartService(sessionName = "codebit"): Promise<ColabBootResult> {
+  async restartService(
+    sessionName = "codebit",
+    endpoint?: string,
+  ): Promise<ColabBootResult> {
     if (this.booting) {
       throw new Error("Já existe uma inicialização ou reinício em andamento.");
     }
     const spec = await this.ensureCli();
+    const targetEndpoint =
+      endpoint?.trim() ||
+      this.sessions.find((s) => s.name === sessionName)?.endpoint ||
+      (sessionName === "?" || sessionName === "codebit"
+        ? this.sessions[0]?.endpoint
+        : undefined);
+    let effectiveName = sessionName;
+
     this.booting = true;
     this.bootLog = [];
     this.lastError = undefined;
     this.bootPhase = "Reiniciando Codebit na VM já ligada (mantendo GPU)…";
     this.pushLog(
-      `[codebit] Reiniciando serviço na sessão ativa '${sessionName}' sem desligar a VM…`,
+      `[codebit] Reiniciando serviço na sessão ativa '${sessionName === "?" ? targetEndpoint || "externa" : sessionName}' sem desligar a VM…`,
     );
     this.broadcast();
 
     try {
+      // If the VM was started from the Android APK or another device, colab-cli lists it as "[?]"
+      // without a local sessions.json entry. Adopt it locally as "codebit" so `colab exec` works!
+      const isExternal =
+        sessionName === "?" ||
+        (!!targetEndpoint &&
+          !this.sessions.some(
+            (s) => s.endpoint === targetEndpoint && s.name !== "?",
+          ));
+      if (isExternal && this.runner.runPython) {
+        effectiveName = "codebit";
+        this.pushLog(
+          `[codebit] Adotando VM iniciada externamente (${targetEndpoint || "ativa"}) para controlar pelo Desktop…`,
+        );
+        const adoptPy = [
+          "import sys",
+          "from colab_cli.common import state",
+          "from colab_cli.state import SessionState",
+          "target = sys.argv[1] if len(sys.argv) > 1 else ''",
+          "name = sys.argv[2] if len(sys.argv) > 2 else 'codebit'",
+          "assignments = state.client.list_assignments()",
+          "match = [a for a in assignments if not target or a.endpoint == target]",
+          "if not match:",
+          "    raise SystemExit(f'Nenhuma VM ativa encontrada para {target!r}.')",
+          "a = match[0]",
+          "s = SessionState(name=name, token=a.runtime_proxy_info.token, url=a.runtime_proxy_info.url, endpoint=a.endpoint, token_expires_at=a.runtime_proxy_info.expires_at(), variant=a.variant.name, accelerator=a.accelerator.value, machine_shape=a.machine_shape.name)",
+          "state.store.add(s)",
+          "print(f'[colab] Sessão externa {a.endpoint} adotada como {name}.', flush=True)",
+        ].join("\n");
+        const adoptRes = await this.runner.runPython(
+          spec,
+          adoptPy,
+          [targetEndpoint || "", effectiveName],
+          {
+            timeoutMs: 30_000,
+            abortOnAuthPrompt: true,
+            onLine: (l) => this.pushLog(l),
+          },
+        );
+        if (adoptRes.needsAuth) {
+          this.authenticated = false;
+          throw new Error("Sessão Google expirada. Autentique novamente.");
+        }
+        if (adoptRes.code !== 0) {
+          throw new Error(
+            (adoptRes.stderr || adoptRes.stdout).trim() ||
+              "Não foi possível adotar a sessão externa do Colab.",
+          );
+        }
+      }
+
       const activeGpu =
-        this.sessions.find((s) => s.name === sessionName)?.hardware ||
-        this.storedConfig().gpu;
-      return await this.runBootstrapOnSession(spec, sessionName, activeGpu);
+        this.sessions.find(
+          (s) =>
+            (targetEndpoint && s.endpoint === targetEndpoint) ||
+            s.name === sessionName,
+        )?.hardware || this.storedConfig().gpu;
+      return await this.runBootstrapOnSession(spec, effectiveName, activeGpu);
     } catch (e) {
       this.lastError = (e as Error).message;
       this.pushLog(`[erro] ${this.lastError}`);
@@ -1571,32 +1679,107 @@ export class ColabService {
     };
   }
 
-  async stopVm(sessionName = "codebit"): Promise<ColabState> {
+  async stopVm(
+    sessionName = "codebit",
+    endpoint?: string,
+  ): Promise<ColabState> {
     const spec = await this.ensureCli();
-    this.bootPhase = `Encerrando sessão '${sessionName}' no Colab…`;
-    this.pushLog(`[codebit] Encerrando VM Colab '${sessionName}'…`);
-    const res = await this.runner.run(
-      spec,
-      ["--auth", "oauth2", "stop", "-s", sessionName],
-      {
-        timeoutMs: 60_000,
-        abortOnAuthPrompt: true,
-        onLine: (l) => this.pushLog(l),
-      },
-    );
-    if (res.needsAuth) {
-      this.authenticated = false;
-      this.broadcast();
-      throw new Error("Sessão Google expirada. Autentique novamente.");
-    }
-    if (res.code !== 0) {
-      const msg = (res.stderr || res.stdout).trim();
-      if (!/No active session/i.test(msg)) {
-        this.lastError = msg || "Não foi possível encerrar a sessão Colab.";
+    const targetEndpoint =
+      endpoint?.trim() ||
+      this.sessions.find((s) => s.name === sessionName)?.endpoint ||
+      (sessionName === "?" || sessionName === "codebit"
+        ? this.sessions[0]?.endpoint
+        : undefined);
+    const label =
+      sessionName === "?" ? targetEndpoint || "externa" : sessionName;
+    this.bootPhase = `Encerrando sessão '${label}' no Colab…`;
+    this.pushLog(`[codebit] Encerrando VM Colab '${label}'…`);
+
+    let needDirectUnassign = sessionName === "?";
+    if (!needDirectUnassign) {
+      const res = await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "stop", "-s", sessionName],
+        {
+          timeoutMs: 60_000,
+          abortOnAuthPrompt: true,
+          onLine: (l) => this.pushLog(l),
+        },
+      );
+      if (res.needsAuth) {
+        this.authenticated = false;
+        this.broadcast();
+        throw new Error("Sessão Google expirada. Autentique novamente.");
+      }
+      const combined = `${res.stdout}\n${res.stderr}`.trim();
+      if (/Session .+ not found|No active session/i.test(combined)) {
+        // VM was started externally (e.g. Android APK) so it isn't in local sessions.json;
+        // fall back to direct backend unassign by endpoint.
+        needDirectUnassign = true;
+      } else if (res.code !== 0) {
+        this.lastError = combined || "Não foi possível encerrar a sessão Colab.";
         this.broadcast();
         throw new Error(this.lastError);
       }
     }
+
+    if (needDirectUnassign && this.runner.runPython) {
+      this.pushLog(
+        `[codebit] Encerrando runtime externo (${targetEndpoint || "ativo"}) diretamente na API do Colab…`,
+      );
+      const unassignPy = [
+        "import sys",
+        "from colab_cli.common import state",
+        "from colab_cli.runtime import ColabRuntime",
+        "target = sys.argv[1] if len(sys.argv) > 1 else ''",
+        "assignments = state.client.list_assignments()",
+        "match = [a for a in assignments if not target or a.endpoint == target]",
+        "if not match:",
+        "    print(f'[colab] Nenhuma sessão ativa encontrada para {target!r}.', flush=True)",
+        "    sys.exit(0)",
+        "a = match[0]",
+        "try:",
+        "    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)",
+        "    try:",
+        "        rt.execute_code(\"import os, subprocess\\nif os.path.exists('/content/codebit/cloud/colab/stop.sh'):\\n subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], check=False)\\n\", timeout=45)",
+        "    except Exception:",
+        "        pass",
+        "    try:",
+        "        rt.stop(shutdown_kernel=True)",
+        "    except Exception:",
+        "        pass",
+        "except Exception:",
+        "    pass",
+        "state.client.unassign(a.endpoint)",
+        "for s in list(state.store.list().values()):",
+        "    if s.endpoint == a.endpoint:",
+        "        state.store.remove(s.name)",
+        "print(f'[colab] Runtime {a.endpoint} encerrado no Google Colab.', flush=True)",
+      ].join("\n");
+      const pyRes = await this.runner.runPython(
+        spec,
+        unassignPy,
+        [targetEndpoint || ""],
+        {
+          timeoutMs: 90_000,
+          abortOnAuthPrompt: true,
+          onLine: (l) => this.pushLog(l),
+        },
+      );
+      if (pyRes.needsAuth) {
+        this.authenticated = false;
+        this.broadcast();
+        throw new Error("Sessão Google expirada. Autentique novamente.");
+      }
+      if (pyRes.code !== 0) {
+        this.lastError =
+          (pyRes.stderr || pyRes.stdout).trim() ||
+          "Não foi possível encerrar a VM externa no Colab.";
+        this.broadcast();
+        throw new Error(this.lastError);
+      }
+    }
+
     this.bootPhase = undefined;
     return this.refresh();
   }

@@ -481,7 +481,10 @@ export function CloudMonitor({
     }
   }
 
-  async function handleRestartService(sessionName = "codebit") {
+  async function handleRestartService(
+    sessionName = "codebit",
+    endpoint?: string,
+  ) {
     setBusy("restart-service");
     setFeedback(undefined);
     setBootResult(undefined);
@@ -489,6 +492,7 @@ export function CloudMonitor({
       await flushPendingBootConfig();
       const res = await api<ColabBootResult>("colab.restartService", {
         sessionName,
+        ...(endpoint ? { endpoint } : {}),
       });
       setBootResult(res);
       if (desktop && res.url && res.token) {
@@ -517,34 +521,44 @@ export function CloudMonitor({
     }
   }
 
-  async function handleStopVm(sessionName = "codebit") {
+  async function handleStopVm(sessionName = "codebit", endpoint?: string) {
+    const displayName =
+      sessionName === "?" ? endpoint || "Colab" : sessionName;
     if (
       !window.confirm(
         tr(
           "Deseja salvar o backup no Google Drive e desligar a VM '{name}' agora? Isso encerra imediatamente o consumo de Compute Units.",
-          { name: sessionName },
+          { name: displayName },
         ),
       )
     ) {
       return;
     }
-    setBusy(`stop-${sessionName}`);
+    const stopKey = `stop-${endpoint || sessionName}`;
+    setBusy(stopKey);
     setFeedback(undefined);
+    const shouldDisconnectRemote =
+      sessionName === "codebit" ||
+      sessionName === "?" ||
+      (colab?.sessions.length ?? 0) <= 1;
     try {
-      if (remoteActive && remoteInfo?.canStopRemote && sessionName === "codebit") {
+      if (remoteActive && remoteInfo?.canStopRemote && shouldDisconnectRemote) {
         await api("server.stopRemote").catch(() => {});
         await new Promise((r) => setTimeout(r, 2500));
       }
-      const st = await api<ColabState>("colab.stopVm", { sessionName });
+      const st = await api<ColabState>("colab.stopVm", {
+        sessionName,
+        ...(endpoint ? { endpoint } : {}),
+      });
       onColabChange(st);
-      if (desktop && remoteActive && sessionName === "codebit") {
+      if (desktop && remoteActive && shouldDisconnectRemote) {
         disconnectRemote();
         onConnected();
       }
       setFeedback({
         kind: "ok",
         text: tr("VM '{name}' encerrada no Google Colab.", {
-          name: sessionName,
+          name: displayName,
         }),
       });
     } catch (e) {
@@ -1132,6 +1146,7 @@ export function CloudMonitor({
                       onClick={() =>
                         void handleRestartService(
                           colab.sessions[0]?.name || "codebit",
+                          colab.sessions[0]?.endpoint,
                         )
                       }
                     >
@@ -1147,7 +1162,10 @@ export function CloudMonitor({
                       className="quiet danger-text"
                       disabled={colab.booting || busy !== null}
                       onClick={() =>
-                        void handleStopVm(colab.sessions[0]?.name || "codebit")
+                        void handleStopVm(
+                          colab.sessions[0]?.name || "codebit",
+                          colab.sessions[0]?.endpoint,
+                        )
                       }
                     >
                       <Power size={15} />
@@ -1189,7 +1207,9 @@ export function CloudMonitor({
                   <div className="cm-session-row" key={s.endpoint}>
                     <div className="cm-session-info">
                       <span className="status-dot pulse" />
-                      <strong>{s.name}</strong>
+                      <strong>
+                        {s.name === "?" ? tr("APK / Externa") : s.name}
+                      </strong>
                       <span className="badge">{s.hardware}</span>
                       <span className="cm-muted">{s.shape}</span>
                       <code className="cm-endpoint">{s.endpoint}</code>
@@ -1197,10 +1217,10 @@ export function CloudMonitor({
                     <button
                       type="button"
                       className="quiet compact danger-text"
-                      disabled={busy === `stop-${s.name}`}
-                      onClick={() => void handleStopVm(s.name)}
+                      disabled={busy === `stop-${s.endpoint}`}
+                      onClick={() => void handleStopVm(s.name, s.endpoint)}
                     >
-                      {busy === `stop-${s.name}` ? (
+                      {busy === `stop-${s.endpoint}` ? (
                         <LoaderCircle size={13} className="spin" />
                       ) : (
                         <Power size={13} />
