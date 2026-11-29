@@ -12,6 +12,8 @@ import {
 } from "../src/main/telemetry";
 import {
   ColabService,
+  ELDEN_RING_ESSENTIAL_FILTERS,
+  QUADRO_REUSABLE_FILTERS,
   extractRcloneAuthorizeToken,
   formatRcloneDriveHint,
   normalizeRcloneConf,
@@ -20,6 +22,7 @@ import {
   rcloneConfHasRefreshToken,
   type ColabRunner,
 } from "../src/main/colab";
+import { ephemeralVmNotes } from "../src/main/extensions";
 import { MobileBridge } from "../src/main/mobile-bridge";
 
 const temps: string[] = [];
@@ -442,6 +445,102 @@ describe("ColabService (hermetic)", () => {
     const afterStop = await service.stopVm("?", "gpu-l4-s-apk-123");
     expect(pyCalls.some((c) => c.code.includes("state.client.unassign") && c.args[0] === "gpu-l4-s-apk-123")).toBe(true);
     expect(afterStop.sessions).toHaveLength(0);
+    store.close();
+  });
+
+  it("pushes selected Elden Ring + Quadro packs with safe additive filters and pulls VM assets back", async () => {
+    const dir = tempDir();
+    const erDir = join(dir, "ERGame");
+    const sbDir = join(dir, "Smithbox");
+    const vwDir = join(dir, "VideoWorks");
+    const genDir = join(dir, "Generated");
+    mkdirSync(erDir, { recursive: true });
+    mkdirSync(sbDir, { recursive: true });
+    mkdirSync(vwDir, { recursive: true });
+
+    const store = new Store(dir);
+    const crypto = createFileCrypto(join(dir, "master.key"));
+    const rcloneCalls: string[][] = [];
+
+    const service = new ColabService({
+      store,
+      crypto,
+      emit: () => {},
+      dataDir: dir,
+      rcloneExec: async (args) => {
+        rcloneCalls.push(args);
+        return {
+          code: 0,
+          stdout: "Transferred: 120 MiB / 120 MiB, 100%, 24 MiB/s, ETA 0s\n",
+          stderr: "",
+        };
+      },
+    });
+    service.saveConfig({
+      rcloneConf:
+        '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"x","refresh_token":"1//0refresh-token-valid"}',
+    });
+
+    // Verify safety filters exclude sensitive/heavy items and include essential modding folders.
+    expect(ELDEN_RING_ESSENTIAL_FILTERS).toContain("+ /parts/**");
+    expect(ELDEN_RING_ESSENTIAL_FILTERS).toContain("+ /chr/**");
+    expect(ELDEN_RING_ESSENTIAL_FILTERS).toContain("+ /regulation.bin");
+    expect(ELDEN_RING_ESSENTIAL_FILTERS).not.toContain("/map/**");
+    expect(QUADRO_REUSABLE_FILTERS).toContain("- *chave*");
+    expect(QUADRO_REUSABLE_FILTERS).toContain("- /_vendor/**");
+    expect(QUADRO_REUSABLE_FILTERS).toContain("- /quadro-config-import.json");
+    expect(QUADRO_REUSABLE_FILTERS).toContain("- /*/episodios/**");
+
+    const pushed = await service.pushAssetsToDrive({
+      includeSmithbox: true,
+      includeQuadro: true,
+      includeEldenRing: true,
+      erGamePath: erDir,
+      smithboxPath: sbDir,
+      videoWorksPath: vwDir,
+    });
+    expect(pushed.assetSync?.running).toBe(false);
+    expect(pushed.assetSync?.lastCompletedAt).toBeTruthy();
+    // Strictly uses additive `copy` (never destructive `sync`)!
+    expect(rcloneCalls.every((a) => a[0] === "copy")).toBe(true);
+    expect(rcloneCalls.some((a) => a[2] === "gdrive:CodebitCloud/assets/Smithbox")).toBe(true);
+    expect(rcloneCalls.some((a) => a[2] === "gdrive:CodebitCloud/quadro-assets")).toBe(true);
+    expect(rcloneCalls.some((a) => a[2] === "gdrive:CodebitCloud/elden-ring/Game")).toBe(true);
+
+    rcloneCalls.length = 0;
+    const pulled = await service.pullAssetsFromDrive({
+      videoWorksPath: vwDir,
+      generatedLocalPath: genDir,
+    });
+    expect(pulled.assetSync?.running).toBe(false);
+    expect(rcloneCalls.some((a) => a[0] === "copy" && a.includes("--update") && a[1] === "gdrive:CodebitCloud/quadro-assets")).toBe(true);
+    expect(rcloneCalls.some((a) => a[0] === "copy" && a.includes("--update") && a[1] === "gdrive:CodebitCloud/generated-assets")).toBe(true);
+
+    // Verify VM system notes expose the Drive-backed paths to all agents.
+    const prevEnv = {
+      CODEBIT_EPHEMERAL_VM: process.env.CODEBIT_EPHEMERAL_VM,
+      CODEBIT_ER_GAME_DIR: process.env.CODEBIT_ER_GAME_DIR,
+      SMITHBOX_DIR: process.env.SMITHBOX_DIR,
+      CODEBIT_VIDEO_WORKS: process.env.CODEBIT_VIDEO_WORKS,
+      CODEBIT_GENERATED_ASSETS_DIR: process.env.CODEBIT_GENERATED_ASSETS_DIR,
+    };
+    try {
+      process.env.CODEBIT_EPHEMERAL_VM = "1";
+      process.env.CODEBIT_ER_GAME_DIR = "/content/elden-ring";
+      process.env.SMITHBOX_DIR = "/content/assets/Smithbox";
+      process.env.CODEBIT_VIDEO_WORKS = "/content/video-works";
+      process.env.CODEBIT_GENERATED_ASSETS_DIR = "/content/assets/generated";
+      const notes = ephemeralVmNotes("/tmp/codebit-scratch/t1", "/tmp/codebit-deliverables");
+      expect(notes).toContain("/content/elden-ring");
+      expect(notes).toContain("/content/assets/Smithbox");
+      expect(notes).toContain("/content/video-works");
+      expect(notes).toContain("/content/assets/generated");
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
     store.close();
   });
 });

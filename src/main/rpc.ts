@@ -97,6 +97,10 @@ export const rpcMethods = new Set([
   "colab.rclone.test",
   "colab.rclone.authorize",
   "colab.rclone.cancel",
+  "colab.assets.paths",
+  "colab.assets.push",
+  "colab.assets.pull",
+  "colab.assets.cancel",
   "mobile.info",
   "mobile.toggle",
   "workspace.browse",
@@ -781,6 +785,47 @@ export function createRpcHandler(ctx: RpcContext) {
       case "colab.rclone.cancel": {
         ctx.colab?.cancelRcloneAuthorize();
         return { ok: true };
+      }
+      case "colab.assets.paths": {
+        if (!ctx.colab)
+          throw new Error(
+            "Sincronização de assets com o Drive só está disponível no Codebit Desktop.",
+          );
+        return ctx.colab.detectLocalAssetPaths();
+      }
+      case "colab.assets.push": {
+        if (!ctx.colab)
+          throw new Error(
+            "Sincronização de assets com o Drive só está disponível no Codebit Desktop.",
+          );
+        const a = z
+          .object({
+            includeSmithbox: z.boolean().optional(),
+            includeQuadro: z.boolean().optional(),
+            includeEldenRing: z.boolean().optional(),
+            erGamePath: z.string().max(512).optional(),
+            smithboxPath: z.string().max(512).optional(),
+            videoWorksPath: z.string().max(512).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.pushAssetsToDrive(a);
+      }
+      case "colab.assets.pull": {
+        if (!ctx.colab)
+          throw new Error(
+            "Sincronização de assets com o Drive só está disponível no Codebit Desktop.",
+          );
+        const a = z
+          .object({
+            videoWorksPath: z.string().max(512).optional(),
+            generatedLocalPath: z.string().max(512).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.pullAssetsFromDrive(a);
+      }
+      case "colab.assets.cancel": {
+        if (!ctx.colab) return { ok: true };
+        return ctx.colab.cancelAssetSync();
       }
       case "mobile.info": {
         const mb = ctx.mobileBridge?.();

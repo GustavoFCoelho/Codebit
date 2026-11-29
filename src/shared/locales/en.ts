@@ -1270,4 +1270,29 @@ export const en: Record<string, string> = {
   "APK / Externa": "APK / External",
   "Ocultar client_id próprio": "Hide custom client_id",
   "Usar client_id próprio (Google Cloud)": "Use custom client_id (Google Cloud)",
+  "Pacotes enviados ao Google Drive (MyDrive/CodebitCloud)! Na VM eles montam automaticamente em /content/elden-ring, /content/assets/Smithbox e /content/video-works.":
+    "Packages uploaded to Google Drive (MyDrive/CodebitCloud)! On the VM they mount automatically at /content/elden-ring, /content/assets/Smithbox and /content/video-works.",
+  "Novos assets gerados na VM baixados do Google Drive para o PC (sem sobrescrever arquivos mais novos)!":
+    "New VM-generated assets downloaded from Google Drive to PC (without overwriting newer files)!",
+  "Referências & Assets no Google Drive (Elden Ring + Quadro)":
+    "References & Assets on Google Drive (Elden Ring + Quadro)",
+  "Ocultar pastas": "Hide folders",
+  "Configurar pastas": "Configure folders",
+  "Envia do PC para MyDrive/CodebitCloud de forma incremental e retomável (rclone copy — nunca apaga novos assets criados pela VM). Na VM, tudo monta sob demanda sem copiar pro SSD: /content/elden-ring, /content/assets/Smithbox, /content/video-works e /content/assets/generated.":
+    "Uploads from PC to MyDrive/CodebitCloud incrementally and resumably (rclone copy — never deletes new assets created by the VM). On the VM everything mounts on demand without copying to SSD: /content/elden-ring, /content/assets/Smithbox, /content/video-works and /content/assets/generated.",
+  "Smithbox + Bodyref + docs (~570 MB)": "Smithbox + Bodyref + docs (~570 MB)",
+  "Assets reutilizáveis do Quadro (~4,2 GB)":
+    "Reusable Quadro assets (~4.2 GB)",
+  "Elden Ring Modding Essencial (~13,4 GB)":
+    "Elden Ring Modding Essentials (~13.4 GB)",
+  "Pasta descompactada Elden Ring (Game)":
+    "Elden Ring unpacked folder (Game)",
+  "Pasta do Smithbox": "Smithbox folder",
+  "Pasta do Quadro (Video Works)": "Quadro folder (Video Works)",
+  "Pasta local para novos assets gerados na VM":
+    "Local folder for new VM-generated assets",
+  "Enviando para o Drive…": "Uploading to Drive…",
+  "Enviar selecionados para o Drive": "Upload selected to Drive",
+  "Baixar novos da VM (Drive → PC)": "Download new from VM (Drive → PC)",
+  "Log de sincronização com o Google Drive": "Google Drive sync log",
 };

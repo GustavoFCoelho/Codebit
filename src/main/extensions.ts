@@ -168,17 +168,38 @@ export function ephemeralVmNotes(
   if (process.env.CODEBIT_EPHEMERAL_VM !== "1" || !scratchDir) return "";
   const assetsDir = process.env.CODEBIT_ASSETS_DIR?.trim();
   const bodyref = process.env.CODEBIT_BODYREF?.trim();
+  const erGameDir = process.env.CODEBIT_ER_GAME_DIR?.trim();
+  const smithboxDir = process.env.SMITHBOX_DIR?.trim();
+  const videoWorksDir =
+    process.env.CODEBIT_VIDEO_WORKS?.trim() ||
+    process.env.CODEBIT_STUDIO_DIR?.trim();
+  const generatedAssetsDir = process.env.CODEBIT_GENERATED_ASSETS_DIR?.trim();
   return [
-    "Ambiente efêmero na VM Colab G4 (gestão de disco e toolchain):",
-    `- Crie TODOS os arquivos temporários e intermediários pesados (.blend, scripts descartáveis, bakes, texturas intermediárias, frames de vídeo, caches) exclusivamente em $CODEBIT_SCRATCH (${scratchDir}).`,
+    "Ambiente efêmero na VM Colab G4 (gestão de disco, referências no Drive e toolchain):",
+    `- Crie TODOS os arquivos temporários e intermediários pesados (.blend temporários, scripts descartáveis, bakes, frames de vídeo, caches) exclusivamente em $CODEBIT_SCRATCH (${scratchDir}).`,
     deliverablesDir
-      ? `- Salve em $CODEBIT_DELIVERABLES (${deliverablesDir}) ou no repositório Git SOMENTE os artefatos finais prontos para entrega (ex.: .dcx final do mod, .jar do Minecraft, .glb/.fbx final, vídeo .mp4 final).`
+      ? `- Salve em $CODEBIT_DELIVERABLES (${deliverablesDir}) ou no repositório Git os artefatos finais prontos para entrega (ex.: .dcx final do mod, .jar do Minecraft, .glb/.fbx final, vídeo .mp4 final).`
       : "- Salve no projeto/repositório Git SOMENTE os artefatos finais prontos para entrega.",
     "- Assim que a entrega final estiver pronta e validada, remova os arquivos pesados temporários de $CODEBIT_SCRATCH que não forem mais necessários (apagar dentro de $CODEBIT_SCRATCH é livre e não pede aprovação). O Codebit também limpa essa pasta automaticamente ao arquivar, excluir a tarefa ou desligar a VM.",
     "- Ferramentas disponíveis na VM: blender (5.2 Cycles OptiX/CUDA; nunca use --factory-startup), blockbench-headless (xvfb-run), run-trellis2.sh (geração 3D PBR gratuita com TRELLIS.2-4B na RTX PRO 6000), Java 25/21/17 (eval $(use-java 25|21|17); Gradle detecta todos via ORG_GRADLE_JAVA_INSTALLATIONS_PATHS), dotnet (.NET 9), wine, ffmpeg, yt-dlp e venv Python em $CODEBIT_ER_VENV.",
     ...(assetsDir
       ? [
           `- Assets de referência somente leitura em $CODEBIT_ASSETS_DIR (${assetsDir})${bodyref ? `; Bodyref v003 em $CODEBIT_BODYREF (${bodyref})` : ""}.`,
+        ]
+      : []),
+    ...(erGameDir
+      ? [
+          `- Descompactados de Elden Ring (somente leitura, direto do Google Drive via VFS) em $CODEBIT_ER_GAME_DIR (${erGameDir})${smithboxDir ? ` e Smithbox (Defs/EMEDF/TAE/DLLs) em $SMITHBOX_DIR (${smithboxDir})` : ""}. Nunca grave nem modifique arquivos dentro dessas pastas; copie o que precisar editar para $CODEBIT_SCRATCH ou para o projeto.`,
+        ]
+      : []),
+    ...(videoWorksDir
+      ? [
+          `- Assets reutilizáveis do Estúdio de Vídeo / Quadro (montados direto no Google Drive com persistência automática em ~1s) em $CODEBIT_VIDEO_WORKS (${videoWorksDir}). Sempre que regras de canal citarem "D:\\Video Works\\<pasta>", use "${videoWorksDir}/<pasta>". Salve novos assets reutilizáveis de canais/séries (sprites, elenco, vinhetas, fontes, scripts, bíblias) dentro de ${videoWorksDir} para que nunca se percam.`,
+        ]
+      : []),
+    ...(generatedAssetsDir
+      ? [
+          `- Novos assets reutilizáveis gerais (modelos 3D aprovados, texturas, rigs, referências de mods) devem ser salvos em $CODEBIT_GENERATED_ASSETS_DIR (${generatedAssetsDir}), que grava automaticamente no Google Drive (MyDrive/CodebitCloud/generated-assets) para nunca se perderem.`,
         ]
       : []),
   ].join("\n");

@@ -29,6 +29,7 @@ import {
   Terminal,
   Trash2,
   TriangleAlert,
+  Upload,
   Wifi,
   Zap,
 } from "lucide-react";
@@ -45,6 +46,7 @@ import { tr, useLanguage } from "./i18n";
 import type {
   ColabBootResult,
   ColabGpuType,
+  ColabLocalAssetPaths,
   ColabState,
   MachineTelemetry,
   MobileBridgeInfo,
@@ -216,6 +218,19 @@ export function CloudMonitor({
   const [autonomousError, setAutonomousError] = useState("");
   const [bundleNonce, setBundleNonce] = useState(0);
   const [zoomQr, setZoomQr] = useState(false);
+  const [syncSmithbox, setSyncSmithbox] = useState(true);
+  const [syncQuadro, setSyncQuadro] = useState(true);
+  const [syncEldenRing, setSyncEldenRing] = useState(true);
+  const [showAssetPaths, setShowAssetPaths] = useState(false);
+  const [erGamePath, setErGamePath] = useState(
+    "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING\\Game",
+  );
+  const [smithboxPath, setSmithboxPath] = useState("");
+  const [videoWorksPath, setVideoWorksPath] = useState("D:\\Video Works");
+  const [generatedLocalPath, setGeneratedLocalPath] = useState(
+    "D:\\AI\\GameDev\\generated-assets",
+  );
+  const assetLogRef = useRef<HTMLPreElement>(null);
   const APK_RELEASE_URL =
     "https://github.com/GustavoFCoelho/Codebit/releases/download/android-latest/Codebit-Android.apk";
   const logRef = useRef<HTMLPreElement>(null);
@@ -242,6 +257,29 @@ export function CloudMonitor({
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
   }, [colab?.bootLog.length]);
+
+  useEffect(() => {
+    if (assetLogRef.current) {
+      assetLogRef.current.scrollTop = assetLogRef.current.scrollHeight;
+    }
+  }, [colab?.assetSync?.log.length]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    void api<ColabLocalAssetPaths>("colab.assets.paths")
+      .then((p) => {
+        if (!active) return;
+        setErGamePath(p.erGamePath);
+        setSmithboxPath(p.smithboxPath);
+        setVideoWorksPath(p.videoWorksPath);
+        setGeneratedLocalPath(p.generatedLocalPath);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [desktop]);
 
   const loadTelemetry = useCallback(async () => {
     try {
@@ -658,6 +696,48 @@ export function CloudMonitor({
       setFeedback({ kind: "error", text: (e as Error).message });
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function handlePushAssetsToDrive() {
+    setFeedback(undefined);
+    try {
+      const st = await api<ColabState>("colab.assets.push", {
+        includeSmithbox: syncSmithbox,
+        includeQuadro: syncQuadro,
+        includeEldenRing: syncEldenRing,
+        erGamePath: erGamePath.trim() || undefined,
+        smithboxPath: smithboxPath.trim() || undefined,
+        videoWorksPath: videoWorksPath.trim() || undefined,
+      });
+      onColabChange(st);
+      setFeedback({
+        kind: "ok",
+        text: tr(
+          "Pacotes enviados ao Google Drive (MyDrive/CodebitCloud)! Na VM eles montam automaticamente em /content/elden-ring, /content/assets/Smithbox e /content/video-works.",
+        ),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    }
+  }
+
+  async function handlePullAssetsFromDrive() {
+    setFeedback(undefined);
+    try {
+      const st = await api<ColabState>("colab.assets.pull", {
+        videoWorksPath: videoWorksPath.trim() || undefined,
+        generatedLocalPath: generatedLocalPath.trim() || undefined,
+      });
+      onColabChange(st);
+      setFeedback({
+        kind: "ok",
+        text: tr(
+          "Novos assets gerados na VM baixados do Google Drive para o PC (sem sobrescrever arquivos mais novos)!",
+        ),
+      });
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
     }
   }
 
@@ -1763,6 +1843,211 @@ export function CloudMonitor({
           </div>
         )}
       </section>
+
+      {/* SECTION 2.5: GOOGLE DRIVE REFERENCES & STUDIO ASSETS SYNC */}
+      {desktop && colab && (
+        <section className="cm-card">
+          <div className="cm-card-head">
+            <div className="cm-card-title">
+              <HardDrive size={17} />
+              <h3>
+                {tr(
+                  "Referências & Assets no Google Drive (Elden Ring + Quadro)",
+                )}
+              </h3>
+            </div>
+            <button
+              type="button"
+              className="quiet compact"
+              onClick={() => setShowAssetPaths((v) => !v)}
+            >
+              {showAssetPaths
+                ? tr("Ocultar pastas")
+                : tr("Configurar pastas")}
+            </button>
+          </div>
+
+          <p className="cm-help">
+            {tr(
+              "Envia do PC para MyDrive/CodebitCloud de forma incremental e retomável (rclone copy — nunca apaga novos assets criados pela VM). Na VM, tudo monta sob demanda sem copiar pro SSD: /content/elden-ring, /content/assets/Smithbox, /content/video-works e /content/assets/generated.",
+            )}
+          </p>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 14,
+              marginTop: 8,
+              marginBottom: 10,
+            }}
+          >
+            <label className="cm-check">
+              <input
+                type="checkbox"
+                checked={syncSmithbox}
+                disabled={colab.assetSync?.running}
+                onChange={(e) => setSyncSmithbox(e.target.checked)}
+              />
+              <span>
+                {tr("Smithbox + Bodyref + docs (~570 MB)")}
+              </span>
+            </label>
+            <label className="cm-check">
+              <input
+                type="checkbox"
+                checked={syncQuadro}
+                disabled={colab.assetSync?.running}
+                onChange={(e) => setSyncQuadro(e.target.checked)}
+              />
+              <span>
+                {tr("Assets reutilizáveis do Quadro (~4,2 GB)")}
+              </span>
+            </label>
+            <label className="cm-check">
+              <input
+                type="checkbox"
+                checked={syncEldenRing}
+                disabled={colab.assetSync?.running}
+                onChange={(e) => setSyncEldenRing(e.target.checked)}
+              />
+              <span>
+                {tr("Elden Ring Modding Essencial (~13,4 GB)")}
+              </span>
+            </label>
+          </div>
+
+          {showAssetPaths && (
+            <div className="cm-boot-form" style={{ marginBottom: 10 }}>
+              <label className="cm-field">
+                <span>{tr("Pasta descompactada Elden Ring (Game)")}</span>
+                <input
+                  type="text"
+                  value={erGamePath}
+                  onChange={(e) => setErGamePath(e.target.value)}
+                />
+              </label>
+              <label className="cm-field">
+                <span>{tr("Pasta do Smithbox")}</span>
+                <input
+                  type="text"
+                  value={smithboxPath}
+                  onChange={(e) => setSmithboxPath(e.target.value)}
+                />
+              </label>
+              <label className="cm-field">
+                <span>{tr("Pasta do Quadro (Video Works)")}</span>
+                <input
+                  type="text"
+                  value={videoWorksPath}
+                  onChange={(e) => setVideoWorksPath(e.target.value)}
+                />
+              </label>
+              <label className="cm-field">
+                <span>
+                  {tr("Pasta local para novos assets gerados na VM")}
+                </span>
+                <input
+                  type="text"
+                  value={generatedLocalPath}
+                  onChange={(e) => setGeneratedLocalPath(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 8,
+              alignItems: "center",
+            }}
+          >
+            <button
+              type="button"
+              className="primary"
+              disabled={
+                colab.assetSync?.running ||
+                !colab.config.hasRcloneConf ||
+                (!syncSmithbox && !syncQuadro && !syncEldenRing)
+              }
+              onClick={() => void handlePushAssetsToDrive()}
+            >
+              {colab.assetSync?.running &&
+              colab.assetSync.direction === "push" ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <Upload size={15} />
+              )}
+              {colab.assetSync?.running &&
+              colab.assetSync.direction === "push"
+                ? colab.assetSync.phase || tr("Enviando para o Drive…")
+                : tr("Enviar selecionados para o Drive")}
+            </button>
+
+            <button
+              type="button"
+              className="quiet"
+              disabled={
+                colab.assetSync?.running || !colab.config.hasRcloneConf
+              }
+              onClick={() => void handlePullAssetsFromDrive()}
+            >
+              {colab.assetSync?.running &&
+              colab.assetSync.direction === "pull" ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <Download size={15} />
+              )}
+              {tr("Baixar novos da VM (Drive → PC)")}
+            </button>
+
+            {colab.assetSync?.running && (
+              <button
+                type="button"
+                className="quiet danger-text"
+                onClick={() =>
+                  void api<ColabState>("colab.assets.cancel").then(
+                    onColabChange,
+                  )
+                }
+              >
+                {tr("Cancelar")}
+              </button>
+            )}
+          </div>
+
+          {colab.assetSync?.progress && (
+            <div
+              className="cm-banner ok"
+              style={{ marginTop: 10, fontFamily: "monospace", fontSize: 12 }}
+            >
+              <LoaderCircle size={14} className="spin" />
+              <span>{colab.assetSync.progress}</span>
+            </div>
+          )}
+
+          {colab.assetSync?.lastError && !colab.assetSync.running && (
+            <div className="cm-banner error" style={{ marginTop: 10 }}>
+              <TriangleAlert size={14} />
+              <span>{colab.assetSync.lastError}</span>
+            </div>
+          )}
+
+          {(colab.assetSync?.log.length ?? 0) > 0 && (
+            <div className="cm-log-wrap" style={{ marginTop: 10 }}>
+              <div className="cm-subhead">
+                <Terminal size={13} />
+                {tr("Log de sincronização com o Google Drive")}
+              </div>
+              <pre className="cm-log" ref={assetLogRef}>
+                {colab.assetSync!.log.join("\n")}
+              </pre>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* SECTION 3: MOBILE PWA & QR PAIRING */}
       <section className="cm-card">

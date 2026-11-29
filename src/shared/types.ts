@@ -835,6 +835,24 @@ export interface ColabConfigPublic {
   githubTokenSource?: "colab" | "secrets";
   rcloneConfSource?: "colab" | "secrets";
 }
+export interface ColabAssetSyncState {
+  running: boolean;
+  direction?: "push" | "pull";
+  phase?: string;
+  progress?: string;
+  log: string[];
+  lastError?: string;
+  lastCompletedAt?: string;
+}
+export interface ColabLocalAssetPaths {
+  erGamePath: string;
+  smithboxPath: string;
+  videoWorksPath: string;
+  bodyrefPath: string;
+  docsPath: string;
+  erpatchPath: string;
+  generatedLocalPath: string;
+}
 export interface ColabState {
   cliInstalled: boolean;
   cliPath?: string;
@@ -850,6 +868,7 @@ export interface ColabState {
   sessionStartedAt?: string;
   sessions: ColabSessionInfo[];
   config: ColabConfigPublic;
+  assetSync?: ColabAssetSyncState;
 }
 export interface ColabBootResult {
   url: string;

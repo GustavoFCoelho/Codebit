@@ -104,10 +104,16 @@ chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true
 echo "=== [Toolchain 2/6] Assets de referência, Skills e cache TRELLIS.2 sm_120 ==="
 if [ -d "$ASSETS_SRC" ]; then
   for item in Bodyref docs elden-ring tools; do
-    if [ -e "$ASSETS_SRC/$item" ]; then
+    if [ -e "$ASSETS_SRC/$item" ] && [ ! -L "$ASSETS_DST/$item" ]; then
       cp -ru "$ASSETS_SRC/$item" "$ASSETS_DST/" 2>/dev/null || true
     fi
   done
+  if [ -d "$ASSETS_SRC/Smithbox" ]; then
+    ln -sfn "$ASSETS_SRC/Smithbox" "$ASSETS_DST/Smithbox"
+  fi
+  if [ -d "$DRIVE_ROOT/generated-assets" ]; then
+    ln -sfn "$DRIVE_ROOT/generated-assets" "$ASSETS_DST/generated"
+  fi
 
   if [ -f "$ASSETS_SRC/codebit-cloud-assets.zip" ] && [ ! -f "$ASSETS_DST/.unpacked" ]; then
     echo "Descompactando codebit-cloud-assets.zip em $ASSETS_DST..."

@@ -36,6 +36,10 @@ const LOCAL_ONLY_METHODS = new Set([
   "colab.rclone.test",
   "colab.rclone.authorize",
   "colab.rclone.cancel",
+  "colab.assets.paths",
+  "colab.assets.push",
+  "colab.assets.pull",
+  "colab.assets.cancel",
   "mobile.info",
   "mobile.toggle",
 ]);

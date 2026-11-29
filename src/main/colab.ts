@@ -15,9 +15,11 @@ import type { Store } from "./store";
 import type { CryptoBox } from "./platform";
 import type {
   AppEvent,
+  ColabAssetSyncState,
   ColabBootResult,
   ColabConfigPublic,
   ColabGpuType,
+  ColabLocalAssetPaths,
   ColabSessionInfo,
   ColabState,
   ColabUsageInfo,
@@ -628,6 +630,74 @@ if token:
 `.trim();
 }
 
+export const ELDEN_RING_ESSENTIAL_FILTERS = [
+  "+ /parts/**",
+  "+ /chr/**",
+  "+ /menu/**",
+  "+ /shader/**",
+  "+ /sfx/**",
+  "+ /msg/**",
+  "+ /font/**",
+  "+ /action/**",
+  "+ /param/**",
+  "+ /event/**",
+  "+ /script/**",
+  "+ /material/**",
+  "+ /mtd/**",
+  "+ /facegen/**",
+  "+ /other/**",
+  "+ /sound/**",
+  "+ /regulation.bin",
+  "- **",
+].join("\n");
+
+export const QUADRO_REUSABLE_FILTERS = [
+  "- *secret*",
+  "- *token*",
+  "- *chave*",
+  "- *.key",
+  "- *.env",
+  "- *.pem",
+  "- *.sl2",
+  "- *.bak",
+  "- *.corrompido*",
+  "- /quadro-config-import.json",
+  "- /_vendor/**",
+  "- /app-estudio/**",
+  "- /_downloads/**",
+  "- /_testes/**",
+  "- /_tmp*/**",
+  "- /_work_ref_ti/**",
+  "- /.claude/**",
+  "- /estudo-geografia/**",
+  "- /estudo-quimica/**",
+  "- /crozaoo-cortes/**",
+  "- **/node_modules/**",
+  "- **/.venv/**",
+  "- **/.venv-tts/**",
+  "- **/venv/**",
+  "- **/__pycache__/**",
+  "- **/models/**",
+  "- **/.cache/**",
+  "- /*/episodios/**",
+  "- /*/ep[0-9]*/**",
+  "- /*/00[0-9]-*/**",
+  "- /*/publicar/**",
+  "+ **",
+].join("\n");
+
+export const SMITHBOX_FILTERS = [
+  "- *secret*",
+  "- *token*",
+  "- *.key",
+  "- *.env",
+  "- *.log",
+  "- *.pdb",
+  "- **/Backups/**",
+  "- **/backups/**",
+  "+ **",
+].join("\n");
+
 export class ColabService {
   private spec?: ColabCommandSpec;
   private cliVersion?: string;
@@ -637,6 +707,9 @@ export class ColabService {
   private authPendingUrl?: string;
   private authChild?: ChildProcess;
   private rcloneAuthChild?: ChildProcess;
+  private assetSyncChild?: ChildProcess;
+  private assetSyncCancelled = false;
+  private assetSyncState: ColabAssetSyncState = { running: false, log: [] };
   private booting = false;
   private bootPhase?: string;
   private bootLog: string[] = [];
@@ -757,6 +830,10 @@ export class ColabService {
       sessionStartedAt: this.sessionStartedAt,
       sessions: [...this.sessions],
       config: this.publicConfig(),
+      assetSync: {
+        ...this.assetSyncState,
+        log: [...this.assetSyncState.log],
+      },
     };
   }
 
@@ -1105,6 +1182,445 @@ export class ColabService {
         /* Ignore. */
       }
       this.rcloneAuthChild = undefined;
+    }
+  }
+
+  detectLocalAssetPaths(): ColabLocalAssetPaths {
+    const pickFirst = (candidates: string[], fallback: string) =>
+      candidates.find((p) => existsSync(p)) || fallback;
+    const home = homedir();
+    return {
+      erGamePath: pickFirst(
+        [
+          "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING\\Game",
+          "C:\\Program Files (x86)\\Steam\\steamapps\\common\\ELDEN RING\\Game",
+        ],
+        "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING\\Game",
+      ),
+      smithboxPath: pickFirst(
+        [
+          process.env.SMITHBOX_DIR || "",
+          join(home, "OneDrive", "Documentos", "Smithbox"),
+          join(home, "OneDrive", "Documents", "Smithbox"),
+          join(home, "Documents", "Smithbox"),
+          "D:\\AI\\GameDev\\tools\\Smithbox",
+        ].filter(Boolean),
+        join(home, "OneDrive", "Documentos", "Smithbox"),
+      ),
+      videoWorksPath: pickFirst(["D:\\Video Works"], "D:\\Video Works"),
+      bodyrefPath: pickFirst(
+        ["D:\\AI\\GameDev\\Bodyref"],
+        "D:\\AI\\GameDev\\Bodyref",
+      ),
+      docsPath: pickFirst(
+        ["D:\\AI\\GameDev\\docs\\elden-ring"],
+        "D:\\AI\\GameDev\\docs\\elden-ring",
+      ),
+      erpatchPath: pickFirst(
+        ["D:\\AI\\GameDev\\tools\\modding\\erpatch"],
+        "D:\\AI\\GameDev\\tools\\modding\\erpatch",
+      ),
+      generatedLocalPath: "D:\\AI\\GameDev\\generated-assets",
+    };
+  }
+
+  private pushAssetLog(line: string) {
+    const clean = line
+      .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
+      .replace(/\r/g, "")
+      .trim();
+    if (!clean) return;
+    if (/Transferred:/i.test(clean) && /\d+\s*%/.test(clean)) {
+      this.assetSyncState.progress = clean.slice(0, 220);
+      this.broadcast();
+      return;
+    }
+    this.assetSyncState.log.push(clean.slice(0, 400));
+    if (this.assetSyncState.log.length > 120) {
+      this.assetSyncState.log.splice(0, this.assetSyncState.log.length - 120);
+    }
+    this.broadcast();
+  }
+
+  cancelAssetSync(): ColabState {
+    this.assetSyncCancelled = true;
+    if (this.assetSyncChild) {
+      try {
+        this.assetSyncChild.kill();
+      } catch {
+        /* Ignore. */
+      }
+      this.assetSyncChild = undefined;
+    }
+    if (this.assetSyncState.running) {
+      this.assetSyncState.running = false;
+      this.assetSyncState.phase = "Cancelado";
+      this.assetSyncState.lastError = "Sincronização cancelada pelo usuário.";
+      this.pushAssetLog("[codebit] Sincronização cancelada.");
+    }
+    this.broadcast();
+    return this.state();
+  }
+
+  private async runRcloneStream(
+    args: string[],
+  ): Promise<{ code: number; stderr: string }> {
+    if (this.deps.rcloneExec) {
+      const res = await this.deps.rcloneExec(args, { timeoutMs: 3600_000 });
+      for (const l of (res.stdout + "\n" + res.stderr).split(/\r?\n/)) {
+        if (l.trim()) this.pushAssetLog(l);
+      }
+      return { code: res.code, stderr: res.stderr };
+    }
+    const bin = await this.ensureRcloneBinary();
+    return new Promise((resolve, reject) => {
+      const child = spawn(bin, args, {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      this.assetSyncChild = child;
+      let errTail = "";
+      let outBuf = "";
+      let errBuf = "";
+      const feed = (chunk: string, isErr: boolean) => {
+        if (isErr) {
+          errTail = (errTail + chunk).slice(-4000);
+          errBuf += chunk;
+          const lines = errBuf.split(/\r?\n/);
+          errBuf = lines.pop() ?? "";
+          for (const l of lines) this.pushAssetLog(l);
+        } else {
+          outBuf += chunk;
+          const lines = outBuf.split(/\r?\n/);
+          outBuf = lines.pop() ?? "";
+          for (const l of lines) this.pushAssetLog(l);
+        }
+      };
+      child.stdout?.on("data", (d: Buffer) => feed(d.toString("utf8"), false));
+      child.stderr?.on("data", (d: Buffer) => feed(d.toString("utf8"), true));
+      child.on("error", (err) => {
+        if (this.assetSyncChild === child) this.assetSyncChild = undefined;
+        reject(err);
+      });
+      child.on("close", (code) => {
+        if (this.assetSyncChild === child) this.assetSyncChild = undefined;
+        if (outBuf.trim()) this.pushAssetLog(outBuf);
+        if (errBuf.trim()) this.pushAssetLog(errBuf);
+        resolve({ code: code ?? 1, stderr: errTail });
+      });
+    });
+  }
+
+  // Additive (`rclone copy`) upload from PC -> Google Drive (MyDrive/CodebitCloud).
+  // Never deletes files created by the Colab VM on Drive.
+  async pushAssetsToDrive(opts: {
+    includeSmithbox?: boolean;
+    includeQuadro?: boolean;
+    includeEldenRing?: boolean;
+    erGamePath?: string;
+    smithboxPath?: string;
+    videoWorksPath?: string;
+  }): Promise<ColabState> {
+    if (this.assetSyncState.running) {
+      throw new Error("Já existe uma sincronização com o Google Drive em andamento.");
+    }
+    const rawConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+    if (!rawConf) {
+      throw new Error(
+        "Configure o Google Drive (RCLONE_CONF) primeiro em Segredos de boot.",
+      );
+    }
+    const normalized = normalizeRcloneConf(rawConf);
+    const m = /^\[([^\]]+)\]/m.exec(normalized);
+    const remote = m ? m[1].trim() : "gdrive";
+    const defaults = this.detectLocalAssetPaths();
+
+    const includeSmithbox = opts.includeSmithbox ?? true;
+    const includeQuadro = opts.includeQuadro ?? true;
+    const includeEldenRing = opts.includeEldenRing ?? true;
+    if (!includeSmithbox && !includeQuadro && !includeEldenRing) {
+      throw new Error("Selecione ao menos um pacote para enviar ao Google Drive.");
+    }
+
+    const jobs: Array<{
+      label: string;
+      src: string;
+      dst: string;
+      filter?: string;
+      optional?: boolean;
+    }> = [];
+
+    if (includeSmithbox) {
+      const sbPath = opts.smithboxPath?.trim() || defaults.smithboxPath;
+      if (existsSync(sbPath)) {
+        jobs.push({
+          label: "Smithbox (Defs/EMEDF/TAE/DLLs)",
+          src: sbPath,
+          dst: `${remote}:CodebitCloud/assets/Smithbox`,
+          filter: SMITHBOX_FILTERS,
+        });
+      }
+      if (existsSync(defaults.bodyrefPath)) {
+        jobs.push({
+          label: "Bodyref v003 (armaduras)",
+          src: defaults.bodyrefPath,
+          dst: `${remote}:CodebitCloud/assets/Bodyref`,
+          optional: true,
+        });
+      }
+      if (existsSync(defaults.docsPath)) {
+        jobs.push({
+          label: "Docs técnicos Elden Ring",
+          src: defaults.docsPath,
+          dst: `${remote}:CodebitCloud/assets/docs/elden-ring`,
+          optional: true,
+        });
+      }
+      if (existsSync(defaults.erpatchPath)) {
+        jobs.push({
+          label: "Ferramenta erpatch",
+          src: defaults.erpatchPath,
+          dst: `${remote}:CodebitCloud/assets/tools/erpatch`,
+          optional: true,
+        });
+      }
+    }
+
+    if (includeQuadro) {
+      const vwPath = opts.videoWorksPath?.trim() || defaults.videoWorksPath;
+      if (!existsSync(vwPath)) {
+        throw new Error(`Pasta do Quadro não encontrada: ${vwPath}`);
+      }
+      jobs.push({
+        label: "Assets reutilizáveis do Quadro (D:\\Video Works)",
+        src: vwPath,
+        dst: `${remote}:CodebitCloud/quadro-assets`,
+        filter: QUADRO_REUSABLE_FILTERS,
+      });
+    }
+
+    if (includeEldenRing) {
+      const erPath = opts.erGamePath?.trim() || defaults.erGamePath;
+      if (!existsSync(erPath)) {
+        throw new Error(`Pasta descompactada do Elden Ring não encontrada: ${erPath}`);
+      }
+      jobs.push({
+        label: "Elden Ring descompactado (Essencial modding ~13,4 GB)",
+        src: erPath,
+        dst: `${remote}:CodebitCloud/elden-ring/Game`,
+        filter: ELDEN_RING_ESSENTIAL_FILTERS,
+      });
+    }
+
+    if (jobs.length === 0) {
+      throw new Error("Nenhuma das pastas selecionadas foi encontrada neste PC.");
+    }
+
+    this.assetSyncCancelled = false;
+    this.assetSyncState = {
+      running: true,
+      direction: "push",
+      phase: "Preparando rclone…",
+      progress: undefined,
+      log: [],
+      lastError: undefined,
+    };
+    this.broadcast();
+
+    const scratch = mkdtempSync(join(tmpdir(), "codebit-assets-sync-"));
+    const confPath = join(scratch, "rclone.conf");
+    try {
+      writeFileSync(confPath, normalized + "\n", {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      for (let i = 0; i < jobs.length; i++) {
+        if (this.assetSyncCancelled) break;
+        const job = jobs[i];
+        this.assetSyncState.phase = `[${i + 1}/${jobs.length}] Enviando ${job.label}…`;
+        this.assetSyncState.progress = undefined;
+        this.pushAssetLog(
+          `[codebit] [${i + 1}/${jobs.length}] Copiando ${job.label} -> ${job.dst}`,
+        );
+        const args = [
+          "copy",
+          job.src,
+          job.dst,
+          "--config",
+          confPath,
+          "--transfers",
+          "6",
+          "--checkers",
+          "12",
+          "--fast-list",
+          "--drive-chunk-size",
+          "64M",
+          "--stats",
+          "3s",
+          "--stats-one-line",
+          "--stats-log-level",
+          "NOTICE",
+        ];
+        if (job.filter) {
+          const filterFile = join(scratch, `filter-${i}.txt`);
+          writeFileSync(filterFile, job.filter + "\n", "utf8");
+          args.push("--filter-from", filterFile);
+        }
+        const res = await this.runRcloneStream(args);
+        if (this.assetSyncCancelled) break;
+        if (res.code !== 0) {
+          throw new Error(
+            formatRcloneDriveHint(
+              res.stderr || `rclone copy falhou (código ${res.code}) em ${job.label}.`,
+            ),
+          );
+        }
+        this.pushAssetLog(`[codebit] Concluído: ${job.label}`);
+      }
+
+      if (!this.assetSyncCancelled) {
+        this.assetSyncState.running = false;
+        this.assetSyncState.phase = "Sincronização concluída!";
+        this.assetSyncState.progress = undefined;
+        this.assetSyncState.lastCompletedAt = new Date().toISOString();
+        this.pushAssetLog(
+          "[codebit] Todos os pacotes selecionados foram enviados ao Google Drive (MyDrive/CodebitCloud)!",
+        );
+      }
+      this.broadcast();
+      return this.state();
+    } catch (e) {
+      this.assetSyncState.running = false;
+      this.assetSyncState.lastError = (e as Error).message;
+      this.pushAssetLog(`[erro] ${this.assetSyncState.lastError}`);
+      this.broadcast();
+      throw e;
+    } finally {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        /* Ignore cleanup errors. */
+      }
+    }
+  }
+
+  // Additive (`rclone copy --update`) download of new assets generated on the Colab VM back to PC.
+  // Never overwrites newer local files and never deletes anything.
+  async pullAssetsFromDrive(opts?: {
+    videoWorksPath?: string;
+    generatedLocalPath?: string;
+  }): Promise<ColabState> {
+    if (this.assetSyncState.running) {
+      throw new Error("Já existe uma sincronização com o Google Drive em andamento.");
+    }
+    const rawConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+    if (!rawConf) {
+      throw new Error(
+        "Configure o Google Drive (RCLONE_CONF) primeiro em Segredos de boot.",
+      );
+    }
+    const normalized = normalizeRcloneConf(rawConf);
+    const m = /^\[([^\]]+)\]/m.exec(normalized);
+    const remote = m ? m[1].trim() : "gdrive";
+    const defaults = this.detectLocalAssetPaths();
+    const vwPath = opts?.videoWorksPath?.trim() || defaults.videoWorksPath;
+    const genPath =
+      opts?.generatedLocalPath?.trim() || defaults.generatedLocalPath;
+
+    mkdirSync(vwPath, { recursive: true });
+    mkdirSync(genPath, { recursive: true });
+
+    this.assetSyncCancelled = false;
+    this.assetSyncState = {
+      running: true,
+      direction: "pull",
+      phase: "Baixando novos assets da VM (Drive → PC)…",
+      progress: undefined,
+      log: [],
+      lastError: undefined,
+    };
+    this.broadcast();
+
+    const scratch = mkdtempSync(join(tmpdir(), "codebit-assets-pull-"));
+    const confPath = join(scratch, "rclone.conf");
+    try {
+      writeFileSync(confPath, normalized + "\n", {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      const pulls = [
+        {
+          label: "Novos assets do Quadro (quadro-assets → Video Works)",
+          src: `${remote}:CodebitCloud/quadro-assets`,
+          dst: vwPath,
+        },
+        {
+          label: "Novos assets gerados na VM (generated-assets)",
+          src: `${remote}:CodebitCloud/generated-assets`,
+          dst: genPath,
+        },
+      ];
+      for (let i = 0; i < pulls.length; i++) {
+        if (this.assetSyncCancelled) break;
+        const job = pulls[i];
+        this.assetSyncState.phase = `[${i + 1}/${pulls.length}] ${job.label}…`;
+        this.assetSyncState.progress = undefined;
+        this.pushAssetLog(`[codebit] Baixando ${job.src} -> ${job.dst}`);
+        const res = await this.runRcloneStream([
+          "copy",
+          job.src,
+          job.dst,
+          "--config",
+          confPath,
+          "--update",
+          "--transfers",
+          "6",
+          "--checkers",
+          "12",
+          "--fast-list",
+          "--stats",
+          "3s",
+          "--stats-one-line",
+          "--stats-log-level",
+          "NOTICE",
+        ]);
+        if (this.assetSyncCancelled) break;
+        if (res.code !== 0) {
+          // Ignore missing folder on Drive for generated-assets before first VM write.
+          if (/directory not found/i.test(res.stderr)) {
+            this.pushAssetLog(
+              `[codebit] Pasta ainda não criada no Drive (${job.src}); pulando.`,
+            );
+            continue;
+          }
+          throw new Error(
+            formatRcloneDriveHint(
+              res.stderr || `rclone copy falhou (código ${res.code}).`,
+            ),
+          );
+        }
+      }
+      if (!this.assetSyncCancelled) {
+        this.assetSyncState.running = false;
+        this.assetSyncState.phase = "Download concluído!";
+        this.assetSyncState.progress = undefined;
+        this.assetSyncState.lastCompletedAt = new Date().toISOString();
+        this.pushAssetLog("[codebit] Novos assets da VM sincronizados no PC!");
+      }
+      this.broadcast();
+      return this.state();
+    } catch (e) {
+      this.assetSyncState.running = false;
+      this.assetSyncState.lastError = (e as Error).message;
+      this.pushAssetLog(`[erro] ${this.assetSyncState.lastError}`);
+      this.broadcast();
+      throw e;
+    } finally {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        /* Ignore cleanup errors. */
+      }
     }
   }
 

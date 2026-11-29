@@ -48,10 +48,12 @@ for f in master.key server.token; do
   fi
 done
 
-if [ -d "$LOCAL_DATA/skills" ]; then
-  mkdir -p "$DRIVE_ROOT/data/skills"
-  cp -ru "$LOCAL_DATA/skills/." "$DRIVE_ROOT/data/skills/" 2>/dev/null || true
-fi
+for sub in skills studio; do
+  if [ -d "$LOCAL_DATA/$sub" ] && [ -n "$(ls -A "$LOCAL_DATA/$sub" 2>/dev/null)" ]; then
+    mkdir -p "$DRIVE_ROOT/data/$sub"
+    cp -ru "$LOCAL_DATA/$sub/." "$DRIVE_ROOT/data/$sub/" 2>/dev/null || true
+  fi
+done
 
 # Copia apenas entregas finais prontas para MyDrive/CodebitCloud/deliverables
 if [ -d "$DELIVERABLES_STAGE" ] && [ -n "$(ls -A "$DELIVERABLES_STAGE" 2>/dev/null)" ]; then

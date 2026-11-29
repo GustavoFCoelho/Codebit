@@ -1246,12 +1246,42 @@ export class StudioService {
 
     // Ensure at least one default channel exists for imported series without explicit channel metadata.
     const findOrCreateChannel = (name: string, language = "pt-BR", color = "#64ce8e") => {
+      const needle = name.trim().toLowerCase();
       const existing = this.store
         .all<StudioChannel>("studio-channel")
-        .find((c) => c.name.toLowerCase() === name.toLowerCase());
+        .find(
+          (c) =>
+            c.name.toLowerCase() === needle ||
+            c.id.toLowerCase() === needle ||
+            c.handle?.replace(/^@/, "").toLowerCase() === needle,
+        );
       if (existing) return existing;
       channelsImported++;
       return this.saveChannel({ name, language, color });
+    };
+
+    const resolveImportedEpisodeFolder = (
+      seriesDir: string,
+      entryName: string,
+      rawPasta: unknown,
+      fallbackNum: number,
+    ): string => {
+      if (typeof rawPasta === "string" && rawPasta.trim()) {
+        const posix = rawPasta.trim().replace(/\\/g, "/");
+        // Remap Windows absolute Quadro paths (e.g. "D:/Video Works/<series>/ep001") onto the current root.
+        const winMatch = new RegExp(
+          `^[A-Za-z]:/(?:[^/]+/)*${entryName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(.+)$`,
+          "i",
+        ).exec(posix);
+        if (winMatch) {
+          return resolve(seriesDir, winMatch[1]);
+        }
+        if (/^[A-Za-z]:\//.test(posix)) {
+          return resolve(seriesDir, posix.split("/").pop() || `ep${String(fallbackNum).padStart(2, "0")}`);
+        }
+        return resolve(seriesDir, posix);
+      }
+      return join(seriesDir, "episodios", `ep${String(fallbackNum).padStart(2, "0")}`);
     };
 
     const entries = await readdir(root, { withFileTypes: true });
@@ -1261,7 +1291,11 @@ export class StudioService {
       }
       const dir = join(root, entry.name);
       const quadroMetaPath = join(dir, ".quadro", "serie.json");
-      const biblePath = join(dir, "BIBLIA.md");
+      const quadroBiblePath = join(dir, ".quadro", "BIBLIA.md");
+      const rootBiblePath = join(dir, "BIBLIA.md");
+      const biblePath = existsSync(quadroBiblePath)
+        ? quadroBiblePath
+        : rootBiblePath;
       if (!existsSync(quadroMetaPath) && !existsSync(biblePath)) continue;
 
       let meta: any = {};
@@ -1272,7 +1306,13 @@ export class StudioService {
           meta = {};
         }
       }
-      const channelName = String(meta.canalNome || meta.canal || entry.name);
+      const epDirs = Array.isArray(meta.episodios) ? meta.episodios : [];
+      const inferredCanal = epDirs
+        .map((e: any) => (typeof e?.publicacao?.canal === "string" ? e.publicacao.canal.trim() : ""))
+        .find(Boolean);
+      const channelName = String(
+        meta.canalNome || meta.canal || inferredCanal || entry.name,
+      );
       const channel = findOrCreateChannel(channelName, meta.idioma || "pt-BR");
       const existingSeries = this.store
         .all<StudioSeries>("studio-series")
@@ -1301,41 +1341,48 @@ export class StudioService {
           bible: bible || undefined,
         }));
 
-      const epDirs = Array.isArray(meta.episodios) ? meta.episodios : [];
       for (const epMeta of epDirs) {
-        const epFolder = epMeta.pasta
-          ? resolve(dir, epMeta.pasta)
-          : join(dir, "episodios", `ep${String(epMeta.numero || 1).padStart(2, "0")}`);
+        const epNum = Number(epMeta.numero) || episodesImported + 1;
+        const epFolder = resolveImportedEpisodeFolder(
+          dir,
+          entry.name,
+          epMeta.pasta,
+          epNum,
+        );
         const dup = this.store
           .all<StudioEpisode>("studio-episode")
           .find((e) => resolve(e.folder).toLowerCase() === resolve(epFolder).toLowerCase());
         if (dup) continue;
         const now = new Date().toISOString();
+        const pubState = epMeta.publicacao?.status || epMeta.publicacao?.estado;
         const status: StudioEpisodeStatus =
-          epMeta.publicacao?.status === "publicado"
+          epMeta.status === "publicado" || pubState === "publicado"
             ? "publicado"
-            : epMeta.publicacao?.agendadoPara
+            : epMeta.publicacao?.agendadoPara || pubState === "agendado"
               ? "agendado"
-              : epMeta.videoFinal
+              : epMeta.videoFinal || epMeta.piloto?.video
                 ? "revisao"
                 : "roteiro";
         const episode: StudioEpisode = {
           id: randomUUID(),
           channelId: series.channelId,
           seriesId: series.id,
-          number: Number(epMeta.numero) || episodesImported + 1,
+          number: epNum,
           title: String(epMeta.titulo || basename(epFolder)),
           folder: epFolder,
           status,
           stage: Number(epMeta.etapa) || 0,
           activeRole: "edicao",
-          liveUrl: epMeta.live?.url || undefined,
+          liveUrl: epMeta.live?.url || epMeta.publicacao?.url || undefined,
           publish: {
             title: String(epMeta.publicacao?.title || epMeta.titulo || basename(epFolder)),
             description: String(epMeta.publicacao?.description || ""),
             tags: Array.isArray(epMeta.publicacao?.tags) ? epMeta.publicacao.tags : [],
             platforms: ["youtube"] as StudioPlatform[],
-            scheduledAt: epMeta.publicacao?.agendadoPara || undefined,
+            scheduledAt:
+              epMeta.publicacao?.agendadoPara ||
+              (pubState === "agendado" ? epMeta.publicacao?.quando : undefined) ||
+              undefined,
             status: status === "publicado" ? "publicado" : status === "agendado" ? "agendado" : "rascunho",
           },
           createdAt: now,

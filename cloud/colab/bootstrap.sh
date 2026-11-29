@@ -27,7 +27,7 @@ VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
 RUN_USER="codebit"
 RUN_HOME="/home/$RUN_USER"
 
-mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache} "$CACHE_DIR" \
+mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache,assets,elden-ring/Game,quadro-assets,generated-assets} "$CACHE_DIR" \
   "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
 
 # Helpers de empacotamento rápido (zstd multi-thread com fallback para gzip) e escrita atômica no Drive
@@ -307,9 +307,34 @@ fi
 chmod a+rx "$APP_DIR"
 chmod -R a+rX "$APP_DIR/dist" "$APP_DIR/node_modules" "$APP_DIR/cloud" 2>/dev/null || true
 
-# Workspace local efêmero (SSD NVMe) + staging de entregas
+# Workspace local efêmero (SSD NVMe) + staging de entregas + links diretos ao Google Drive
+ASSETS_DIR="/content/assets"
+ER_GAME_DIR="/content/elden-ring"
+SMITHBOX_LINK="$ASSETS_DIR/Smithbox"
+VIDEO_WORKS_DIR="/content/video-works"
+GENERATED_ASSETS_DIR="$ASSETS_DIR/generated"
+mkdir -p "$ASSETS_DIR"
 ln -sfn "$DELIVERABLES_STAGE" "$WORKSPACE_DIR/deliverables"
 ln -sfn "$DELIVERABLES_STAGE" /content/deliverables
+ln -sfn "$DRIVE_ROOT/elden-ring/Game" "$ER_GAME_DIR"
+ln -sfn "$DRIVE_ROOT/elden-ring/Game" "$WORKSPACE_DIR/elden-ring"
+ln -sfn "$DRIVE_ROOT/quadro-assets" "$VIDEO_WORKS_DIR"
+ln -sfn "$DRIVE_ROOT/quadro-assets" /content/quadro-assets
+ln -sfn "$DRIVE_ROOT/quadro-assets" "$WORKSPACE_DIR/video-works"
+ln -sfn "$DRIVE_ROOT/generated-assets" "$GENERATED_ASSETS_DIR"
+ln -sfn "$DRIVE_ROOT/generated-assets" /content/generated-assets
+if [ -d "$DRIVE_ROOT/assets/Smithbox" ]; then
+  ln -sfn "$DRIVE_ROOT/assets/Smithbox" "$SMITHBOX_LINK"
+fi
+if [ -d "$DRIVE_ROOT/assets/Bodyref" ] && [ ! -e "$ASSETS_DIR/Bodyref" ]; then
+  ln -sfn "$DRIVE_ROOT/assets/Bodyref" "$ASSETS_DIR/Bodyref"
+fi
+if [ -d "$DRIVE_ROOT/assets/docs" ] && [ ! -e "$ASSETS_DIR/docs" ]; then
+  ln -sfn "$DRIVE_ROOT/assets/docs" "$ASSETS_DIR/docs"
+fi
+if [ -d "$DRIVE_ROOT/assets/tools" ] && [ ! -e "$ASSETS_DIR/tools" ]; then
+  ln -sfn "$DRIVE_ROOT/assets/tools" "$ASSETS_DIR/tools"
+fi
 
 # Restaurar estado leve do Codebit (Drive -> SSD local)
 # Se o Drive acabou de ser montado depois de um boot vazio, restaura o banco populado do Drive
@@ -339,10 +364,12 @@ for f in master.key server.token; do
     chmod 600 "$LOCAL_DATA/$f"
   fi
 done
-if [ -d "$DRIVE_ROOT/data/skills" ]; then
-  mkdir -p "$LOCAL_DATA/skills"
-  cp -ru "$DRIVE_ROOT/data/skills/." "$LOCAL_DATA/skills/" 2>/dev/null || true
-fi
+for sub in skills studio; do
+  if [ -d "$DRIVE_ROOT/data/$sub" ]; then
+    mkdir -p "$LOCAL_DATA/$sub"
+    cp -ru "$DRIVE_ROOT/data/$sub/." "$LOCAL_DATA/$sub/" 2>/dev/null || true
+  fi
+done
 
 # Wrapper para permitir que o usuário codebit acione o stop.sh (que escreve no Drive como root)
 cat >/usr/local/bin/codebit-stop <<EOF
@@ -416,13 +443,12 @@ JAVA_HOME_17="/opt/jdks/jdk-17"
 DEFAULT_JAVA_HOME="$JAVA_HOME_25"
 FULL_PATH="$RUN_HOME/.local/bin:/opt/codebit-clis/node_modules/.bin:$NPM_GLOBAL_BIN:/tools/node/bin:$DEFAULT_JAVA_HOME/bin:/opt/dotnet:/opt/blender:/opt/er-venv/bin:/usr/local/bin:/usr/bin:/bin"
 GRADLE_JDKS="/opt/jdks/jdk-25,/opt/jdks/jdk-21,/opt/jdks/jdk-17"
-ASSETS_DIR="/content/assets"
 BODYREF_PATH="$ASSETS_DIR/Bodyref/corpo_padrao_feminino_v003.blend"
 
-if ! grep -q "CODEBIT_PATH_INIT_V3" "$RUN_HOME/.bashrc" 2>/dev/null; then
+if ! grep -q "CODEBIT_PATH_INIT_V4" "$RUN_HOME/.bashrc" 2>/dev/null; then
   cat >>"$RUN_HOME/.bashrc" <<EOF
 
-# CODEBIT_PATH_INIT_V3
+# CODEBIT_PATH_INIT_V4
 export PATH="$FULL_PATH:\$PATH"
 export JAVA_HOME="$DEFAULT_JAVA_HOME"
 export JAVA_HOME_25="$JAVA_HOME_25"
@@ -432,6 +458,11 @@ export ORG_GRADLE_JAVA_INSTALLATIONS_PATHS="$GRADLE_JDKS"
 export DOTNET_ROOT="/opt/dotnet"
 export CODEBIT_ASSETS_DIR="$ASSETS_DIR"
 export CODEBIT_BODYREF="$BODYREF_PATH"
+export CODEBIT_ER_GAME_DIR="$ER_GAME_DIR"
+export SMITHBOX_DIR="$SMITHBOX_LINK"
+export CODEBIT_VIDEO_WORKS="$VIDEO_WORKS_DIR"
+export CODEBIT_STUDIO_DIR="$VIDEO_WORKS_DIR"
+export CODEBIT_GENERATED_ASSETS_DIR="$GENERATED_ASSETS_DIR"
 export CODEBIT_ER_VENV="/opt/er-venv"
 export PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright"
 export HF_HOME="/tmp/hf-cache"
@@ -456,6 +487,11 @@ nohup sudo -u "$RUN_USER" -H env \
   CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \
   CODEBIT_ASSETS_DIR="$ASSETS_DIR" \
   CODEBIT_BODYREF="$BODYREF_PATH" \
+  CODEBIT_ER_GAME_DIR="$ER_GAME_DIR" \
+  SMITHBOX_DIR="$SMITHBOX_LINK" \
+  CODEBIT_VIDEO_WORKS="$VIDEO_WORKS_DIR" \
+  CODEBIT_STUDIO_DIR="$VIDEO_WORKS_DIR" \
+  CODEBIT_GENERATED_ASSETS_DIR="$GENERATED_ASSETS_DIR" \
   CODEBIT_ER_VENV="/opt/er-venv" \
   PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright" \
   HF_HOME="/tmp/hf-cache" \
