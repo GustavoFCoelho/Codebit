@@ -33,6 +33,9 @@ const LOCAL_ONLY_METHODS = new Set([
   "colab.restartService",
   "colab.stopVm",
   "colab.exportMobileBundle",
+  "colab.rclone.test",
+  "colab.rclone.authorize",
+  "colab.rclone.cancel",
   "mobile.info",
   "mobile.toggle",
 ]);

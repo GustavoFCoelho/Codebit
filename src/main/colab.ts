@@ -1,6 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Store } from "./store";
@@ -351,7 +359,7 @@ export function compactRcloneConfForQr(raw: string): string {
         ) {
           // Strip short-lived access_token (~220 uncompressible bytes); rclone refreshes automatically via refresh_token.
           const compactTok: Record<string, unknown> = {
-            access_token: "",
+            access_token: "expired",
             token_type:
               typeof tok.token_type === "string" ? tok.token_type : "Bearer",
             refresh_token: tok.refresh_token.trim(),
@@ -365,6 +373,42 @@ export function compactRcloneConfForQr(raw: string): string {
       return line;
     })
     .join("\n");
+}
+
+export function extractRcloneAuthorizeToken(output: string): string | undefined {
+  const between = /--->\s*([\s\S]*?)\s*<---End paste/i.exec(output);
+  const candidates = [between?.[1]?.trim(), ...output.split(/\r?\n/).map((l) => l.trim())].filter(
+    (x): x is string => Boolean(x && x.startsWith("{") && x.endsWith("}")),
+  );
+  for (const raw of candidates) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      if (
+        typeof obj.refresh_token === "string" ||
+        typeof obj.access_token === "string"
+      ) {
+        return JSON.stringify(obj);
+      }
+    } catch {
+      /* Ignore non-JSON lines. */
+    }
+  }
+  return undefined;
+}
+
+export function formatRcloneDriveHint(rawErr: string): string {
+  const clean = rawErr.replace(/\r/g, "").trim();
+  if (!clean) return "Falha ao conectar no Google Drive via rclone.";
+  if (/invalid_grant|expired or revoked|token expired/i.test(clean)) {
+    return `Token do Google Drive (RCLONE_CONF) expirado ou revogado pelo Google. Clique em "Conectar Google Drive (1 clique)" no Desktop para renovar e reimporte o QR no celular. (${clean})`;
+  }
+  if (/unauthorized_client|invalid_client/i.test(clean)) {
+    return `Credencial OAuth (client_id/client_secret) incompatível no RCLONE_CONF. Clique em "Conectar Google Drive (1 clique)" no Desktop para gerar um novo token válido. (${clean})`;
+  }
+  if (/insufficient|403|forbidden/i.test(clean)) {
+    return `Permissão insuficiente no Google Drive (o escopo precisa ser 'drive' completo). Renove com "Conectar Google Drive (1 clique)". (${clean})`;
+  }
+  return clean;
 }
 
 export function buildColabBootstrapPython(params: {
@@ -423,8 +467,15 @@ if not already_mounted and rclone_conf:
     if not shutil.which("rclone"):
         run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null 2>&1 || (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1)"])
     os.makedirs(drive_root, exist_ok=True)
+    subprocess.run(["bash", "-lc", f"fusermount3 -uz '{drive_root}' 2>/dev/null || fusermount -uz '{drive_root}' 2>/dev/null || true"], check=False)
     subprocess.run(["bash", "-lc", 'grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null || echo user_allow_other >> /etc/fuse.conf'], check=False)
-    subprocess.run(["rclone", "mkdir", f"{remote_name}:CodebitCloud", "--config", conf_path], check=False)
+    rc_mk = subprocess.run(["rclone", "mkdir", f"{remote_name}:CodebitCloud", "--config", conf_path], capture_output=True, text=True, check=False)
+    if rc_mk.returncode != 0:
+        mk_err = (rc_mk.stderr or rc_mk.stdout or "").strip()
+        if mk_err:
+            print(f"[codebit-boot] rclone erro de autenticação/Drive: {mk_err}", flush=True)
+            if any(k in mk_err.lower() for k in ("invalid_grant", "expired", "revoked", "unauthorized_client", "invalid_client")):
+                raise RuntimeError(f"Token do Google Drive (RCLONE_CONF) expirado ou revogado! Renove no Codebit Desktop (Nuvem & VM -> Conectar Google Drive) e reimporte o QR no celular. Detalhe: {mk_err}")
     mount_cmd = [
         "rclone", "mount", f"{remote_name}:CodebitCloud", drive_root,
         "--config", conf_path,
@@ -452,7 +503,8 @@ if not already_mounted and rclone_conf:
             break
         time.sleep(0.5)
     if not mounted:
-        raise RuntimeError("Falha ao montar Google Drive via rclone. Verifique o RCLONE_CONF.")
+        final_err = (rc_mnt.stderr or rc_mnt.stdout or rc_mk.stderr or "").strip()
+        raise RuntimeError(f"Falha ao montar Google Drive via rclone: {final_err or 'Verifique o RCLONE_CONF.'}")
     print(f"[codebit-boot] Google Drive montado em {drive_root} ({remote_name}:CodebitCloud).", flush=True)
 elif already_mounted:
     print("[codebit-boot] Google Drive já está montado.", flush=True)
@@ -522,6 +574,7 @@ export class ColabService {
   private authenticated = false;
   private authPendingUrl?: string;
   private authChild?: ChildProcess;
+  private rcloneAuthChild?: ChildProcess;
   private booting = false;
   private bootPhase?: string;
   private bootLog: string[] = [];
@@ -537,8 +590,13 @@ export class ColabService {
       store: Store;
       crypto: CryptoBox;
       emit: (event: AppEvent) => void;
+      dataDir?: string;
       secretFallback?: (name: string) => string | undefined;
       runner?: ColabRunner;
+      rcloneExec?: (
+        args: string[],
+        opts?: { timeoutMs?: number },
+      ) => Promise<{ code: number; stdout: string; stderr: string }>;
     },
   ) {
     this.runner = deps.runner ?? defaultColabRunner;
@@ -656,7 +714,7 @@ export class ColabService {
       .replace(/\r/g, "")
       .trimEnd();
     if (!clean) return;
-    this.bootLog.push(clean.slice(0, 260));
+    this.bootLog.push(clean.slice(0, 1200));
     if (this.bootLog.length > 160) {
       this.bootLog.splice(0, this.bootLog.length - 160);
     }
@@ -796,6 +854,246 @@ export class ColabService {
       hasRclone: !!rcloneConf,
       hasTailscale: !!tsAuthKey,
       hasVault: !!vaultPassphrase,
+    };
+  }
+
+  private async ensureRcloneBinary(): Promise<string> {
+    const exe = process.platform === "win32" ? "rclone.exe" : "rclone";
+    const toolDir = join(
+      this.deps.dataDir || join(homedir(), ".codebit-tools"),
+      "tools",
+      "rclone",
+    );
+    const localBin = join(toolDir, exe);
+    if (existsSync(localBin)) return localBin;
+
+    const onPath = await runSubprocess(exe, ["--version"], { timeoutMs: 5000 });
+    if (onPath.code === 0) return exe;
+
+    if (process.platform !== "win32") {
+      throw new Error(
+        "rclone não encontrado no PATH. Instale com: curl https://rclone.org/install.sh | sudo bash",
+      );
+    }
+
+    mkdirSync(toolDir, { recursive: true });
+    const scratch = mkdtempSync(join(tmpdir(), "codebit-rclone-dl-"));
+    try {
+      const zipPath = join(scratch, "rclone.zip");
+      const extractDir = join(scratch, "unzipped");
+      const resp = await fetch(
+        "https://downloads.rclone.org/rclone-current-windows-amd64.zip",
+      );
+      if (!resp.ok) {
+        throw new Error(`Falha ao baixar rclone oficial (HTTP ${resp.status}).`);
+      }
+      const buf = Buffer.from(await resp.arrayBuffer());
+      writeFileSync(zipPath, buf);
+      const unzip = await runSubprocess(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+        ],
+        { timeoutMs: 60_000 },
+      );
+      if (unzip.code !== 0) {
+        throw new Error(
+          `Falha ao extrair rclone.zip: ${(unzip.stderr || unzip.stdout).trim()}`,
+        );
+      }
+      let foundExe = "";
+      for (const entry of readdirSync(extractDir)) {
+        const candidate = join(extractDir, entry, "rclone.exe");
+        if (existsSync(candidate)) {
+          foundExe = candidate;
+          break;
+        }
+      }
+      if (!foundExe) {
+        throw new Error("rclone.exe não encontrado dentro do pacote baixado.");
+      }
+      copyFileSync(foundExe, localBin);
+      return localBin;
+    } finally {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        /* Ignore cleanup errors. */
+      }
+    }
+  }
+
+  private async runRclone(
+    args: string[],
+    timeoutMs = 30_000,
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
+    if (this.deps.rcloneExec) {
+      return this.deps.rcloneExec(args, { timeoutMs });
+    }
+    const bin = await this.ensureRcloneBinary();
+    const res = await runSubprocess(bin, args, { timeoutMs });
+    return { code: res.code, stdout: res.stdout, stderr: res.stderr };
+  }
+
+  async testRclone(overrideConf?: string): Promise<{
+    ok: boolean;
+    remote?: string;
+    totalBytes?: number;
+    usedBytes?: number;
+    freeBytes?: number;
+    error?: string;
+  }> {
+    const raw =
+      overrideConf?.trim() ||
+      this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
+    if (!raw) {
+      return {
+        ok: false,
+        error: "Nenhum RCLONE_CONF configurado ainda.",
+      };
+    }
+    const normalized = normalizeRcloneConf(raw);
+    const m = /^\[([^\]]+)\]/m.exec(normalized);
+    const remote = m ? m[1].trim() : "gdrive";
+    const scratch = mkdtempSync(join(tmpdir(), "codebit-rclone-test-"));
+    const confPath = join(scratch, "rclone.conf");
+    try {
+      writeFileSync(confPath, normalized + "\n", { encoding: "utf8", mode: 0o600 });
+      const res = await this.runRclone(
+        ["about", `${remote}:`, "--json", "--config", confPath],
+        25_000,
+      );
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          remote,
+          error: formatRcloneDriveHint(res.stderr || res.stdout),
+        };
+      }
+      let totalBytes: number | undefined;
+      let usedBytes: number | undefined;
+      let freeBytes: number | undefined;
+      try {
+        const parsed = JSON.parse(res.stdout) as {
+          total?: number;
+          used?: number;
+          free?: number;
+        };
+        totalBytes = parsed.total;
+        usedBytes = parsed.used;
+        freeBytes = parsed.free;
+      } catch {
+        /* Some Drive configs omit quota JSON. */
+      }
+      return { ok: true, remote, totalBytes, usedBytes, freeBytes };
+    } catch (e) {
+      return { ok: false, remote, error: (e as Error).message };
+    } finally {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        /* Ignore cleanup errors. */
+      }
+    }
+  }
+
+  cancelRcloneAuthorize(): void {
+    if (this.rcloneAuthChild) {
+      try {
+        this.rcloneAuthChild.kill();
+      } catch {
+        /* Ignore. */
+      }
+      this.rcloneAuthChild = undefined;
+    }
+  }
+
+  async authorizeRclone(): Promise<{
+    ok: boolean;
+    state: ColabState;
+    totalBytes?: number;
+    usedBytes?: number;
+    freeBytes?: number;
+    error?: string;
+  }> {
+    this.cancelRcloneAuthorize();
+    let combined = "";
+    if (this.deps.rcloneExec) {
+      const res = await this.deps.rcloneExec(["authorize", "drive"], {
+        timeoutMs: 180_000,
+      });
+      if (res.code !== 0) {
+        throw new Error(
+          formatRcloneDriveHint(
+            res.stderr || res.stdout || "Autorização do Google Drive falhou.",
+          ),
+        );
+      }
+      combined = res.stdout + "\n" + res.stderr;
+    } else {
+      const bin = await this.ensureRcloneBinary();
+      combined = await new Promise<string>((resolve, reject) => {
+        const child = spawn(bin, ["authorize", "drive"], {
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        this.rcloneAuthChild = child;
+        let out = "";
+        let err = "";
+        const timer = setTimeout(() => {
+          this.cancelRcloneAuthorize();
+          reject(
+            new Error(
+              "Tempo esgotado aguardando autorização do Google Drive no navegador (3 min).",
+            ),
+          );
+        }, 180_000);
+        child.stdout?.on("data", (d: Buffer) => {
+          out += d.toString("utf8");
+        });
+        child.stderr?.on("data", (d: Buffer) => {
+          err += d.toString("utf8");
+        });
+        child.on("error", (e) => {
+          clearTimeout(timer);
+          if (this.rcloneAuthChild === child) this.rcloneAuthChild = undefined;
+          reject(e);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (this.rcloneAuthChild === child) this.rcloneAuthChild = undefined;
+          if (code === 0) {
+            resolve(out + "\n" + err);
+          } else {
+            reject(
+              new Error(
+                err.trim() ||
+                  "Autorização do Google Drive cancelada ou interrompida.",
+              ),
+            );
+          }
+        });
+      });
+    }
+
+    const tokenJson = extractRcloneAuthorizeToken(combined);
+    if (!tokenJson) {
+      throw new Error(
+        "O rclone concluiu, mas não retornou um token JSON válido do Google Drive.",
+      );
+    }
+    const rcloneConf = `[gdrive]\ntype = drive\nscope = drive\ntoken = ${tokenJson}`;
+    this.saveConfig({ rcloneConf });
+    const tested = await this.testRclone();
+    return {
+      ok: tested.ok,
+      state: this.state(),
+      totalBytes: tested.totalBytes,
+      usedBytes: tested.usedBytes,
+      freeBytes: tested.freeBytes,
+      error: tested.error,
     };
   }
 

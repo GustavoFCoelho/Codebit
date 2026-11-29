@@ -211,6 +211,7 @@ export function CloudMonitor({
   const [qrTab, setQrTab] = useState<"vm" | "bridge" | "autonomous" | "apk">("vm");
   const [autonomousQr, setAutonomousQr] = useState("");
   const [autonomousError, setAutonomousError] = useState("");
+  const [bundleNonce, setBundleNonce] = useState(0);
   const [zoomQr, setZoomQr] = useState(false);
   const APK_RELEASE_URL =
     "https://github.com/GustavoFCoelho/Codebit/releases/download/android-latest/Codebit-Android.apk";
@@ -381,6 +382,7 @@ export function CloudMonitor({
       setTsAuthKey("");
       setVaultPassphrase("");
       setGithubToken("");
+      setBundleNonce((n) => n + 1);
       setFeedback({
         kind: "ok",
         text: tr("Configurações de boot da VM salvas com criptografia."),
@@ -403,6 +405,7 @@ export function CloudMonitor({
     try {
       const st = await api<ColabState>("colab.config.save", { [field]: true });
       onColabChange(st);
+      setBundleNonce((n) => n + 1);
     } catch (e) {
       setFeedback({ kind: "error", text: (e as Error).message });
     } finally {
@@ -551,6 +554,90 @@ export function CloudMonitor({
     }
   }
 
+  async function handleAuthorizeRclone() {
+    setBusy("rclone-auth");
+    setFeedback({
+      kind: "ok",
+      text: tr(
+        "Abrindo login oficial do Google Drive no navegador… Conclua a autorização para salvar automaticamente o RCLONE_CONF.",
+      ),
+    });
+    try {
+      const res = await api<{
+        ok: boolean;
+        state: ColabState;
+        freeBytes?: number;
+        totalBytes?: number;
+        error?: string;
+      }>("colab.rclone.authorize");
+      onColabChange(res.state);
+      setRcloneConf("");
+      setBundleNonce((n) => n + 1);
+      if (res.ok) {
+        const quota =
+          res.freeBytes !== undefined
+            ? ` (${formatBytes(res.freeBytes)} livres)`
+            : "";
+        setFeedback({
+          kind: "ok",
+          text: tr(
+            "Google Drive conectado e validado{quota}! Se usar o APK autônomo, escaneie o QR novamente para atualizar no celular.",
+            { quota },
+          ),
+        });
+      } else {
+        setFeedback({
+          kind: "error",
+          text:
+            res.error ||
+            tr("Token salvo, mas o teste do Google Drive retornou erro."),
+        });
+      }
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleTestRclone() {
+    setBusy("rclone-test");
+    setFeedback(undefined);
+    try {
+      const res = await api<{
+        ok: boolean;
+        remote?: string;
+        freeBytes?: number;
+        totalBytes?: number;
+        error?: string;
+      }>("colab.rclone.test", {
+        rcloneConf: rcloneConf.trim() || undefined,
+      });
+      if (res.ok) {
+        const quota =
+          res.freeBytes !== undefined
+            ? ` (${formatBytes(res.freeBytes)} livres)`
+            : "";
+        setFeedback({
+          kind: "ok",
+          text: tr("Google Drive ({remote}) validado com sucesso{quota}!", {
+            remote: res.remote || "gdrive",
+            quota,
+          }),
+        });
+      } else {
+        setFeedback({
+          kind: "error",
+          text: res.error || tr("Falha ao validar Google Drive (rclone)."),
+        });
+      }
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleGitUpdateServer() {
     setBusy("git-update");
     setFeedback(undefined);
@@ -641,6 +728,7 @@ export function CloudMonitor({
   }, [
     qrTab,
     desktop,
+    bundleNonce,
     colab?.config.hasRcloneConf,
     colab?.config.hasTsAuthKey,
     colab?.config.hasVaultPassphrase,
@@ -1328,6 +1416,49 @@ export function CloudMonitor({
                           </em>
                         )}
                       </span>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4, marginBottom: 6 }}>
+                        <button
+                          type="button"
+                          className="primary compact"
+                          disabled={busy !== null}
+                          onClick={() => void handleAuthorizeRclone()}
+                        >
+                          {busy === "rclone-auth" ? (
+                            <LoaderCircle size={13} className="spin" />
+                          ) : (
+                            <HardDrive size={13} />
+                          )}
+                          {busy === "rclone-auth"
+                            ? tr("Aguardando login no navegador…")
+                            : tr("Conectar Google Drive (1 clique)")}
+                        </button>
+                        {busy === "rclone-auth" ? (
+                          <button
+                            type="button"
+                            className="quiet compact"
+                            onClick={() => void api("colab.rclone.cancel")}
+                          >
+                            {tr("Cancelar")}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="quiet compact"
+                            disabled={
+                              busy !== null ||
+                              (!colab.config.hasRcloneConf && !rcloneConf.trim())
+                            }
+                            onClick={() => void handleTestRclone()}
+                          >
+                            {busy === "rclone-test" ? (
+                              <LoaderCircle size={13} className="spin" />
+                            ) : (
+                              <CheckCircle2 size={13} />
+                            )}
+                            {tr("Testar Drive")}
+                          </button>
+                        )}
+                      </div>
                       <textarea
                         rows={3}
                         value={rcloneConf}

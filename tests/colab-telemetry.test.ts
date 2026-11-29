@@ -12,6 +12,8 @@ import {
 } from "../src/main/telemetry";
 import {
   ColabService,
+  extractRcloneAuthorizeToken,
+  formatRcloneDriveHint,
   normalizeRcloneConf,
   parseColabSessions,
   parseColabUsage,
@@ -287,7 +289,7 @@ describe("ColabService (hermetic)", () => {
     // Ephemeral access_token is stripped while refresh_token is preserved for rclone auto-refresh.
     expect(String(decoded.rcloneConf)).not.toContain("ya29.super-long-ephemeral-token");
     expect(decoded.rcloneConf).toBe(
-      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"","token_type":"Bearer","refresh_token":"1//0refresh-token-value-12345","expiry":"2000-01-01T00:00:00Z"}',
+      '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"expired","token_type":"Bearer","refresh_token":"1//0refresh-token-value-12345","expiry":"2000-01-01T00:00:00Z"}',
     );
 
     // Public state must never expose exported secret values.
@@ -295,6 +297,57 @@ describe("ColabService (hermetic)", () => {
     expect(stJson).not.toContain("tskey-auth-mobile-bundle");
     expect(stJson).not.toContain("vault-pass-123");
     expect(stJson).not.toContain("refresh_token");
+    store.close();
+  });
+
+  it("authorizes and tests rclone Google Drive hermetically without leaking tokens", async () => {
+    const dir = tempDir();
+    const store = new Store(dir);
+    const crypto = createFileCrypto(join(dir, "master.key"));
+
+    const rawAuthorizeOut = [
+      "Paste the following into your remote machine --->",
+      '{"access_token":"ya29.fresh","token_type":"Bearer","refresh_token":"1//0fresh-refresh-token","expiry":"2026-11-29T00:00:00Z"}',
+      "<---End paste",
+    ].join("\n");
+    expect(extractRcloneAuthorizeToken(rawAuthorizeOut)).toContain("1//0fresh-refresh-token");
+    expect(formatRcloneDriveHint("oauth2: invalid_grant Token has been expired or revoked")).toContain(
+      "Conectar Google Drive (1 clique)",
+    );
+
+    const service = new ColabService({
+      store,
+      crypto,
+      emit: () => {},
+      dataDir: dir,
+      rcloneExec: async (args) => {
+        if (args[0] === "authorize") {
+          return { code: 0, stdout: rawAuthorizeOut, stderr: "" };
+        }
+        if (args[0] === "about") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              total: 100_000_000_000,
+              used: 20_000_000_000,
+              free: 80_000_000_000,
+            }),
+            stderr: "",
+          };
+        }
+        return { code: 1, stdout: "", stderr: "unexpected" };
+      },
+    });
+
+    const authRes = await service.authorizeRclone();
+    expect(authRes.ok).toBe(true);
+    expect(authRes.freeBytes).toBe(80_000_000_000);
+    expect(authRes.state.config.hasRcloneConf).toBe(true);
+    expect(JSON.stringify(authRes.state)).not.toContain("1//0fresh-refresh-token");
+
+    const testRes = await service.testRclone();
+    expect(testRes.ok).toBe(true);
+    expect(testRes.remote).toBe("gdrive");
     store.close();
   });
 });

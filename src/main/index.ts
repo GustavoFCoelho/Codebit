@@ -222,6 +222,7 @@ void (previous ? waitForExit(previous) : Promise.resolve()).then(() => {
       store,
       crypto: electronCrypto,
       emit,
+      dataDir: app.getPath("userData"),
       secretFallback: (name) =>
         runtime.secrets?.value(name) || process.env[name],
     });

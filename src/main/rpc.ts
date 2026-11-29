@@ -94,6 +94,9 @@ export const rpcMethods = new Set([
   "colab.restartService",
   "colab.stopVm",
   "colab.exportMobileBundle",
+  "colab.rclone.test",
+  "colab.rclone.authorize",
+  "colab.rclone.cancel",
   "mobile.info",
   "mobile.toggle",
   "workspace.browse",
@@ -749,6 +752,27 @@ export function createRpcHandler(ctx: RpcContext) {
             "Exportação de QR autônomo só está disponível no Codebit Desktop.",
           );
         return ctx.colab.exportMobileBundle();
+      }
+      case "colab.rclone.test": {
+        if (!ctx.colab)
+          throw new Error(
+            "Teste do Google Drive (rclone) só está disponível no Codebit Desktop.",
+          );
+        const a = z
+          .object({ rcloneConf: z.string().max(16_384).optional() })
+          .parse(args ?? {});
+        return ctx.colab.testRclone(a.rcloneConf);
+      }
+      case "colab.rclone.authorize": {
+        if (!ctx.colab)
+          throw new Error(
+            "Autorização do Google Drive (rclone) só está disponível no Codebit Desktop.",
+          );
+        return ctx.colab.authorizeRclone();
+      }
+      case "colab.rclone.cancel": {
+        ctx.colab?.cancelRcloneAuthorize();
+        return { ok: true };
       }
       case "mobile.info": {
         const mb = ctx.mobileBridge?.();

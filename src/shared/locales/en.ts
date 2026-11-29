@@ -1254,4 +1254,17 @@ export const en: Record<string, string> = {
     "Point the APK camera (⚡ VM → Import via PC QR) or your phone's camera",
   "Aponte a câmera do celular para escanear":
     "Point your phone's camera to scan",
+  "Abrindo login oficial do Google Drive no navegador… Conclua a autorização para salvar automaticamente o RCLONE_CONF.":
+    "Opening official Google Drive sign-in in your browser… Complete authorization to save RCLONE_CONF automatically.",
+  "Google Drive conectado e validado{quota}! Se usar o APK autônomo, escaneie o QR novamente para atualizar no celular.":
+    "Google Drive connected and verified{quota}! If using the autonomous APK, re-scan the QR to update on your phone.",
+  "Token salvo, mas o teste do Google Drive retornou erro.":
+    "Token saved, but the Google Drive test returned an error.",
+  "Google Drive ({remote}) validado com sucesso{quota}!":
+    "Google Drive ({remote}) verified successfully{quota}!",
+  "Falha ao validar Google Drive (rclone).":
+    "Failed to validate Google Drive (rclone).",
+  "Aguardando login no navegador…": "Waiting for browser login…",
+  "Conectar Google Drive (1 clique)": "Connect Google Drive (1 click)",
+  "Testar Drive": "Test Drive",
 };

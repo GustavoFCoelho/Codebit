@@ -730,8 +730,15 @@ if not already_mounted and rclone_conf:
     if not shutil.which("rclone"):
         run_stream(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null 2>&1 || (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1)"])
     os.makedirs(drive_root, exist_ok=True)
+    subprocess.run(["bash", "-lc", f"fusermount3 -uz '{drive_root}' 2>/dev/null || fusermount -uz '{drive_root}' 2>/dev/null || true"], check=False)
     subprocess.run(["bash", "-lc", 'grep -q "^user_allow_other" /etc/fuse.conf 2>/dev/null || echo user_allow_other >> /etc/fuse.conf'], check=False)
-    subprocess.run(["rclone", "mkdir", f"{remote_name}:CodebitCloud", "--config", conf_path], check=False)
+    rc_mk = subprocess.run(["rclone", "mkdir", f"{remote_name}:CodebitCloud", "--config", conf_path], capture_output=True, text=True, check=False)
+    if rc_mk.returncode != 0:
+        mk_err = (rc_mk.stderr or rc_mk.stdout or "").strip()
+        if mk_err:
+            print(f"[codebit-boot] rclone erro de autenticação/Drive: {mk_err}", flush=True)
+            if any(k in mk_err.lower() for k in ("invalid_grant", "expired", "revoked", "unauthorized_client", "invalid_client")):
+                raise RuntimeError(f"Token do Google Drive (RCLONE_CONF) expirado ou revogado! Renove no Codebit Desktop (Nuvem & VM -> Conectar Google Drive) e reimporte o QR no celular. Detalhe: {mk_err}")
     mount_cmd = [
         "rclone", "mount", f"{remote_name}:CodebitCloud", drive_root,
         "--config", conf_path,
@@ -755,7 +762,7 @@ if not already_mounted and rclone_conf:
             break
         time.sleep(0.5)
     if not mounted:
-        err = (rc_mnt.stderr or rc_mnt.stdout or "").strip()
+        err = (rc_mnt.stderr or rc_mnt.stdout or rc_mk.stderr or "").strip()
         raise RuntimeError(f"Falha ao montar Google Drive via rclone: {err}")
     print(f"[codebit-boot] Google Drive montado em {drive_root}.", flush=True)
 elif already_mounted:

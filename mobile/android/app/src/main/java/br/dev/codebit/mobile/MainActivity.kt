@@ -562,7 +562,7 @@ class MainActivity : AppCompatActivity() {
     private fun appendLog(line: String) {
         runOnUiThread {
             colabLogCard.visibility = View.VISIBLE
-            logLines.addLast(line.take(240))
+            logLines.addLast(line.take(1200))
             while (logLines.size > 80) logLines.removeFirst()
             colabLogText.text = logLines.joinToString("\n")
             colabOverlay.post { colabOverlay.fullScroll(View.FOCUS_DOWN) }
