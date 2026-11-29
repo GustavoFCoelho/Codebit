@@ -56,6 +56,12 @@ export class ClaudeSession implements AgentSession {
     private guidelines = "",
     private inspect?: InspectCommand,
   ) {
+    const disallowedTools = [
+      ...(task.nativeSubagents === false ? ["Agent", "Task"] : []),
+      // Orchestrator child sessions are non-interactive; block plan-mode
+      // transitions so critics/workers never pause for human plan approval.
+      ...(task.orchestratorParentId ? ["EnterPlanMode", "ExitPlanMode"] : []),
+    ];
     const args = [
       "--print",
       "--input-format",
@@ -81,9 +87,7 @@ export class ClaudeSession implements AgentSession {
       codebitInstructions(mcp, guidelines, task.nativeSubagents !== false),
       // Claude Code's own sub-agents (the Agent tool, once called Task) stay
       // unless the user turned them off for this conversation.
-      ...(task.nativeSubagents === false
-        ? ["--disallowedTools", "Agent", "Task"]
-        : []),
+      ...(disallowedTools.length ? ["--disallowedTools", ...disallowedTools] : []),
     ];
     // Permit switching after explicit plan approval; the initial mode above
     // still controls permissions until the user approves.

@@ -31,6 +31,7 @@ const LOCAL_ONLY_METHODS = new Set([
   "colab.auth.cancel",
   "colab.startVm",
   "colab.restartService",
+  "colab.attachVm",
   "colab.stopVm",
   "colab.exportMobileBundle",
   "colab.rclone.test",
@@ -193,6 +194,13 @@ function bindEventSource() {
     if (remote.token && typeof EventSource !== "undefined") {
       const url = `${remote.url}/api/events?token=${encodeURIComponent(remote.token)}`;
       const es = new EventSource(url);
+      // The browser reconnects the stream by itself after a network drop, but
+      // whatever was sent meanwhile never arrives: have the screens reload.
+      let opened = false;
+      es.onopen = () => {
+        if (opened) dispatchEvent({ type: "refresh" });
+        opened = true;
+      };
       es.onmessage = (msg) => {
         try {
           dispatchEvent(JSON.parse(msg.data) as AppEvent);
@@ -206,14 +214,19 @@ function bindEventSource() {
           hiddenAt = Date.now();
           return;
         }
-        // After sleeping on mobile/Android Doze, rebind SSE so live updates resume immediately.
+        // After sleeping on mobile/Android Doze, rebind SSE so live updates resume
+        // immediately, and reload what changed while the screen was locked.
         if (hiddenAt > 0 && Date.now() - hiddenAt >= 10_000 && eventHandlers.size > 0) {
           hiddenAt = 0;
           bindEventSource();
+          dispatchEvent({ type: "refresh" });
         }
       };
       const onOnline = () => {
-        if (eventHandlers.size > 0) bindEventSource();
+        if (eventHandlers.size > 0) {
+          bindEventSource();
+          dispatchEvent({ type: "refresh" });
+        }
       };
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", onVisibility);

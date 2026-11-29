@@ -499,7 +499,15 @@ export class Runtime {
     const old = this.store
       .all<Project>("project")
       .find((p) => p.path.toLowerCase() === resolved.toLowerCase());
-    if (old) return old;
+    if (old) {
+      if (old.hidden) {
+        const visible: Project = { ...old, hidden: false };
+        this.store.put("project", visible);
+        this.refresh();
+        return visible;
+      }
+      return old;
+    }
     if (!(await stat(resolved)).isDirectory())
       throw new Error("Selecione uma pasta de projeto.");
     const p: Project = {
@@ -661,7 +669,12 @@ export class Runtime {
     this.task(taskId);
     const folder = join(this.store.root, "attachments", taskId);
     await mkdir(folder, { recursive: true });
-    const target = join(folder, randomUUID() + "-" + name);
+    const safeName =
+      basename(name)
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+        .replace(/^\.+/, "")
+        .trim() || "anexo.png";
+    const target = join(folder, randomUUID() + "-" + safeName);
     await write(target);
     this.store.put("attachment", { id: target, taskId, path: target });
     return target;
@@ -715,15 +728,22 @@ export class Runtime {
       throw new Error(
         "Confie no projeto antes de iniciar tarefas nele. Abra uma tarefa do projeto e confirme a confiança.",
       );
+    if (!this.agents.find((a) => a.id === input.agent)?.selected)
+      throw new Error("Configure o executável do agente em Configurações.");
     const t = await this.createTask({
       projectId: p?.id,
       agent: input.agent,
       worktree: input.worktree,
       title: input.text.trim().split("\n")[0].slice(0, 60),
     });
-    this.setBoard(t.id, true);
-    await this.send(t.id, input.text);
-    return this.task(t.id);
+    try {
+      this.setBoard(t.id, true);
+      await this.send(t.id, input.text);
+      return this.task(t.id);
+    } catch (e) {
+      await this.deleteTask(t.id, !!input.worktree).catch(() => {});
+      throw e;
+    }
   }
   private validateMessage(taskId: string, text: string, attachments: string[]) {
     for (const path of attachments)
@@ -848,6 +868,15 @@ export class Runtime {
       );
     if (!this.agents.find((a) => a.id === t.agent)?.selected)
       throw new Error("Configure o executável do agente em Configurações.");
+    if (
+      t.cwd &&
+      !existsSync(t.cwd) &&
+      t.projectId &&
+      !resolve(t.cwd).startsWith(resolve(this.store.root))
+    )
+      throw new Error(
+        `A pasta de trabalho da tarefa não foi encontrada: ${t.cwd}. Restaure a pasta ou crie uma nova tarefa.`,
+      );
     const needsVersion = t.agent === "claude" && isClaudeModelAlias(t.model);
     if ((t.effort || needsVersion) && !contextCommand) {
       let agent = this.agents.find((a) => a.id === t.agent)!;
@@ -1019,7 +1048,15 @@ export class Runtime {
           ? { codebit_browser: this.bridgeConfig(task.id, "browser") }
           : {}),
       },
-      this.secrets?.env(task.agent),
+      this.secrets
+        ? agentSessionEnv(
+            task.agent,
+            this.secrets.env(task.agent),
+            task.apiPriority?.[task.agent as "codex" | "claude" | "antigravity"]
+              ? "api"
+              : "subscription",
+          )
+        : undefined,
     );
     const session = this.createSession(installation, sessionTask, mcp, (e) => {
       if (this.sessions.get(task.id) === session) this.handle(task.id, e);
@@ -1539,7 +1576,11 @@ export class Runtime {
       return;
     }
     if (event.type === "plan") {
-      if (this.handoffSummaries.has(taskId) || this.contextCommands.has(taskId))
+      if (
+        this.handoffSummaries.has(taskId) ||
+        this.contextCommands.has(taskId) ||
+        this.task(taskId).orchestratorParentId
+      )
         return;
       void this.savePlan(taskId, event.text, event.path).catch(e => {
         if (this.disposed || !this.sessions.has(taskId)) return;
@@ -1620,6 +1661,20 @@ export class Runtime {
     } else if (event.type === "outcome") {
       this.settleCall(taskId, event.id, event.ok);
     } else if (event.type === "request") {
+      const t = this.task(taskId);
+      if (
+        t.orchestratorParentId &&
+        (event.request.tool === "ExitPlanMode" || event.request.plan)
+      ) {
+        // Sub-sessions spawned by an orchestrator run autonomously without
+        // human plan approval; decline ExitPlanMode so the reply arrives in text.
+        this.sessions.get(taskId)?.respond(event.request.id, {
+          decision: "decline",
+          message:
+            "Esta é uma sub-sessão autônoma coordenada pelo Orquestrador: não peça aprovação humana de plano nem entre ou saia do modo de planejamento. Publique sua resposta ou parecer completo diretamente em texto.",
+        });
+        return;
+      }
       this.entry(taskId, "request", event.request.title, {
         request: event.request,
       });
@@ -1638,6 +1693,7 @@ export class Runtime {
       let saved = this.planSaves.get(taskId);
       if (
         t.mode === "plan" &&
+        !t.orchestratorParentId &&
         !this.handoffSummaries.has(taskId) &&
         !this.contextCommands.has(taskId) &&
         !this.planSaves.has(taskId) &&
@@ -1972,10 +2028,19 @@ export class Runtime {
       ...(scratchDir ? [scratchDir] : []),
     ];
     if (removeFolder && task.worktree) {
-      const project = this.store
-        .all<Project>("project")
-        .find((p) => p.id === task.projectId);
-      if (project) await removeWorktree(project.path, task.cwd);
+      const sharedWorktree = this.store
+        .all<Task>("task")
+        .some(
+          (other) =>
+            other.id !== id &&
+            resolve(other.cwd).toLowerCase() === resolve(task.cwd).toLowerCase(),
+        );
+      if (!sharedWorktree) {
+        const project = this.store
+          .all<Project>("project")
+          .find((p) => p.id === task.projectId);
+        if (project) await removeWorktree(project.path, task.cwd);
+      }
     } else if (
       removeFolder &&
       !task.projectId &&
@@ -1987,6 +2052,8 @@ export class Runtime {
     for (const e of this.store.entries(id)) this.store.delete("entry", e.id);
     for (const a of this.store.artifacts(id))
       this.store.delete("artifact", a.id);
+    for (const att of this.store.attachments(id))
+      this.store.delete("attachment", att.id);
     for (const review of this.reviewHistory(id)) this.store.delete("review", review.id);
     this.store.delete("retired-agent-config", id);
     for (const run of this.store.all<{ id: string; taskId: string }>("coordination").filter(r => r.taskId === id)) this.store.delete("coordination", run.id);
@@ -1999,6 +2066,7 @@ export class Runtime {
       this.store.put("task", next);
     }
     this.store.delete("task", id);
+    this.store.forgetTask(id);
     this.calls.delete(id);
     this.assistantIds.delete(id);
     this.thoughtIds.delete(id);
@@ -2011,7 +2079,20 @@ export class Runtime {
     this.refresh();
   }
   async interrupt(id: string) {
+    const current = this.task(id);
     const s = this.sessions.get(id);
+    // Idempotent no-op when the task is already idle with no active work.
+    if (
+      !s &&
+      !this.reviews.has(id) &&
+      !this.comparing.has(id) &&
+      !this.handoffSummaries.has(id) &&
+      !current.background &&
+      current.status === "idle"
+    ) {
+      this.images.cancel(id);
+      return;
+    }
     // A review stops by closing its session (see finish). A turn is first
     // stopped in the CLI, so the agent does not go on working while its
     // process closes; a CLI that does not answer is closed all the same.
@@ -2580,7 +2661,7 @@ export class Runtime {
             .map((l) => l.slice(2).trim());
           gitDiff = ch.diff || undefined;
         } else {
-          const items = await listWorkspaceFiles(task.cwd);
+          const { items } = await listWorkspaceFiles(task.cwd);
           fileList = items.map((i) => (i.directory ? `${i.name}/` : i.name));
         }
       } catch {}
@@ -3192,6 +3273,21 @@ export class Runtime {
       this.images.busy()
     );
   }
+  // What keeps an ephemeral VM awake: agents acting. A task parked on an
+  // approval or a question is waiting for the user, not acting, so it does
+  // not hold the VM up on its own.
+  activity(): { working: number; waiting: number } {
+    let working = 0;
+    let waiting = 0;
+    for (const t of this.store.all<Task>("task")) {
+      if (t.status === "running" || t.status === "queued" || t.background)
+        working++;
+      else if (t.status === "waiting") waiting++;
+    }
+    for (const q of this.quick.values()) if (q.session) working++;
+    if (this.images.busy()) working++;
+    return { working, waiting };
+  }
   // Newest first, as the panel lists them.
   quickRuns() {
     return [...this.quick.values()].map((q) => q.run).reverse();
@@ -3218,7 +3314,9 @@ export class Runtime {
       agent,
       this.store.settings().mcp,
       {},
-      this.secrets?.env(agent),
+      this.secrets
+        ? agentSessionEnv(agent, this.secrets.env(agent), "subscription")
+        : undefined,
     );
     const cwd = project?.path ?? join(this.store.root, "scratch", "prompts");
     if (!project) await mkdir(cwd, { recursive: true });
@@ -3358,7 +3456,13 @@ export class Runtime {
         run.agent,
         this.store.settings().mcp,
         {},
-        this.secrets?.env(run.agent),
+        this.secrets
+          ? agentSessionEnv(
+              run.agent,
+              this.secrets.env(run.agent),
+              "subscription",
+            )
+          : undefined,
       ),
     );
   }

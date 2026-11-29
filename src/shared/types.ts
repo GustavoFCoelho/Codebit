@@ -780,6 +780,16 @@ export interface MachineGpuTelemetry {
   powerW?: number;
   powerLimitW?: number;
 }
+// Whether an ephemeral Colab VM is protected against Colab's idle reclaim:
+// its keeper holds long executions started through the Colab tunnel. Without
+// them Colab takes the VM back about 20 minutes after the last tunnel activity.
+export interface VmProtection {
+  state: "protegida" | "desprotegida" | "ausente";
+  cells: number;
+  cellsWanted: number;
+  // The keeper still has a valid tunnel token to re-arm what it loses.
+  canRearm: boolean;
+}
 export interface MachineTelemetry {
   host: string;
   platform: string;
@@ -801,6 +811,10 @@ export interface MachineTelemetry {
   activeTasks: number;
   toolchainStatus: "ready" | "running" | "unknown";
   toolchainDetail?: string;
+  // Lifecycle diary of an ephemeral VM, newest last: boot, heartbeats,
+  // restarts and why it shut down.
+  vmJournal?: string[];
+  vmProtection?: VmProtection;
   gpu?: MachineGpuTelemetry;
   collectedAt: string;
 }
@@ -876,6 +890,9 @@ export interface ColabBootResult {
   token: string;
   gpu: string;
   sessionName: string;
+  // Set when attaching to a running VM: whether its keeper has the long
+  // executions that stop Colab from reclaiming it as idle.
+  vmProtected?: boolean;
 }
 export interface MobileBridgeInfo {
   enabled: boolean;
@@ -927,6 +944,14 @@ export interface RemoteServerInfo {
   gpu?: string;
   uptimeSec: number;
   activeTasks: number;
+  // Agents acting right now (turns, queue, background work, quick chats,
+  // image jobs). The idle auto-stop of an ephemeral VM counts only these.
+  workingTasks?: number;
+  // Tasks parked on an approval or a question for the user.
+  waitingTasks?: number;
+  // Epoch ms of the last moment an agent was acting.
+  lastWorkAt?: number;
+  vmProtection?: VmProtection;
   canStopRemote: boolean;
 }
 export interface RemoteDirListing {

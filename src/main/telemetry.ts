@@ -3,7 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { readdir, stat, statfs } from "node:fs/promises";
 import { cpus, freemem, homedir, hostname, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
-import type { MachineGpuTelemetry, MachineTelemetry } from "../shared/types";
+import type {
+  MachineGpuTelemetry,
+  MachineTelemetry,
+  VmProtection,
+} from "../shared/types";
 
 export interface TelemetryCommandResult {
   stdout: string;
@@ -203,9 +207,53 @@ function readToolchainStatus(): {
   return { status: "unknown" };
 }
 
+// What the VM's keeper last reported about its long-running cells. A report
+// that stopped arriving is as bad as none: nothing is guarding the VM.
+export function readVmProtection(path?: string): VmProtection | undefined {
+  const file =
+    path || process.env.CODEBIT_KEEPER_STATUS || "/tmp/codebit-keeper.status";
+  const ephemeral =
+    !!path || process.env.CODEBIT_EPHEMERAL_VM === "1" || existsSync("/content");
+  if (!ephemeral) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const fresh = Date.now() / 1000 - Number(raw.updatedAt || 0) < 180;
+    const state =
+      fresh && (raw.state === "protegida" || raw.state === "desprotegida")
+        ? raw.state
+        : "ausente";
+    return {
+      state,
+      cells: state === "ausente" ? 0 : Number(raw.cells || 0),
+      cellsWanted: Number(raw.cellsWanted || 0),
+      canRearm: state !== "ausente" && raw.canRearm === true,
+    };
+  } catch {
+    return { state: "ausente", cells: 0, cellsWanted: 0, canRearm: false };
+  }
+}
+
+// Written by the VM watchdog and stop.sh; it is what explains, after the
+// fact, a VM that went away with nobody asking.
+function readVmJournal(path?: string, max = 40): string[] | undefined {
+  try {
+    const lines = readFileSync(
+      path || process.env.CODEBIT_VM_JOURNAL || "/tmp/codebit-vm-journal.log",
+      "utf8",
+    )
+      .split(/\r?\n/)
+      .filter((l) => l.trim());
+    return lines.length ? lines.slice(-max) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function collectMachineTelemetry(opts: {
   startedAt: number;
   activeTasks: number;
+  vmJournalPath?: string;
+  keeperStatusPath?: string;
   workspaceDir?: string;
   scratchDir?: string;
   deliverablesDir?: string;
@@ -284,6 +332,14 @@ export async function collectMachineTelemetry(opts: {
     activeTasks: opts.activeTasks,
     toolchainStatus: toolchain.status,
     toolchainDetail: toolchain.detail,
+    vmJournal:
+      ephemeralVm || opts.vmJournalPath
+        ? readVmJournal(opts.vmJournalPath)
+        : undefined,
+    vmProtection:
+      ephemeralVm || opts.keeperStatusPath
+        ? readVmProtection(opts.keeperStatusPath)
+        : undefined,
     gpu,
     collectedAt: new Date().toISOString(),
   };

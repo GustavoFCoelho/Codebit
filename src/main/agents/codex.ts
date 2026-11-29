@@ -378,7 +378,9 @@ export class CodexSession implements AgentSession {
         type: "text",
         text:
           this.task.mode === "plan"
-            ? `Modo planejamento: analise e proponha; não execute alterações.\n\n${text}`
+            ? this.task.orchestratorParentId
+              ? `Sub-sessão somente leitura: analise e responda diretamente em texto, sem alterar arquivos nem pedir aprovação de plano.\n\n${text}`
+              : `Modo planejamento: analise e proponha; não execute alterações.\n\n${text}`
             : text,
         text_elements: [],
       },

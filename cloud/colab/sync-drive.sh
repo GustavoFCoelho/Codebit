@@ -55,6 +55,15 @@ for sub in skills studio; do
   fi
 done
 
+# Diário de ciclo de vida da VM (boot, batidas, desligamentos): no boot seguinte ele
+# mostra se a VM anterior foi desligada pelo Codebit ou recolhida pelo Colab.
+JOURNAL="${CODEBIT_VM_JOURNAL:-/tmp/codebit-vm-journal.log}"
+if [ -f "$JOURNAL" ]; then
+  if cp -f "$JOURNAL" "$DRIVE_ROOT/data/vm-journal.log.tmp" 2>/dev/null; then
+    mv -f "$DRIVE_ROOT/data/vm-journal.log.tmp" "$DRIVE_ROOT/data/vm-journal.log" 2>/dev/null || true
+  fi
+fi
+
 # Copia apenas entregas finais prontas para MyDrive/CodebitCloud/deliverables
 if [ -d "$DELIVERABLES_STAGE" ] && [ -n "$(ls -A "$DELIVERABLES_STAGE" 2>/dev/null)" ]; then
   cp -ru "$DELIVERABLES_STAGE/." "$DRIVE_ROOT/deliverables/" 2>/dev/null || true

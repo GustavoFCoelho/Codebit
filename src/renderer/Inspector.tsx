@@ -229,6 +229,10 @@ export function Inspector({
     truncated: false,
   });
   const [items, setItems] = useState<any[]>([]);
+  const [filesTruncated, setFilesTruncated] = useState<{
+    truncated: boolean;
+    total: number;
+  }>({ truncated: false, total: 0 });
   const [loadingFiles, setLoadingFiles] = useState(true);
   const diffEditor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
   const diffWrapRef = useRef<HTMLDivElement>(null);
@@ -246,7 +250,20 @@ export function Inspector({
   async function refreshFiles() {
     setLoadingFiles(true);
     try {
-      setItems(await api("workspace.files", { id: task.id, path: folder }));
+      const res = await api<any>("workspace.files", {
+        id: task.id,
+        path: folder,
+      });
+      if (Array.isArray(res)) {
+        setItems(res);
+        setFilesTruncated({ truncated: false, total: res.length });
+      } else {
+        setItems(res?.items ?? []);
+        setFilesTruncated({
+          truncated: !!res?.truncated,
+          total: Number(res?.total ?? (res?.items?.length ?? 0)),
+        });
+      }
     } catch (e) {
       // The folder on screen was removed or renamed: back to the root,
       // without an error on every refresh.
@@ -664,6 +681,12 @@ export function Inspector({
                 !items.length && (
                   <p className="help padded">Esta pasta está vazia.</p>
                 )
+              )}
+              {filesTruncated.truncated && (
+                <p className="help padded" role="status">
+                  Exibindo os primeiros {items.length} de {filesTruncated.total}{" "}
+                  itens nesta pasta.
+                </p>
               )}
             </>
           )}

@@ -22,13 +22,37 @@ DELIVERABLES_STAGE="${CODEBIT_DELIVERABLES_STAGE:-/tmp/codebit-deliverables}"
 WORKSPACE_DIR="${CODEBIT_WORKSPACE_DIR:-/content/workspace}"
 SERVER_PORT="${CODEBIT_SERVER_PORT:-4789}"
 TS_HOSTNAME="${CODEBIT_TS_HOSTNAME:-codebit-colab}"
-IDLE_MINUTES="${CODEBIT_IDLE_MINUTES:-25}"
+IDLE_MINUTES="${CODEBIT_IDLE_MINUTES:-60}"
+# Auto-stop: a VM só desliga após IDLE_MINUTES sem nenhum agente atuando (política 2).
+# Clientes anteriores a ela sempre enviavam o antigo padrão de 25 min, que ninguém escolheu;
+# só quem anuncia CODEBIT_IDLE_POLICY>=2 (ou outro valor) define um limite diferente de 1 h.
+if [ "${CODEBIT_IDLE_POLICY:-1}" -lt 2 ] 2>/dev/null && [ "$IDLE_MINUTES" = "25" ]; then
+  IDLE_MINUTES=60
+fi
+# keeper.py e watchdog.py herdam este ambiente: o valor final precisa ser o exportado.
+export CODEBIT_IDLE_MINUTES="$IDLE_MINUTES"
 VAULT_FILE="$DRIVE_ROOT/vault/cli-auth.tar.gz.enc"
 RUN_USER="codebit"
 RUN_HOME="/home/$RUN_USER"
 
 mkdir -p "$DRIVE_ROOT"/{data,vault,deliverables,cache,assets,elden-ring/Game,quadro-assets,generated-assets} "$CACHE_DIR" \
   "$LOCAL_DATA" "$SCRATCH_ROOT" "$DELIVERABLES_STAGE" "$WORKSPACE_DIR"
+
+# Keeper desde o primeiro segundo: fica conectado a kernels dedicados pelo túnel do Colab,
+# que é o que impede o Colab de recolher a VM por ociosidade (~21 min após o último cliente
+# do túnel sair). Num boot longo o cliente pode sair de cena (celular com a tela bloqueada)
+# antes do fim. Se este boot falhar, o keeper se encerra sozinho após 15 min sem watchdog.
+rm -f /tmp/codebit-stopping
+rm -rf /tmp/codebit-stop.lock
+EARLY_KEEPER=0
+if [ -f "$APP_DIR/cloud/colab/keeper.py" ]; then
+  KEEPER_PID="$(cat /tmp/codebit-keeper.pid 2>/dev/null || true)"
+  if [ -z "$KEEPER_PID" ] || ! kill -0 "$KEEPER_PID" 2>/dev/null; then
+    nohup python3 -u "$APP_DIR/cloud/colab/keeper.py" >>/tmp/codebit-keeper.log 2>&1 &
+    echo $! >/tmp/codebit-keeper.pid
+    EARLY_KEEPER=1
+  fi
+fi
 
 # Helpers de empacotamento rápido (zstd multi-thread com fallback para gzip) e escrita atômica no Drive
 pack_cache() {
@@ -374,7 +398,7 @@ done
 # Wrapper para permitir que o usuário codebit acione o stop.sh (que escreve no Drive como root)
 cat >/usr/local/bin/codebit-stop <<EOF
 #!/usr/bin/env bash
-exec sudo -n bash "$APP_DIR/cloud/colab/stop.sh"
+exec sudo -n bash "$APP_DIR/cloud/colab/stop.sh" "\${1:-usuario}"
 EOF
 chmod 755 /usr/local/bin/codebit-stop
 ln -sf "$APP_DIR/cloud/colab/run-trellis2.sh" /usr/local/bin/run-trellis2.sh
@@ -420,8 +444,10 @@ fi
 TS_IP="$(tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || echo "")"
 echo "Tailscale IPv4: ${TS_IP:-aguardando login}"
 
-echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + sync + watchdog ==="
-rm -f /tmp/codebit-stop-requested
+echo "=== [7/7] Iniciando codebit-server (usuário $RUN_USER) + keeper + watchdog ==="
+# Estado de um desligamento/serviço anterior nesta mesma VM não pode vazar para este boot.
+rm -f /tmp/codebit-stop-requested /tmp/codebit-stopping /tmp/codebit-last-activity
+rm -rf /tmp/codebit-stop.lock
 if [ -f /tmp/codebit-server.pid ]; then
   kill "$(cat /tmp/codebit-server.pid)" 2>/dev/null || true
 fi
@@ -470,36 +496,44 @@ EOF
   chown "$RUN_USER:$RUN_USER" "$RUN_HOME/.bashrc"
 fi
 
-nohup sudo -u "$RUN_USER" -H env \
-  HOME="$RUN_HOME" \
-  USER="$RUN_USER" \
-  PATH="$FULL_PATH" \
-  JAVA_HOME="$DEFAULT_JAVA_HOME" \
-  JAVA_HOME_25="$JAVA_HOME_25" \
-  JAVA_HOME_21="$JAVA_HOME_21" \
-  JAVA_HOME_17="$JAVA_HOME_17" \
-  ORG_GRADLE_JAVA_INSTALLATIONS_PATHS="$GRADLE_JDKS" \
-  DOTNET_ROOT="/opt/dotnet" \
-  CODEBIT_DATA_DIR="$LOCAL_DATA" \
-  CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR" \
-  CODEBIT_EPHEMERAL_VM="1" \
-  CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT" \
-  CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \
-  CODEBIT_ASSETS_DIR="$ASSETS_DIR" \
-  CODEBIT_BODYREF="$BODYREF_PATH" \
-  CODEBIT_ER_GAME_DIR="$ER_GAME_DIR" \
-  SMITHBOX_DIR="$SMITHBOX_LINK" \
-  CODEBIT_VIDEO_WORKS="$VIDEO_WORKS_DIR" \
-  CODEBIT_STUDIO_DIR="$VIDEO_WORKS_DIR" \
-  CODEBIT_GENERATED_ASSETS_DIR="$GENERATED_ASSETS_DIR" \
-  CODEBIT_ER_VENV="/opt/er-venv" \
-  PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright" \
-  HF_HOME="/tmp/hf-cache" \
-  CODEBIT_SERVER_HOST="127.0.0.1" \
-  CODEBIT_SERVER_PORT="$SERVER_PORT" \
-  CODEBIT_STOP_SCRIPT="/usr/local/bin/codebit-stop" \
-  "$NODE_BIN" "$APP_DIR/dist/server/index.cjs" \
-  >/tmp/codebit-server.log 2>&1 &
+# Comando único de subida do servidor: usado agora e pelo watchdog para reerguê-lo se cair.
+cat >/usr/local/bin/codebit-server-start <<EOF
+#!/usr/bin/env bash
+# Gerado pelo bootstrap.sh a cada boot.
+cd "$APP_DIR" || exit 1
+exec sudo -u "$RUN_USER" -H env \\
+  HOME="$RUN_HOME" \\
+  USER="$RUN_USER" \\
+  PATH="$FULL_PATH" \\
+  JAVA_HOME="$DEFAULT_JAVA_HOME" \\
+  JAVA_HOME_25="$JAVA_HOME_25" \\
+  JAVA_HOME_21="$JAVA_HOME_21" \\
+  JAVA_HOME_17="$JAVA_HOME_17" \\
+  ORG_GRADLE_JAVA_INSTALLATIONS_PATHS="$GRADLE_JDKS" \\
+  DOTNET_ROOT="/opt/dotnet" \\
+  CODEBIT_DATA_DIR="$LOCAL_DATA" \\
+  CODEBIT_WORKSPACE_DIR="$WORKSPACE_DIR" \\
+  CODEBIT_EPHEMERAL_VM="1" \\
+  CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT" \\
+  CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \\
+  CODEBIT_ASSETS_DIR="$ASSETS_DIR" \\
+  CODEBIT_BODYREF="$BODYREF_PATH" \\
+  CODEBIT_ER_GAME_DIR="$ER_GAME_DIR" \\
+  SMITHBOX_DIR="$SMITHBOX_LINK" \\
+  CODEBIT_VIDEO_WORKS="$VIDEO_WORKS_DIR" \\
+  CODEBIT_STUDIO_DIR="$VIDEO_WORKS_DIR" \\
+  CODEBIT_GENERATED_ASSETS_DIR="$GENERATED_ASSETS_DIR" \\
+  CODEBIT_ER_VENV="/opt/er-venv" \\
+  PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright" \\
+  HF_HOME="/tmp/hf-cache" \\
+  CODEBIT_SERVER_HOST="127.0.0.1" \\
+  CODEBIT_SERVER_PORT="$SERVER_PORT" \\
+  CODEBIT_STOP_SCRIPT="/usr/local/bin/codebit-stop" \\
+  "$NODE_BIN" "$APP_DIR/dist/server/index.cjs"
+EOF
+chmod 755 /usr/local/bin/codebit-server-start
+
+nohup /usr/local/bin/codebit-server-start >/tmp/codebit-server.log 2>&1 &
 echo $! >/tmp/codebit-server.pid
 
 SERVER_OK=0
@@ -527,10 +561,54 @@ fi
 # Persiste master.key e server.token recém-criados no Drive
 bash "$APP_DIR/cloud/colab/sync-drive.sh"
 
-# Sync periódico a cada 5 minutos + watchdog de ociosidade
-if [ -f /tmp/codebit-watchdog.pid ]; then
-  kill "$(cat /tmp/codebit-watchdog.pid)" 2>/dev/null || true
+# Endereços internos do Colab e limites usados por keeper.py, watchdog.py e stop.sh
+# (stop.sh roda via sudo, que zera o ambiente herdado do kernel).
+cat >/tmp/codebit-vm.env <<EOF
+TBE_RUNTIME_ADDR=${TBE_RUNTIME_ADDR:-172.28.0.1:8011}
+COLAB_KERNEL_MANAGER_PROXY_HOST=${COLAB_KERNEL_MANAGER_PROXY_HOST:-${COLAB_JUPYTER_IP:-172.28.0.12}}
+COLAB_KERNEL_MANAGER_PROXY_PORT=${COLAB_KERNEL_MANAGER_PROXY_PORT:-${KMP_LISTEN_PORT:-6000}}
+CODEBIT_IDLE_MINUTES=$IDLE_MINUTES
+CODEBIT_APP_DIR=$APP_DIR
+CODEBIT_DATA_DIR=$LOCAL_DATA
+CODEBIT_SCRATCH_ROOT=$SCRATCH_ROOT
+CODEBIT_SERVER_PORT=$SERVER_PORT
+CODEBIT_DRIVE_ROOT=$DRIVE_ROOT
+CODEBIT_BOOT_COMMIT=$COMMIT_SHA
+EOF
+chmod 644 /tmp/codebit-vm.env
+
+# O diário da VM atravessa boots pelo Drive: assim dá para saber por que a VM anterior caiu.
+if [ ! -f /tmp/codebit-vm-journal.log ] && [ -f "$DRIVE_ROOT/data/vm-journal.log" ]; then
+  cp -f "$DRIVE_ROOT/data/vm-journal.log" /tmp/codebit-vm-journal.log 2>/dev/null || true
 fi
+
+stop_pidfile() {
+  local file="$1" pid
+  [ -f "$file" ] || return 0
+  pid="$(cat "$file" 2>/dev/null || true)"
+  if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$file"
+}
+
+# O watchdog antigo sai antes do keeper antigo, para um não ressuscitar o outro durante a troca.
+stop_pidfile /tmp/codebit-watchdog.pid
+
+# Keeper: mantém a VM viva para o Colab com PC e celular desconectados ou com a tela
+# bloqueada. O iniciado no começo deste boot continua; um de boot anterior é trocado (o
+# código pode ter mudado).
+KEEPER_PID="$(cat /tmp/codebit-keeper.pid 2>/dev/null || true)"
+if [ "$EARLY_KEEPER" -ne 1 ] || [ -z "$KEEPER_PID" ] || ! kill -0 "$KEEPER_PID" 2>/dev/null; then
+  stop_pidfile /tmp/codebit-keeper.pid
+  pkill -f "cloud/colab/keeper.py" 2>/dev/null || true
+  rm -f /tmp/codebit-keeper.status
+  nohup python3 -u "$APP_DIR/cloud/colab/keeper.py" >>/tmp/codebit-keeper.log 2>&1 &
+  echo $! >/tmp/codebit-keeper.pid
+fi
+
+# Watchdog: sync a cada 5 min, supervisão do keeper/servidor e auto-stop após
+# $IDLE_MINUTES min sem nenhum agente atuando (0 desativa o auto-stop).
 nohup bash "$APP_DIR/cloud/colab/watchdog.sh" "$IDLE_MINUTES" >/tmp/codebit-watchdog.log 2>&1 &
 echo $! >/tmp/codebit-watchdog.pid
 
@@ -615,4 +693,6 @@ echo " URL Tailscale (DNS):  http://${TS_HOSTNAME}:${SERVER_PORT}"
 echo " Token de acesso:      ${TOKEN}"
 echo " Toolchain (all):      ${TOOLCHAIN_STATUS}"
 echo " Logs servidor:        /tmp/codebit-server.log"
+echo " Auto-stop:            ${IDLE_MINUTES} min sem agente atuando (0 = desativado)"
+echo " Diário da VM:         /tmp/codebit-vm-journal.log"
 echo "================================================================"

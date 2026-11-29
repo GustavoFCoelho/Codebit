@@ -330,7 +330,9 @@ export class DeepseekSession implements AgentSession {
     await this.ready;
     const mode =
       this.task.mode === "plan"
-        ? "Modo Planejar: use apenas leitura e apresente o plano na resposta final, sem executar a implementação."
+        ? this.task.orchestratorParentId
+          ? "Sub-sessão somente leitura: use apenas leitura e apresente sua resposta ou parecer diretamente em texto, sem alterar arquivos nem pedir aprovação humana."
+          : "Modo Planejar: use apenas leitura e apresente o plano na resposta final, sem executar a implementação."
         : `Modo ${this.task.mode === "bypass" ? "Bypass" : "Executar"}.`;
     const prompt: any[] = [
       {

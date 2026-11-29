@@ -78,6 +78,7 @@ import type {
   AgentInfo,
   Artifact,
   BoardCard,
+  ColabBootResult,
   ColabState,
   Entry,
   ImageDocument,
@@ -485,18 +486,54 @@ export default function App() {
         if (pending) void run(() => openImageModal(pending));
       })
       .catch(() => {});
+    // The VM's keeper lost its long-running cells, or was never handed a
+    // tunnel token: bring it a fresh one so it re-arms before Colab reclaims
+    // the VM. Only the Desktop can; elsewhere the user is told.
+    let healing = false;
+    const healVmProtection = async () => {
+      if (healing) return;
+      healing = true;
+      const warn = () =>
+        setError(
+          tr(
+            "Esta VM está sem proteção contra a ociosidade do Colab e pode ser recolhida em cerca de 20 minutos. Abra Nuvem & VM e use Reiniciar serviço (manter VM).",
+          ),
+        );
+      try {
+        if (!hasDesktopShell()) return warn();
+        const res = await api<ColabBootResult>("colab.attachVm", {});
+        if (!res.vmProtected) warn();
+      } catch {
+        warn();
+      } finally {
+        healing = false;
+      }
+    };
     const syncRemoteInfo = () => {
       const active = isRemoteConnected();
       setRemoteActive(active);
       if (active) {
         void api<RemoteServerInfo>("server.info")
-          .then((info) => setRemoteInfo(info))
+          .then((info) => {
+            setRemoteInfo(info);
+            const p = info.vmProtection;
+            if (
+              p &&
+              (p.state !== "protegida" ||
+                (p.cells < p.cellsWanted && !p.canRearm))
+            )
+              void healVmProtection();
+          })
           .catch(() => setRemoteInfo(undefined));
       } else {
         setRemoteInfo(undefined);
       }
     };
     syncRemoteInfo();
+    // While connected, look again every few minutes: a cell can be lost later.
+    const protectionTimer = setInterval(() => {
+      if (isRemoteConnected()) syncRemoteInfo();
+    }, 5 * 60_000);
     const offConn = onConnectionChange(() => {
       loaded.current = undefined;
       setSelected("");
@@ -558,6 +595,7 @@ export default function App() {
     }, 120_000);
     return () => {
       clearInterval(cuPoll);
+      clearInterval(protectionTimer);
       offConn();
       offEvents();
     };
@@ -611,22 +649,39 @@ export default function App() {
     }
     if (remoteActive) return;
     const cfg = getRemoteConfig();
-    if (!cfg.url || !cfg.token) {
+    const hasSaved = !!cfg.url && !!cfg.token;
+    // A VM running on the Colab account, whoever started it.
+    const liveVm = hasDesktopShell() && (colabState?.sessions.length ?? 0) > 0;
+    if (!hasSaved && !liveVm) {
       setCloudModal(true);
       return;
     }
     setCloudBusy(true);
     try {
-      const info = await testRemoteConnection(cfg.url, cfg.token);
-      connectRemote(cfg.url, cfg.token, cfg.label || info.hostname);
-    } catch {
-      setRemoteReachable(false);
-      setError(
-        tr(
-          "VM {label} não respondeu. Ligue a VM no Colab ou clique na engrenagem para ajustar o endereço.",
-          { label: cfg.label || "Nuvem" },
-        ),
-      );
+      if (hasSaved) {
+        try {
+          const info = await testRemoteConnection(cfg.url, cfg.token);
+          connectRemote(cfg.url, cfg.token, cfg.label || info.hostname);
+          return;
+        } catch {
+          setRemoteReachable(false);
+          if (!liveVm) {
+            setError(
+              tr(
+                "VM {label} não respondeu. Ligue a VM no Colab ou clique na engrenagem para ajustar o endereço.",
+                { label: cfg.label || "Nuvem" },
+              ),
+            );
+            return;
+          }
+        }
+      }
+      // The saved address is missing or stale: read the address and token
+      // straight from the VM that is on, without restarting anything on it.
+      const res = await api<ColabBootResult>("colab.attachVm", {});
+      connectRemote(res.url, res.token, `Colab ${res.gpu.split(" ")[0]}`);
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setCloudBusy(false);
     }
@@ -644,17 +699,17 @@ export default function App() {
       return;
     setCloudBusy(true);
     try {
+      // The VM backs itself up and then releases itself; the Colab API is
+      // only the fallback, so it never cuts that backup short.
       await api("server.stopRemote");
+      if (hasDesktopShell()) disconnectRemote();
       if (colabState?.authenticated) {
-        await new Promise((r) => setTimeout(r, 2000));
-        await api<ColabState>("colab.stopVm", { sessionName: "codebit" })
+        await api<ColabState>("colab.stopVm", {
+          sessionName: "codebit",
+          selfStopping: true,
+        })
           .then(setColabState)
           .catch(() => {});
-      }
-      if (hasDesktopShell()) {
-        setTimeout(() => {
-          disconnectRemote();
-        }, 1200);
       }
     } catch (e) {
       setError((e as Error).message);

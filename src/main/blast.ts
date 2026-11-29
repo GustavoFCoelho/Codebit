@@ -727,11 +727,18 @@ export async function blastRadius(
     (s) => !within(cwd, s.path) && !temporary(s.path, cwd),
   );
   const parts: string[] = [];
-  if (sizes.length)
+  if (sizes.length) {
+    const scopeParts = [
+      ...(total.files > 0 ? [count(total.files, "arquivo", "arquivos")] : []),
+      ...(total.dirs > 0 ? [count(total.dirs, "pasta", "pastas")] : []),
+    ];
+    const itemsLabel = scopeParts.length
+      ? scopeParts.join(" e ")
+      : count(0, "arquivo", "arquivos");
     parts.push(
-      `${filtered ? "Pode apagar até " : "Apaga "}${count(total.files, "arquivo", "arquivos")} e ${count(total.dirs, "pasta", "pastas")} · ${formatBytes(total.bytes)}${total.partial ? " ou mais" : ""}`,
+      `${filtered ? "Pode apagar até " : "Apaga "}${itemsLabel} · ${formatBytes(total.bytes)}${total.partial ? " ou mais" : ""}`,
     );
-  else if (!git.length)
+  } else if (!git.length)
     parts.push(
       unknown.size
         ? "Não dá para medir o que o comando apaga"

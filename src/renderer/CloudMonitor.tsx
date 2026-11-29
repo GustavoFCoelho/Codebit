@@ -18,6 +18,7 @@ import {
   LoaderCircle,
   MemoryStick,
   Play,
+  Plug,
   Power,
   QrCode,
   RefreshCw,
@@ -202,7 +203,7 @@ export function CloudMonitor({
     colab?.config.tsHostname ?? "codebit-colab",
   );
   const [idleMinutes, setIdleMinutes] = useState(
-    String(colab?.config.idleMinutes ?? 25),
+    String(colab?.config.idleMinutes ?? 60),
   );
   const [branch, setBranch] = useState(colab?.config.branch ?? "main");
   const [rcloneConf, setRcloneConf] = useState("");
@@ -491,6 +492,25 @@ export function CloudMonitor({
     setBootResult(undefined);
     try {
       await flushPendingBootConfig();
+      // The phone or another PC may have started a VM since the last refresh:
+      // joining it avoids renting, and paying for, a second one.
+      const fresh = await api<ColabState>("colab.refresh").catch(
+        () => undefined,
+      );
+      if (fresh) onColabChange(fresh);
+      const running = fresh?.sessions[0];
+      if (
+        running &&
+        !window.confirm(
+          tr(
+            "Já existe uma VM {gpu} ligada na sua conta Google Colab. Deseja ligar OUTRA VM mesmo assim (Compute Units em dobro)? Cancele para conectar à que já está ligada.",
+            { gpu: running.hardware },
+          ),
+        )
+      ) {
+        await handleAttachVm(running.name, running.endpoint);
+        return;
+      }
       const res = await api<ColabBootResult>("colab.startVm", {
         gpu: selectedGpu,
         highMem,
@@ -563,6 +583,54 @@ export function CloudMonitor({
     }
   }
 
+  // Connects to a VM that is already on, whoever started it (this PC, the
+  // phone, another PC), without restarting anything on it.
+  async function handleAttachVm(sessionName = "codebit", endpoint?: string) {
+    setBusy(`attach-${endpoint || sessionName}`);
+    setFeedback(undefined);
+    setBootResult(undefined);
+    try {
+      const res = await api<ColabBootResult>("colab.attachVm", {
+        sessionName,
+        ...(endpoint ? { endpoint } : {}),
+      });
+      setBootResult(res);
+      if (desktop && res.url && res.token) {
+        connectRemote(res.url, res.token, `Colab ${res.gpu.split(" ")[0]}`);
+        onConnected();
+        setFeedback(
+          res.vmProtected === false
+            ? {
+                kind: "error",
+                text: tr(
+                  "Conectado à VM {gpu}, mas ela está sem proteção contra a ociosidade do Colab e pode ser recolhida em cerca de 20 minutos. Use Reiniciar serviço (manter VM).",
+                  { gpu: res.gpu },
+                ),
+              }
+            : {
+                kind: "ok",
+                text: tr(
+                  "Conectado à VM {gpu} que já estava ligada, sem reiniciar o serviço.",
+                  { gpu: res.gpu },
+                ),
+              },
+        );
+      } else {
+        setFeedback({
+          kind: "ok",
+          text: tr("VM {gpu} localizada! Abra o link direto da VM abaixo.", {
+            gpu: res.gpu,
+          }),
+        });
+      }
+      void loadTelemetry();
+    } catch (e) {
+      setFeedback({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleStopVm(sessionName = "codebit", endpoint?: string) {
     const displayName =
       sessionName === "?" ? endpoint || "Colab" : sessionName;
@@ -584,19 +652,24 @@ export function CloudMonitor({
       sessionName === "?" ||
       (colab?.sessions.length ?? 0) <= 1;
     try {
+      // The VM backs itself up and releases itself; the Colab API is only the
+      // fallback, so it never cuts that backup short.
+      let selfStopping = false;
       if (remoteActive && remoteInfo?.canStopRemote && shouldDisconnectRemote) {
-        await api("server.stopRemote").catch(() => {});
-        await new Promise((r) => setTimeout(r, 2500));
+        selfStopping = await api("server.stopRemote")
+          .then(() => true)
+          .catch(() => false);
       }
-      const st = await api<ColabState>("colab.stopVm", {
-        sessionName,
-        ...(endpoint ? { endpoint } : {}),
-      });
-      onColabChange(st);
       if (desktop && remoteActive && shouldDisconnectRemote) {
         disconnectRemote();
         onConnected();
       }
+      const st = await api<ColabState>("colab.stopVm", {
+        sessionName,
+        ...(endpoint ? { endpoint } : {}),
+        ...(selfStopping ? { selfStopping: true } : {}),
+      });
+      onColabChange(st);
       setFeedback({
         kind: "ok",
         text: tr("VM '{name}' encerrada no Google Colab.", {
@@ -1204,9 +1277,38 @@ export function CloudMonitor({
               </div>
 
               <div className="cm-vm-buttons">
+                {!remoteActive && colab.sessions.length > 0 && (
+                  <button
+                    type="button"
+                    className="primary cm-boot-btn"
+                    disabled={colab.booting || busy !== null}
+                    title={tr(
+                      "Entra na VM que já está ligada (por este PC, pelo celular ou por outro PC) sem reiniciar nada nela",
+                    )}
+                    onClick={() =>
+                      void handleAttachVm(
+                        colab.sessions[0]?.name || "codebit",
+                        colab.sessions[0]?.endpoint,
+                      )
+                    }
+                  >
+                    {busy?.startsWith("attach-") ? (
+                      <LoaderCircle size={16} className="spin" />
+                    ) : (
+                      <Plug size={16} />
+                    )}
+                    {tr("Conectar à VM ativa ({gpu})", {
+                      gpu: colab.sessions[0]?.hardware || "Colab",
+                    })}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="primary cm-boot-btn"
+                  className={
+                    !remoteActive && colab.sessions.length > 0
+                      ? "quiet"
+                      : "primary cm-boot-btn"
+                  }
                   disabled={colab.booting || busy === "start-vm"}
                   onClick={() => void handleStartVm()}
                 >
@@ -1302,6 +1404,21 @@ export function CloudMonitor({
                       <span className="cm-muted">{s.shape}</span>
                       <code className="cm-endpoint">{s.endpoint}</code>
                     </div>
+                    {!remoteActive && (
+                      <button
+                        type="button"
+                        className="quiet compact"
+                        disabled={colab.booting || busy !== null}
+                        onClick={() => void handleAttachVm(s.name, s.endpoint)}
+                      >
+                        {busy === `attach-${s.endpoint}` ? (
+                          <LoaderCircle size={13} className="spin" />
+                        ) : (
+                          <Plug size={13} />
+                        )}
+                        {tr("Conectar")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="quiet compact danger-text"
@@ -1383,7 +1500,9 @@ export function CloudMonitor({
                       />
                     </label>
                     <label className="cm-field">
-                      <span>{tr("Auto-stop ociosidade (min, 0 = desliga)")}</span>
+                      <span>
+                        {tr("Auto-stop sem agente atuando (min, 0 = nunca)")}
+                      </span>
                       <input
                         type="number"
                         min={0}
@@ -1832,6 +1951,54 @@ export function CloudMonitor({
                 {telemetry.toolchainDetail && (
                   <p className="cm-muted-note">{telemetry.toolchainDetail}</p>
                 )}
+              </div>
+            )}
+
+            {/* Protection against Colab reclaiming the VM as idle */}
+            {telemetry.vmProtection && (
+              <div className="cm-metric-box cm-toolchain-box">
+                <div className="cm-metric-top">
+                  <span>
+                    <ShieldCheck size={14} />{" "}
+                    {tr("Proteção contra a ociosidade do Colab")}
+                  </span>
+                  <span
+                    className={`badge ${telemetry.vmProtection.state === "protegida" ? "success" : "danger"}`}
+                  >
+                    {telemetry.vmProtection.state === "protegida"
+                      ? tr("Ativa ({cells}/{wanted})", {
+                          cells: telemetry.vmProtection.cells,
+                          wanted: telemetry.vmProtection.cellsWanted,
+                        })
+                      : tr("VM desprotegida")}
+                  </span>
+                </div>
+                {telemetry.vmProtection.state !== "protegida" && (
+                  <p className="cm-muted-note">
+                    {tr(
+                      "Sem a proteção o Colab recolhe a VM cerca de 20 minutos depois, mesmo com agentes trabalhando. Use Conectar à VM ativa ou Reiniciar serviço (manter VM) para rearmar.",
+                    )}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* VM lifecycle diary: why a VM stayed up or went away */}
+            {telemetry.vmJournal && telemetry.vmJournal.length > 0 && (
+              <div className="cm-metric-box cm-toolchain-box">
+                <div className="cm-metric-top">
+                  <span>
+                    <Activity size={14} /> {tr("Diário da VM (ciclo de vida)")}
+                  </span>
+                </div>
+                <pre className="cm-log">
+                  {telemetry.vmJournal.slice(-14).join("\n")}
+                </pre>
+                <p className="cm-muted-note">
+                  {tr(
+                    "Batidas a cada 5 min, reinícios e o motivo de cada desligamento. A linha sessao-anterior-sem-desligamento indica que a VM anterior foi recolhida pelo Colab, não desligada pelo Codebit.",
+                  )}
+                </p>
               </div>
             )}
           </div>

@@ -13,6 +13,22 @@ import type {
 } from "../shared/types";
 import { defaultGuidelines } from "../shared/types";
 import type { ReviewRun } from "../shared/reviewer";
+const NOT_FOUND_MESSAGES: Record<string, string> = {
+  task: "Tarefa não encontrada.",
+  project: "Projeto não encontrado.",
+  prompt: "Prompt salvo não encontrado.",
+  artifact: "Artefato não encontrado.",
+  attachment: "Anexo não encontrado.",
+  skill: "Skill não encontrada.",
+  "managed-skill": "Skill não encontrada.",
+  "user-secret": "Secret não encontrado.",
+  "studio-channel": "Canal não encontrado.",
+  "studio-series": "Série não encontrada.",
+  "studio-episode": "Episódio não encontrado.",
+  "studio-account": "Conta do Estúdio não encontrada.",
+  "studio-radar": "Item de Radar não encontrado.",
+};
+
 export class Store {
   db: DatabaseSync;
   // This run of the app: the revisions below restart with it.
@@ -28,7 +44,7 @@ export class Store {
     mkdirSync(root, { recursive: true });
     this.db = new DatabaseSync(join(root, "codebit.sqlite"));
     this.db.exec(
-      "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL, PRIMARY KEY(kind,id)); PRAGMA user_version=1;" +
+      "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL, PRIMARY KEY(kind,id)); PRAGMA user_version=1;" +
         // Chat reads run on every streamed update; look entries up by task.
         "CREATE INDEX IF NOT EXISTS records_task ON records(kind, json_extract(data, '$.taskId'));",
     );
@@ -39,6 +55,18 @@ export class Store {
         delete t.background;
         this.put("task", t);
       }
+    // Any pending approval/question from an earlier process died with its CLI session;
+    // mark them resolved so crashed tasks never remain stuck with dead request cards.
+    const staleRequests = (
+      this.db
+        .prepare(
+          "SELECT data FROM records WHERE kind='entry' AND json_extract(data, '$.kind')='request' AND json_extract(data, '$.resolved') IS NOT 1",
+        )
+        .all() as { data: string }[]
+    ).map((r) => JSON.parse(r.data) as Entry);
+    for (const req of staleRequests) {
+      this.put("entry", { ...req, resolved: true });
+    }
     this.retireDelegation();
     for (const review of this.all<ReviewRun>("review")) {
       if (review.status !== "running") continue;
@@ -121,7 +149,8 @@ export class Store {
     const row = this.db
       .prepare("SELECT data FROM records WHERE kind=? AND id=?")
       .get(kind, id) as { data: string } | undefined;
-    if (!row) throw new Error("Registro não encontrado.");
+    if (!row)
+      throw new Error(NOT_FOUND_MESSAGES[kind] ?? "Registro não encontrado.");
     return JSON.parse(row.data);
   }
   put<T extends { id: string }>(kind: string, value: T): T {
@@ -203,6 +232,13 @@ export class Store {
   }
   artifacts(taskId: string): Artifact[] {
     return this.byTask("artifact", taskId);
+  }
+  attachments(taskId: string): { id: string; taskId: string; path: string }[] {
+    return this.byTask("attachment", taskId);
+  }
+  forgetTask(taskId: string) {
+    this.changed.delete(taskId);
+    this.resets.delete(taskId);
   }
   settings(): Settings {
     const defaults: Settings = {

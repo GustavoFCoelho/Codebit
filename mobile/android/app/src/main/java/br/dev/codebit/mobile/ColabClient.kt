@@ -39,7 +39,9 @@ data class ColabAssignment(
     val accelerator: String,
     val machineShape: String,
     val proxyUrl: String,
-    val proxyToken: String
+    val proxyToken: String,
+    // O token do proxy vale ~1 h e só para esta VM (não dá acesso à conta Google).
+    val proxyExpiresAtMs: Long = System.currentTimeMillis() + 55 * 60_000L
 )
 
 data class MobileBootResult(
@@ -47,7 +49,9 @@ data class MobileBootResult(
     val dnsUrl: String?,
     val token: String,
     val gpu: String,
-    val endpoint: String
+    val endpoint: String,
+    // Ao conectar numa VM já ligada: se ela está protegida contra a ociosidade do Colab.
+    val vmProtected: Boolean? = null
 )
 
 class ColabClient(private val store: ColabStore) {
@@ -365,11 +369,60 @@ class ColabClient(private val store: ColabStore) {
                     accelerator = a.optString("accelerator", "NONE").let { if (it == "NONE") "CPU" else it },
                     machineShape = if (shapeInt == 1) "High-RAM" else "Standard",
                     proxyUrl = proxy.optString("url"),
-                    proxyToken = proxy.optString("token")
+                    proxyToken = proxy.optString("token"),
+                    proxyExpiresAtMs = proxyExpiry(proxy)
                 )
             )
         }
         return out
+    }
+
+    private fun proxyExpiry(proxy: JSONObject): Long =
+        System.currentTimeMillis() + proxy.optLong("tokenExpiresInSeconds", 3600L) * 1000L
+
+    // Linhas Python que deixam na VM o que o keeper dela precisa para ficar conectado aos
+    // próprios kernels pelo túnel do Colab — a única coisa que impede o Colab de recolher a VM
+    // por ociosidade ~20 min depois que o último cliente do túnel sai:
+    //  - /tmp/codebit-colab-proxy.json: endereço e token do proxy desta VM (vale 1 h, só nela);
+    //  - /run/codebit-colab-keepalive.json (só root): a credencial OAuth da conta Colab, usada
+    //    apenas para pedir ao Colab um token de proxy novo quando o atual vence e nenhum
+    //    Codebit está conectado.
+    private fun proxyFilePython(assignment: ColabAssignment?): String {
+        if (assignment == null || assignment.proxyUrl.isBlank() || assignment.proxyToken.isBlank()) {
+            return ""
+        }
+        val files = mutableListOf<Pair<String, JSONObject>>()
+        files.add(
+            "/tmp/codebit-colab-proxy.json" to JSONObject()
+                .put("url", assignment.proxyUrl)
+                .put("token", assignment.proxyToken)
+                .put("expiresAtMs", assignment.proxyExpiresAtMs)
+        )
+        try {
+            ensureAccessToken()
+        } catch (_: Exception) {
+        }
+        val tokens = store.loadTokens()
+        if (tokens != null && tokens.refreshToken.isNotBlank()) {
+            files.add(
+                "/run/codebit-colab-keepalive.json" to JSONObject()
+                    .put("endpoint", assignment.endpoint)
+                    .put("accessToken", tokens.accessToken)
+                    .put("refreshToken", tokens.refreshToken)
+                    .put("expiresAtMs", tokens.expiresAtMs)
+                    .put("clientId", BuildConfig.COLAB_OAUTH_CLIENT_ID)
+                    .put("clientSecret", BuildConfig.COLAB_OAUTH_CLIENT_SECRET)
+            )
+        }
+        val lines = mutableListOf("import base64 as _cb_b64, os as _cb_os")
+        for ((file, json) in files) {
+            val encoded = Base64.encodeToString(json.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            lines.add("_cb_fd = _cb_os.open('$file', _cb_os.O_WRONLY | _cb_os.O_CREAT | _cb_os.O_TRUNC, 0o600)")
+            lines.add("with _cb_os.fdopen(_cb_fd, 'wb') as _cb_f:")
+            lines.add("    _cb_f.write(_cb_b64.b64decode('$encoded'))")
+        }
+        lines.add("")
+        return lines.joinToString("\n")
     }
 
     private fun nbh(): String {
@@ -403,7 +456,8 @@ class ColabClient(private val store: ColabStore) {
                 accelerator = getJson.optString("accelerator", gpu).let { if (it == "NONE" || it.isBlank()) gpu else it },
                 machineShape = if (highMem) "High-RAM" else "Standard",
                 proxyUrl = proxy.getString("url"),
-                proxyToken = proxy.getString("token")
+                proxyToken = proxy.getString("token"),
+                proxyExpiresAtMs = proxyExpiry(proxy)
             )
         }
         val xsrf = getJson.optString("token")
@@ -430,7 +484,8 @@ class ColabClient(private val store: ColabStore) {
             accelerator = postJson.optString("accelerator", gpu).let { if (it == "NONE" || it.isBlank()) gpu else it },
             machineShape = if (highMem) "High-RAM" else "Standard",
             proxyUrl = proxy.getString("url"),
-            proxyToken = proxy.getString("token")
+            proxyToken = proxy.getString("token"),
+            proxyExpiresAtMs = proxyExpiry(proxy)
         )
     }
 
@@ -491,7 +546,10 @@ class ColabClient(private val store: ColabStore) {
                                 val k = arr.getJSONObject(i)
                                 val state = k.optString("execution_state", "")
                                 val id = k.optString("id", "")
-                                if (id.isNotBlank() && state != "dead") {
+                                // Só reaproveita kernel livre. Um kernel ocupado (como o do keeper,
+                                // que mantém a VM viva com execução contínua) deixaria o comando
+                                // parado na fila; sem nenhum livre, cria-se um novo logo abaixo.
+                                if (id.isNotBlank() && (state == "idle" || state == "starting")) {
                                     found = id
                                     break
                                 }
@@ -794,25 +852,8 @@ class ColabClient(private val store: ColabStore) {
         return text.trim()
     }
 
-    private fun buildBootstrapPython(cfg: ColabBootConfig, endpoint: String = ""): String {
-        if (endpoint.isNotBlank()) {
-            try {
-                ensureAccessToken()
-            } catch (_: Exception) {
-            }
-        }
-        val tokens = store.loadTokens()
-        val keepaliveJson = if (endpoint.isNotBlank() && tokens != null && tokens.accessToken.isNotBlank()) {
-            JSONObject()
-                .put("endpoint", endpoint)
-                .put("accessToken", tokens.accessToken)
-                .put("refreshToken", tokens.refreshToken)
-                .put("expiresAtMs", tokens.expiresAtMs)
-                .put("clientId", BuildConfig.COLAB_OAUTH_CLIENT_ID)
-                .put("clientSecret", BuildConfig.COLAB_OAUTH_CLIENT_SECRET)
-        } else {
-            null
-        }
+    private fun buildBootstrapPython(cfg: ColabBootConfig, assignment: ColabAssignment): String {
+        val proxyLines = proxyFilePython(assignment)
         val jsonObj = JSONObject()
             .put("repo", cfg.repo)
             .put("branch", cfg.branch)
@@ -822,32 +863,12 @@ class ColabClient(private val store: ColabStore) {
             .put("tsAuthKey", cfg.tsAuthKey)
             .put("githubToken", cfg.githubToken)
             .put("rcloneConf", normalizeRcloneConf(cfg.rcloneConf))
-        if (keepaliveJson != null) {
-            jsonObj.put("colabKeepalive", keepaliveJson)
-        }
         val payload = Base64.encodeToString(jsonObj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
-        return """
+        return proxyLines + """
 import base64, json, os, re, shutil, subprocess, time
 
 cfg = json.loads(base64.b64decode("$payload").decode("utf-8"))
-
-ka = cfg.get("colabKeepalive")
-if isinstance(ka, dict) and ka.get("endpoint") and ka.get("accessToken"):
-    ka_path = "/run/codebit-colab-keepalive.json"
-    ka_fd = os.open(ka_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(ka_fd, "w", encoding="utf-8") as kf:
-            json.dump(ka, kf)
-    except Exception:
-        try:
-            os.close(ka_fd)
-        except OSError:
-            pass
-    try:
-        os.chmod(ka_path, 0o600)
-    except OSError:
-        pass
 
 def run_stream(cmd, env=None):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
@@ -920,6 +941,7 @@ env["CODEBIT_REPO"] = cfg["repo"]
 env["CODEBIT_BRANCH"] = cfg["branch"]
 env["CODEBIT_TS_HOSTNAME"] = cfg["tsHostname"]
 env["CODEBIT_IDLE_MINUTES"] = cfg["idleMinutes"]
+env["CODEBIT_IDLE_POLICY"] = "${ColabStore.IDLE_POLICY}"
 env["CODEBIT_DRIVE_CACHE"] = "1"
 env["CODEBIT_TOOLCHAIN_BG"] = "1"
 if cfg.get("vaultPassphrase"):
@@ -1171,7 +1193,7 @@ else:
         var bootDoneStatus: String? = null
         var activeKernelId = ""
 
-        val bootScript = buildBootstrapPython(cfg, liveAssignment.endpoint)
+        val bootScript = buildBootstrapPython(cfg, liveAssignment)
         val launchScript = buildDetachedLaunchPython(bootScript)
 
         // Phase 1: launch detached bootstrap runner so mid-boot WebSocket drops never kill bootstrap.sh.
@@ -1285,18 +1307,145 @@ else:
         )
     }
 
+    private fun buildAttachPython(tsHostname: String, assignment: ColabAssignment): String {
+        val host = JSONObject.quote(tsHostname)
+        // Um token novo permite ao keeper da VM rearmar o que tiver perdido.
+        return proxyFilePython(assignment) + """
+import json, os, subprocess, time, urllib.request
+
+port = os.environ.get("CODEBIT_SERVER_PORT", "4789")
+health = "down"
+try:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=6) as resp:
+        if 200 <= resp.status < 300:
+            health = "ok"
+except Exception:
+    pass
+print(f"CODEBIT_ATTACH_HEALTH={health}", flush=True)
+
+def sh(cmd):
+    try:
+        return subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        return ""
+
+ts_ip = sh("tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1")
+gpu_name = sh("nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1") or "CPU"
+token = ""
+try:
+    with open("/tmp/codebit-data/server.token", "r", encoding="utf-8") as f:
+        token = f.read().strip()
+except OSError:
+    pass
+print(f"CODEBIT_READY_GPU={gpu_name}", flush=True)
+if ts_ip:
+    print(f"CODEBIT_READY_URL=http://{ts_ip}:{port}", flush=True)
+print("CODEBIT_READY_DNS=http://" + $host + f":{port}", flush=True)
+if token:
+    print(f"CODEBIT_READY_TOKEN={token}", flush=True)
+
+protection = "desconhecida"
+for _ in range(15):
+    try:
+        with open("/tmp/codebit-keeper.status", "r", encoding="utf-8") as f:
+            st = json.load(f)
+        fresh = time.time() - float(st.get("updatedAt") or 0) < 180
+        protection = f"{st.get('state', 'desconhecida')}:{st.get('cells', 0)}/{st.get('cellsWanted', 0)}" if fresh else "keeper-parado"
+        if st.get("state") != "desprotegida" or not fresh:
+            break
+    except Exception:
+        protection = "sem-keeper"
+        break
+    time.sleep(2)
+print(f"CODEBIT_VM_PROTECTION={protection}", flush=True)
+        """.trimIndent()
+    }
+
+    // Entra numa VM que já está ligada (pelo PC, por este celular ou por outro aparelho)
+    // lendo o endereço e o token direto dela, sem reiniciar nada: agentes em execução seguem.
+    fun attachToAssignment(
+        assignment: ColabAssignment,
+        onLog: (String) -> Unit
+    ): MobileBootResult {
+        val fresh = refreshAssignment(assignment)
+        val cfg = store.loadConfig()
+        onLog("[codebit] Conectando à VM ativa (${fresh.accelerator} · ${fresh.endpoint}) sem reiniciar o serviço…")
+        var readyUrl = ""
+        var readyDns = ""
+        var readyToken = ""
+        var readyGpu = fresh.accelerator
+        var health = ""
+        var protection = ""
+        executePython(
+            fresh.proxyUrl,
+            fresh.proxyToken,
+            buildAttachPython(cfg.tsHostname, fresh),
+            timeoutMinutes = 3
+        ) { line ->
+            when {
+                line.startsWith("CODEBIT_VM_PROTECTION=") -> {
+                    protection = line.removePrefix("CODEBIT_VM_PROTECTION=").trim()
+                }
+                line.startsWith("CODEBIT_ATTACH_HEALTH=") -> {
+                    health = line.removePrefix("CODEBIT_ATTACH_HEALTH=").trim()
+                }
+                line.startsWith("CODEBIT_READY_URL=") -> {
+                    readyUrl = line.removePrefix("CODEBIT_READY_URL=").trim()
+                }
+                line.startsWith("CODEBIT_READY_DNS=") -> {
+                    readyDns = line.removePrefix("CODEBIT_READY_DNS=").trim()
+                }
+                line.startsWith("CODEBIT_READY_TOKEN=") -> {
+                    readyToken = line.removePrefix("CODEBIT_READY_TOKEN=").trim()
+                }
+                line.startsWith("CODEBIT_READY_GPU=") -> {
+                    readyGpu = line.removePrefix("CODEBIT_READY_GPU=").trim().ifBlank { fresh.accelerator }
+                }
+                else -> onLog(line)
+            }
+        }
+        val finalUrl = readyUrl.ifBlank { readyDns }
+        if (health != "ok" || finalUrl.isBlank() || readyToken.isBlank()) {
+            throw IllegalStateException(
+                "A VM está ligada, mas o Codebit não está respondendo nela. Toque em Reiniciar serviço."
+            )
+        }
+        val vmProtected = protection.startsWith("protegida")
+        onLog(
+            if (vmProtected) {
+                "[codebit] Proteção contra a ociosidade do Colab ativa (${protection.substringAfter(':', "ok")} vigílias conectadas)."
+            } else {
+                "[aviso] VM sem proteção contra a ociosidade do Colab (${protection.ifBlank { "sem resposta" }}): ela pode ser recolhida em ~20 min. Use Reiniciar serviço."
+            }
+        )
+        return MobileBootResult(
+            url = finalUrl,
+            dnsUrl = readyDns.ifBlank { null },
+            token = readyToken,
+            gpu = readyGpu,
+            endpoint = fresh.endpoint,
+            vmProtected = vmProtected
+        )
+    }
+
     fun stopAssignmentGracefully(assignment: ColabAssignment, onLog: (String) -> Unit) {
         val fresh = refreshAssignment(assignment)
         onLog("[codebit] Salvando backup no Google Drive (stop.sh)…")
         try {
+            // A saída é transmitida linha a linha: o backup pode levar alguns minutos e o
+            // runtime só é liberado depois que ele termina.
             val stopCode = """
 import os, subprocess
-if os.path.exists('/content/codebit/cloud/colab/stop.sh'):
+script = '/content/codebit/cloud/colab/stop.sh'
+if os.path.exists(script):
     env = os.environ.copy()
     env['CODEBIT_SKIP_UNASSIGN'] = '1'
-    subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], env=env, check=False)
+    p = subprocess.Popen(['bash', script, 'cliente'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    for line in p.stdout:
+        print(line, end='', flush=True)
+    p.wait()
 """.trimIndent()
-            executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 2) {
+            executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 8) {
                 onLog(it)
             }
         } catch (_: Exception) {

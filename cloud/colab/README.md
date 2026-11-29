@@ -148,12 +148,25 @@ Pronto! Nos próximos dias, o `bootstrap.sh` vai restaurar automaticamente `~/.c
 
 ## Parte 7 — Manter rodando e Desligar sem desperdiçar Compute Units
 
-1. No notebook do Colab, execute a **Célula 4** (Monitor ativo). Ela fica vigiando `/tmp/codebit-stop-requested`.
-2. Durante o uso:
-   - O `watchdog.sh` faz backup atômico de `codebit.sqlite` para o Google Drive **a cada 5 minutos**.
-   - Se ficar **25 minutos sem nenhuma tarefa rodando** (configurável em `CODEBIT_IDLE_MINUTES`), ele aciona `stop.sh` sozinho e a Célula 4 executa `runtime.unassign()` para zerar o consumo de CUs.
-3. Quando terminar seu trabalho manualmente:
+A VM se mantém ligada sozinha: não depende de notebook aberto, do Codebit Desktop nem do celular (conectados, desconectados ou com a tela bloqueada).
+
+1. **Quem mantém a VM viva — `keeper.py`.** O Colab recolhe uma VM com GPU cerca de 21 minutos depois que o último cliente desconecta de um kernel **pelo túnel do Colab** (o proxy de runtime). Medido em T4 (nov/2026), nada disto evita a recolha: usar o Codebit pelo Tailscale; o antigo ping `/tun/m/<endpoint>/keep-alive/` (responde `200` e não conta); um kernel em execução iniciada por conexão local, de dentro da VM; uma execução longa iniciada pelo túnel com o cliente já desconectado. O que mantém a VM é um cliente **conectado** a um kernel pelo túnel, como o `colab exec` enquanto roda. Por isso:
+   - O `keeper.py` é esse cliente, rodando dentro da própria VM: mantém duas conexões WebSocket abertas pelo túnel (**vigílias**), cada uma com um kernel dedicado em execução contínua. Uma já basta; a outra é reserva.
+   - Para conectar ele usa o **token do proxy de runtime da VM** (`/tmp/codebit-colab-proxy.json`), que vale 1 h e só para aquela VM. Quem liga a VM ou se conecta a ela entrega um novo. Uma vigília já conectada continua segurando a VM depois que o token vence (medido em uma T4: 25 min além do vencimento, sem queda); o token só é necessário para reconectar.
+   - Para reabrir uma vigília depois que esse token vence, sem nenhum cliente por perto, ele pede outro ao Colab com a **credencial OAuth da conta Colab** que o cliente deixa em `/run/codebit-colab-keepalive.json` (só root lê; apagada no desligamento). É o único uso dela na VM.
+   - O estado aparece em **Nuvem & VM → Proteção contra a ociosidade do Colab** e no diário (`vm-desprotegida` / `vm-protegida`). Ao se conectar a uma VM desprotegida, o Desktop e o celular entregam um token novo automaticamente.
+2. **Quem decide desligar — `watchdog.py`** (iniciado pelo `watchdog.sh`):
+   - Faz backup atômico de `codebit.sqlite` para o Google Drive **a cada 5 minutos**.
+   - Desliga a VM somente depois de **60 minutos sem nenhum agente atuando** (`CODEBIT_IDLE_MINUTES`; `0` desativa). Conta como atuação: turno em execução, fila, trabalho em segundo plano, conversa rápida e geração de imagem. **Não** conta: Desktop/celular conectados, nem tarefa parada aguardando sua resposta.
+   - Reergue o `keeper.py` e o `codebit-server` se algum deles cair (o `keeper.py` faz o mesmo com o watchdog).
+3. **Desligamento — `stop.sh [idle|usuario|cliente]`:** encerra o servidor, faz o backup final no Drive e só então libera a VM pelo mesmo serviço local usado por `google.colab.runtime.unassign()`. Por último encerra o `keeper.py`: se a liberação falhar, a VM fica ociosa e o próprio Colab a recolhe, sem ficar presa consumindo CUs.
+4. **Diário — `/tmp/codebit-vm-journal.log`** (copiado para `CodebitCloud/data/vm-journal.log` a cada sync): registra boot, batidas a cada 5 min, reinícios e o motivo de cada desligamento. No boot seguinte, a linha `sessao-anterior-sem-desligamento` indica que a VM anterior não foi desligada pelo Codebit (foi recolhida pelo Colab: limite máximo de horas da VM, falta de créditos ou indisponibilidade).
+5. Quando terminar seu trabalho manualmente:
    - Basta clicar no badge verde **Nuvem** no topo do **Codebit Desktop** → **Desligar VM (`stop.sh`)** — ele salva tudo no Drive e desliga o Colab automaticamente!
+
+> O Colab ainda impõe um tempo máximo de vida por VM (da ordem de 12–24 h conforme o plano). Esse limite não é contornável; o diário mostra quando foi ele que encerrou a VM.
+
+No notebook manual, a **Célula 1** continua vigiando `/tmp/codebit-stop-requested` e chama `runtime.unassign()` — redundante com o `stop.sh`, sem conflito.
 
 ---
 

@@ -10,6 +10,7 @@ import { codebitInstructions, mcpFor } from "../src/main/extensions";
 import {
   executeOrchestratorTool,
   MAX_ORCHESTRATOR_CONCURRENT,
+  orchestratorPromptNotes,
   readChildSession,
   validateOrchestratorCall,
   type OrchestratorHost,
@@ -24,7 +25,9 @@ afterEach(async () => {
 
 async function tempDir() {
   const dir = await mkdtemp(join(resolve(tmpdir()), "codebit-orch-"));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  cleanups.push(() =>
+    rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 }),
+  );
   return dir;
 }
 
@@ -362,5 +365,72 @@ describe("Modo Orquestrador (Fase 1)", () => {
       args: { taskId: "child-1" },
     });
     expect(JSON.parse(stopRes.content[0].text).status).toBe("interrupted");
+  });
+
+  it("sub-sessão crítica em modo plan não trava em ExitPlanMode e bloqueia EnterPlanMode no Claude", async () => {
+    const { rt, bridge, store, project } = await setupRuntime();
+    const parent = await rt.createTask({
+      projectId: project.id,
+      title: "Orquestrador",
+      agent: "claude",
+      mode: "bypass",
+      orchestrator: true,
+    });
+
+    const cfg = bridge.config(parent.id, "orchestrator");
+    const call = async (tool: string, args: any = {}) => {
+      const res = await postBridge(
+        cfg.env.CODEBIT_TOOL_URL,
+        cfg.env.CODEBIT_TOOL_TOKEN,
+        JSON.stringify({ tool, args }),
+        15_000,
+      );
+      expect(res.ok, res.data?.error).toBe(true);
+      return JSON.parse(res.data.content[0].text);
+    };
+
+    // 1. Sub-sessão crítica em modo "plan" que dispara ExitPlanMode deve receber
+    // recusa automática, responder em texto e concluir sem aprovação humana.
+    const critic = await call("session_spawn", {
+      title: "Crítico",
+      role: "Crítico",
+      agent: "claude",
+      mode: "plan",
+      prompt: "Revise o trabalho EXITPLAN",
+    });
+
+    const waited = await call("session_wait", {
+      taskIds: [critic.taskId],
+      mode: "all",
+      timeoutSec: 15,
+    });
+    expect(waited.done).toBe(true);
+    expect(waited.reason).toBe("all-finished");
+    expect(waited.sessions[0].status).toBe("idle");
+    expect(waited.sessions[0].waitingApproval).toBeUndefined();
+    expect(store.openRequests(critic.taskId)).toHaveLength(0);
+    expect(rt.task(critic.taskId).plan).toBeUndefined();
+
+    const read = await call("session_read", { taskId: critic.taskId });
+    expect(read.reply).toContain("sub-sessão autônoma");
+
+    // 2. Sub-sessão do Claude recebe EnterPlanMode e ExitPlanMode em --disallowedTools.
+    const worker = await call("session_spawn", {
+      title: "Worker Claude",
+      agent: "claude",
+      prompt: "DISALLOWED",
+    });
+    const waitedWorker = await call("session_wait", {
+      taskIds: [worker.taskId],
+      mode: "all",
+      timeoutSec: 15,
+    });
+    expect(waitedWorker.done).toBe(true);
+    const readWorker = await call("session_read", { taskId: worker.taskId });
+    const disallowed = JSON.parse(readWorker.reply);
+    expect(disallowed).toEqual(["Agent", "Task", "EnterPlanMode", "ExitPlanMode"]);
+
+    // 3. Notas do orquestrador orientam a manter sub-sessões autônomas.
+    expect(orchestratorPromptNotes(rt.agents)).toContain("sem intervenção humana");
   });
 });

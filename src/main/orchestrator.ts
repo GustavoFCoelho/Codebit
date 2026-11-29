@@ -61,7 +61,7 @@ export const orchestratorTools = [
           type: "string",
           enum: ["plan", "execute", "bypass"],
           description:
-            "Modo de permissão da sub-sessão. Se omitido, herda o modo da conversa orquestradora.",
+            "Modo de permissão da sub-sessão. Se omitido, herda o modo da conversa orquestradora. Use 'plan' apenas para revisão estritamente somente leitura (sem edição e sem comandos de escrita); se o subagente precisar rodar comandos sem interromper o usuário, herde o modo do orquestrador.",
         },
         prompt: {
           type: "string",
@@ -301,6 +301,7 @@ export function orchestratorPromptNotes(agents: AgentInfo[]) {
     "Modo Orquestrador ativo nesta conversa (MCP codebit_orchestrator):",
     `- Agentes instalados disponíveis para sub-sessões: ${list}.`,
     "- Use session_spawn / session_send / session_wait / session_read / session_status / session_stop para delegar trabalho a sub-sessões reais na barra lateral do Codebit em vez de executar CLIs de agentes via terminal.",
+    "- Sub-sessões devem rodar de forma autônoma, sem intervenção humana: nunca instrua subagentes (inclusive críticos/revisores) a entrarem em modo de planejamento ou pedirem aprovação de plano — oriente-os a devolver a análise/parecer diretamente em texto. Prefira omitir 'mode' para herdar o modo desta conversa, usando mode: 'plan' apenas quando precisar garantir estritamente somente leitura.",
     "- Evite editar os mesmos arquivos em paralelo (use worktree: true em projetos Git ou separe por pasta/arquivo). Limite de até " +
       MAX_ORCHESTRATOR_CONCURRENT +
       " sub-sessões ativas simultâneas.",

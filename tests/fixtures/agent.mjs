@@ -1598,6 +1598,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           ),
         });
       }
+      if (text.includes("DISALLOWED")) {
+        const at = process.argv.indexOf("--disallowedTools");
+        const tools = [];
+        if (at >= 0) {
+          for (let i = at + 1; i < process.argv.length; i++) {
+            if (process.argv[i].startsWith("--")) break;
+            tools.push(process.argv[i]);
+          }
+        }
+        responseText = JSON.stringify(tools);
+      }
       if (text.includes("BACKGROUND") || text.includes("BGWAIT")) {
         out({
           type: "system",

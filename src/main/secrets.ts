@@ -64,7 +64,7 @@ export class SecretVault {
     if (input.id && !current) throw new Error("Secret não encontrado.");
     if (this.list().some((s) => s.name === name && s.id !== input.id))
       throw new Error(`Já existe um secret chamado ${name}.`);
-    const value = input.value ?? "";
+    const value = (input.value ?? "").trim();
     if (!current && !value) throw new Error("Informe o valor do secret.");
     const now = new Date().toISOString();
     const secret: UserSecret = {
@@ -128,9 +128,17 @@ export class SecretVault {
   // shows. Short values would mask ordinary words, so they are left alone.
   redact(text: string) {
     if (!text) return text;
-    for (const [name, value] of Object.entries(this.env()))
-      if (value.length >= 6 && text.includes(value))
-        text = text.split(value).join(`[secret ${name}]`);
+    const needles: { name: string; needle: string }[] = [];
+    for (const [name, value] of Object.entries(this.env())) {
+      if (value.length >= 6) needles.push({ name, needle: value });
+      const trimmed = value.trim();
+      if (trimmed.length >= 6 && trimmed !== value)
+        needles.push({ name, needle: trimmed });
+    }
+    needles.sort((a, b) => b.needle.length - a.needle.length);
+    for (const { name, needle } of needles)
+      if (text.includes(needle))
+        text = text.split(needle).join(`[secret ${name}]`);
     return text;
   }
 }

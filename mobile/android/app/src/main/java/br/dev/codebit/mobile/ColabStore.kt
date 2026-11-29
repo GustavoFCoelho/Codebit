@@ -19,7 +19,7 @@ data class ColabBootConfig(
     val repo: String = "https://github.com/GustavoFCoelho/Codebit.git",
     val branch: String = "main",
     val tsHostname: String = "codebit-colab",
-    val idleMinutes: Int = 25,
+    val idleMinutes: Int = ColabStore.DEFAULT_IDLE_MINUTES,
     val tsAuthKey: String = "",
     val vaultPassphrase: String = "",
     val githubToken: String = "",
@@ -73,12 +73,24 @@ class ColabStore(context: Context) {
                 ?: "https://github.com/GustavoFCoelho/Codebit.git",
             branch = prefs.getString("branch", "main") ?: "main",
             tsHostname = prefs.getString("ts_hostname", "codebit-colab") ?: "codebit-colab",
-            idleMinutes = prefs.getInt("idle_minutes", 25),
+            idleMinutes = loadIdleMinutes(),
             tsAuthKey = prefs.getString("ts_auth_key", "") ?: "",
             vaultPassphrase = prefs.getString("vault_passphrase", "") ?: "",
             githubToken = prefs.getString("github_token", "") ?: "",
             rcloneConf = prefs.getString("rclone_conf", "") ?: ""
         )
+    }
+
+    // Política de ociosidade 2: a VM só desliga após 1 hora sem agente atuando. O valor
+    // guardado pela política anterior era o antigo padrão de 25 min, que ninguém escolheu
+    // (o app nunca teve esse campo), então ele passa para o novo padrão uma única vez.
+    private fun loadIdleMinutes(): Int {
+        val stored = prefs.getInt("idle_minutes", DEFAULT_IDLE_MINUTES)
+        return if (prefs.getInt("idle_policy", 1) < IDLE_POLICY && stored == 25) {
+            DEFAULT_IDLE_MINUTES
+        } else {
+            stored
+        }
     }
 
     fun saveConfig(cfg: ColabBootConfig) {
@@ -90,6 +102,7 @@ class ColabStore(context: Context) {
             .putString("branch", cfg.branch)
             .putString("ts_hostname", cfg.tsHostname)
             .putInt("idle_minutes", cfg.idleMinutes)
+            .putInt("idle_policy", IDLE_POLICY)
             .putString("ts_auth_key", cfg.tsAuthKey)
             .putString("vault_passphrase", cfg.vaultPassphrase)
             .putString("github_token", cfg.githubToken)
@@ -132,6 +145,9 @@ class ColabStore(context: Context) {
     }
 
     companion object {
+        const val IDLE_POLICY = 2
+        const val DEFAULT_IDLE_MINUTES = 60
+
         fun isAutonomousBundle(raw: String): Boolean =
             raw.contains("codebit-colab://v1/")
     }

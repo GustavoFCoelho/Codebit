@@ -34,6 +34,7 @@ interface StoredColabConfig {
   branch: string;
   tsHostname: string;
   idleMinutes: number;
+  idlePolicy?: number;
 }
 
 interface StoredColabSecrets {
@@ -79,6 +80,11 @@ export interface ColabRunner {
   spawnInteractive(spec: ColabCommandSpec, args: string[]): ChildProcess;
 }
 
+// Idle auto-stop policy 2: the VM stops only after one hour with no agent
+// acting. A config saved under the first policy carries its 25-minute default,
+// which nobody chose, so it moves to the new default once.
+export const COLAB_IDLE_POLICY = 2;
+
 const DEFAULT_CONFIG: StoredColabConfig = {
   id: "colab",
   gpu: "G4",
@@ -87,8 +93,139 @@ const DEFAULT_CONFIG: StoredColabConfig = {
   repo: "https://github.com/GustavoFCoelho/Codebit.git",
   branch: "main",
   tsHostname: "codebit-colab",
-  idleMinutes: 25,
+  idleMinutes: 60,
+  idlePolicy: COLAB_IDLE_POLICY,
 };
+
+// Printed by the VM for a client that boots it or attaches to it.
+const READY_MARKERS = {
+  url: "CODEBIT_READY_URL=",
+  dns: "CODEBIT_READY_DNS=",
+  token: "CODEBIT_READY_TOKEN=",
+  gpu: "CODEBIT_READY_GPU=",
+  health: "CODEBIT_ATTACH_HEALTH=",
+  protection: "CODEBIT_VM_PROTECTION=",
+} as const;
+
+// What the VM's keeper needs to stay connected to its own kernels through the
+// Colab tunnel, which is the only thing that stops Colab from reclaiming the VM
+// as idle about 20 minutes after the last tunnel client leaves.
+export interface ColabVmCredentials {
+  // Public address and short-lived token of the VM's runtime proxy. Valid for
+  // one hour and only for that VM, never for the Google account.
+  proxy?: { url: string; token: string; expiresAtMs?: number };
+  // The Colab account's OAuth credential, as colab-cli keeps it. On the VM it
+  // sits in a root-only file and has one use: asking Colab for a new tunnel
+  // token when the current one expires with no Codebit client around.
+  oauth?: {
+    endpoint: string;
+    accessToken: string;
+    refreshToken?: string;
+    expiresAtMs?: number;
+    clientId?: string;
+    clientSecret?: string;
+  };
+}
+
+// Python lines that leave those where the VM's keeper reads them.
+function vmCredentialsPython(creds?: ColabVmCredentials): string {
+  const files: [string, unknown][] = [];
+  if (creds?.proxy?.url && creds.proxy.token)
+    files.push(["/tmp/codebit-colab-proxy.json", creds.proxy]);
+  if (creds?.oauth?.endpoint && creds.oauth.refreshToken)
+    files.push(["/run/codebit-colab-keepalive.json", creds.oauth]);
+  if (files.length === 0) return "";
+  const lines = ["", "import base64 as _cb_b64, os as _cb_os"];
+  for (const [file, value] of files) {
+    const encoded = Buffer.from(JSON.stringify(value), "utf8").toString(
+      "base64",
+    );
+    lines.push(
+      `_cb_fd = _cb_os.open("${file}", _cb_os.O_WRONLY | _cb_os.O_CREAT | _cb_os.O_TRUNC, 0o600)`,
+      'with _cb_os.fdopen(_cb_fd, "wb") as _cb_f:',
+      `    _cb_f.write(_cb_b64.b64decode("${encoded}"))`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
+// Reads the address and access token of a Codebit already running on the VM,
+// without mounting, updating or restarting anything there.
+export function buildColabAttachPython(
+  tsHostname: string,
+  creds?: ColabVmCredentials,
+): string {
+  const host = JSON.stringify(tsHostname);
+  return `${vmCredentialsPython(creds)}
+import json, os, subprocess, time, urllib.request
+
+port = os.environ.get("CODEBIT_SERVER_PORT", "4789")
+health = "down"
+try:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=6) as resp:
+        if 200 <= resp.status < 300:
+            health = "ok"
+except Exception:
+    pass
+print(f"CODEBIT_ATTACH_HEALTH={health}", flush=True)
+
+def sh(cmd):
+    try:
+        return subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        return ""
+
+ts_ip = sh("tailscale --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1")
+gpu_name = sh("nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1") or "CPU"
+token = ""
+try:
+    with open("/tmp/codebit-data/server.token", "r", encoding="utf-8") as f:
+        token = f.read().strip()
+except OSError:
+    pass
+print(f"CODEBIT_READY_GPU={gpu_name}", flush=True)
+if ts_ip:
+    print(f"CODEBIT_READY_URL=http://{ts_ip}:{port}", flush=True)
+print("CODEBIT_READY_DNS=http://" + ${host} + f":{port}", flush=True)
+if token:
+    print(f"CODEBIT_READY_TOKEN={token}", flush=True)
+
+# Whether the VM is protected against Colab's idle reclaim. A keeper that was
+# out of token arms its cells within seconds of receiving the fresh one above.
+protection = "desconhecida"
+for _ in range(15):
+    try:
+        with open("/tmp/codebit-keeper.status", "r", encoding="utf-8") as f:
+            st = json.load(f)
+        fresh = time.time() - float(st.get("updatedAt") or 0) < 180
+        protection = f"{st.get('state', 'desconhecida')}:{st.get('cells', 0)}/{st.get('cellsWanted', 0)}" if fresh else "keeper-parado"
+        if st.get("state") != "desprotegida" or not fresh:
+            break
+    except Exception:
+        protection = "sem-keeper"
+        break
+    time.sleep(2)
+print(f"CODEBIT_VM_PROTECTION={protection}", flush=True)
+`.trim();
+}
+
+// Final backup on the VM before a client releases it: "colab stop" and the
+// Colab API only unassign, they never run stop.sh.
+export function buildColabStopPython(): string {
+  return `
+import os, subprocess
+
+script = "/content/codebit/cloud/colab/stop.sh"
+if os.path.exists(script):
+    env = os.environ.copy()
+    env["CODEBIT_SKIP_UNASSIGN"] = "1"
+    p = subprocess.Popen(["bash", script, "cliente"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    for line in p.stdout:
+        print(line, end="", flush=True)
+    p.wait()
+print("CODEBIT_STOP_DONE=1", flush=True)
+`.trim();
+}
 
 const AUTH_URL_RE = /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\S+/;
 const AUTH_PROMPT_RE = /Enter the authorization code|To authorize colab-cli/i;
@@ -475,15 +612,6 @@ export function formatRcloneDriveHint(rawErr: string): string {
   return clean;
 }
 
-export interface ColabKeepalivePayload {
-  endpoint: string;
-  accessToken: string;
-  refreshToken?: string;
-  expiresAtMs?: number;
-  clientId?: string;
-  clientSecret?: string;
-}
-
 export function buildColabBootstrapPython(params: {
   repo: string;
   branch: string;
@@ -493,7 +621,7 @@ export function buildColabBootstrapPython(params: {
   tsAuthKey?: string;
   githubToken?: string;
   rcloneConf?: string;
-  colabKeepalive?: ColabKeepalivePayload;
+  vmCredentials?: ColabVmCredentials;
 }): string {
   const payload = Buffer.from(
     JSON.stringify({
@@ -505,7 +633,6 @@ export function buildColabBootstrapPython(params: {
       tsAuthKey: params.tsAuthKey || "",
       githubToken: params.githubToken || "",
       rcloneConf: params.rcloneConf ? normalizeRcloneConf(params.rcloneConf) : "",
-      ...(params.colabKeepalive ? { colabKeepalive: params.colabKeepalive } : {}),
     }),
     "utf8",
   ).toString("base64");
@@ -516,24 +643,7 @@ export function buildColabBootstrapPython(params: {
 import base64, json, os, re, shutil, subprocess, sys, time
 
 cfg = json.loads(base64.b64decode("${payload}").decode("utf-8"))
-
-ka = cfg.get("colabKeepalive")
-if isinstance(ka, dict) and ka.get("endpoint") and ka.get("accessToken"):
-    ka_path = "/run/codebit-colab-keepalive.json"
-    ka_fd = os.open(ka_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(ka_fd, "w", encoding="utf-8") as kf:
-            json.dump(ka, kf)
-    except Exception:
-        try:
-            os.close(ka_fd)
-        except OSError:
-            pass
-    try:
-        os.chmod(ka_path, 0o600)
-    except OSError:
-        pass
-
+${vmCredentialsPython(params.vmCredentials)}
 def run_stream(cmd, env=None):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
     for line in p.stdout:
@@ -609,6 +719,7 @@ env["CODEBIT_REPO"] = cfg["repo"]
 env["CODEBIT_BRANCH"] = cfg["branch"]
 env["CODEBIT_TS_HOSTNAME"] = cfg["tsHostname"]
 env["CODEBIT_IDLE_MINUTES"] = cfg["idleMinutes"]
+env["CODEBIT_IDLE_POLICY"] = "${COLAB_IDLE_POLICY}"
 env["CODEBIT_DRIVE_CACHE"] = "1"
 env["CODEBIT_TOOLCHAIN_BG"] = "1"
 if cfg.get("vaultPassphrase"):
@@ -761,6 +872,9 @@ export class ColabService {
         args: string[],
         opts?: { timeoutMs?: number },
       ) => Promise<{ code: number; stdout: string; stderr: string }>;
+      // How long a VM told to shut itself down gets to finish its backup.
+      selfStopWaitMs?: number;
+      selfStopPollMs?: number;
     },
   ) {
     this.runner = deps.runner ?? defaultColabRunner;
@@ -769,7 +883,13 @@ export class ColabService {
   private storedConfig(): StoredColabConfig {
     try {
       const saved = this.deps.store.get<StoredColabConfig>("colab-config", "colab");
-      return { ...DEFAULT_CONFIG, ...saved };
+      const merged = { ...DEFAULT_CONFIG, ...saved };
+      if ((saved.idlePolicy ?? 1) < COLAB_IDLE_POLICY) {
+        if (merged.idleMinutes === 25)
+          merged.idleMinutes = DEFAULT_CONFIG.idleMinutes;
+        merged.idlePolicy = COLAB_IDLE_POLICY;
+      }
+      return merged;
     } catch {
       return { ...DEFAULT_CONFIG };
     }
@@ -954,6 +1074,7 @@ export class ColabService {
         input.idleMinutes !== undefined
           ? Math.max(0, Math.min(240, Math.round(input.idleMinutes)))
           : cur.idleMinutes,
+      idlePolicy: COLAB_IDLE_POLICY,
     };
     this.deps.store.put("colab-config", next);
 
@@ -1008,7 +1129,8 @@ export class ColabService {
     if (cfg.repo !== DEFAULT_CONFIG.repo) compact.repo = cfg.repo;
     if (cfg.branch !== DEFAULT_CONFIG.branch) compact.branch = cfg.branch;
     if (cfg.tsHostname !== DEFAULT_CONFIG.tsHostname) compact.tsHostname = cfg.tsHostname;
-    if (cfg.idleMinutes !== DEFAULT_CONFIG.idleMinutes) compact.idleMinutes = cfg.idleMinutes;
+    // Always sent: an APK that predates the one-hour default would keep its own.
+    compact.idleMinutes = cfg.idleMinutes;
     if (tsAuthKey) compact.tsAuthKey = tsAuthKey;
     if (vaultPassphrase) compact.vaultPassphrase = vaultPassphrase;
     if (githubToken) compact.githubToken = githubToken;
@@ -2124,55 +2246,11 @@ export class ColabService {
     this.broadcast();
 
     try {
-      // If the VM was started from the Android APK or another device, colab-cli lists it as "[?]"
-      // without a local sessions.json entry. Adopt it locally as "codebit" so `colab exec` works!
-      const isExternal =
-        sessionName === "?" ||
-        (!!targetEndpoint &&
-          !this.sessions.some(
-            (s) => s.endpoint === targetEndpoint && s.name !== "?",
-          ));
-      if (isExternal && this.runner.runPython) {
-        effectiveName = "codebit";
-        this.pushLog(
-          `[codebit] Adotando VM iniciada externamente (${targetEndpoint || "ativa"}) para controlar pelo Desktop…`,
-        );
-        const adoptPy = [
-          "import sys",
-          "from colab_cli.common import state",
-          "from colab_cli.state import SessionState",
-          "target = sys.argv[1] if len(sys.argv) > 1 else ''",
-          "name = sys.argv[2] if len(sys.argv) > 2 else 'codebit'",
-          "assignments = state.client.list_assignments()",
-          "match = [a for a in assignments if not target or a.endpoint == target]",
-          "if not match:",
-          "    raise SystemExit(f'Nenhuma VM ativa encontrada para {target!r}.')",
-          "a = match[0]",
-          "s = SessionState(name=name, token=a.runtime_proxy_info.token, url=a.runtime_proxy_info.url, endpoint=a.endpoint, token_expires_at=a.runtime_proxy_info.expires_at(), variant=a.variant.name, accelerator=a.accelerator.value, machine_shape=a.machine_shape.name)",
-          "state.store.add(s)",
-          "print(f'[colab] Sessão externa {a.endpoint} adotada como {name}.', flush=True)",
-        ].join("\n");
-        const adoptRes = await this.runner.runPython(
-          spec,
-          adoptPy,
-          [targetEndpoint || "", effectiveName],
-          {
-            timeoutMs: 30_000,
-            abortOnAuthPrompt: true,
-            onLine: (l) => this.pushLog(l),
-          },
-        );
-        if (adoptRes.needsAuth) {
-          this.authenticated = false;
-          throw new Error("Sessão Google expirada. Autentique novamente.");
-        }
-        if (adoptRes.code !== 0) {
-          throw new Error(
-            (adoptRes.stderr || adoptRes.stdout).trim() ||
-              "Não foi possível adotar a sessão externa do Colab.",
-          );
-        }
-      }
+      effectiveName = await this.adoptIfExternal(
+        spec,
+        sessionName,
+        targetEndpoint,
+      );
 
       const activeGpu =
         this.sessions.find(
@@ -2191,45 +2269,229 @@ export class ColabService {
     }
   }
 
-  private async readDesktopKeepalivePayload(
+  // A VM started from the Android APK or another PC is listed by colab-cli as
+  // "[?]", with no local sessions.json entry. Adopting it as "codebit" lets
+  // `colab exec` reach it. Returns the session name to use from here on.
+  private async adoptIfExternal(
     spec: ColabCommandSpec,
     sessionName: string,
-  ): Promise<ColabKeepalivePayload | undefined> {
+    targetEndpoint?: string,
+  ): Promise<string> {
+    const isExternal =
+      sessionName === "?" ||
+      (!!targetEndpoint &&
+        !this.sessions.some(
+          (s) => s.endpoint === targetEndpoint && s.name !== "?",
+        ));
+    if (!isExternal || !this.runner.runPython) return sessionName;
+    this.pushLog(
+      `[codebit] Adotando VM iniciada externamente (${targetEndpoint || "ativa"}) para controlar pelo Desktop…`,
+    );
+    const adoptPy = [
+      "import sys",
+      "from colab_cli.common import state",
+      "from colab_cli.state import SessionState",
+      "target = sys.argv[1] if len(sys.argv) > 1 else ''",
+      "name = sys.argv[2] if len(sys.argv) > 2 else 'codebit'",
+      "assignments = state.client.list_assignments()",
+      "match = [a for a in assignments if not target or a.endpoint == target]",
+      "if not match:",
+      "    raise SystemExit(f'Nenhuma VM ativa encontrada para {target!r}.')",
+      "a = match[0]",
+      "s = SessionState(name=name, token=a.runtime_proxy_info.token, url=a.runtime_proxy_info.url, endpoint=a.endpoint, token_expires_at=a.runtime_proxy_info.expires_at(), variant=a.variant.name, accelerator=a.accelerator.value, machine_shape=a.machine_shape.name)",
+      "state.store.add(s)",
+      "print(f'[colab] Sessão externa {a.endpoint} adotada como {name}.', flush=True)",
+    ].join("\n");
+    const adoptRes = await this.runner.runPython(
+      spec,
+      adoptPy,
+      [targetEndpoint || "", "codebit"],
+      {
+        timeoutMs: 30_000,
+        abortOnAuthPrompt: true,
+        onLine: (l) => this.pushLog(l),
+      },
+    );
+    if (adoptRes.needsAuth) {
+      this.authenticated = false;
+      throw new Error("Sessão Google expirada. Autentique novamente.");
+    }
+    if (adoptRes.code !== 0) {
+      throw new Error(
+        (adoptRes.stderr || adoptRes.stdout).trim() ||
+          "Não foi possível adotar a sessão externa do Colab.",
+      );
+    }
+    return "codebit";
+  }
+
+  // Connects to a VM that is already running, whoever started it, without
+  // touching its services: agents working there keep working.
+  async attachVm(
+    sessionName = "codebit",
+    endpoint?: string,
+  ): Promise<ColabBootResult> {
+    if (this.booting) {
+      throw new Error("Já existe uma inicialização ou reinício em andamento.");
+    }
+    const spec = await this.ensureCli();
+    if (this.sessions.length === 0) await this.refresh();
+    const targetEndpoint =
+      endpoint?.trim() ||
+      this.sessions.find((s) => s.name === sessionName)?.endpoint ||
+      (sessionName === "?" || sessionName === "codebit"
+        ? this.sessions[0]?.endpoint
+        : undefined);
+    const known = this.sessions.find((s) => s.endpoint === targetEndpoint);
+    if (!known) {
+      throw new Error(
+        "Nenhuma VM ativa encontrada na sua conta Google Colab. Clique em Ligar VM.",
+      );
+    }
+
+    this.booting = true;
+    this.bootLog = [];
+    this.lastError = undefined;
+    this.bootPhase = "Conectando à VM que já está ligada…";
+    this.pushLog(
+      `[codebit] Conectando à VM ativa (${known.hardware} · ${known.endpoint}) sem reiniciar o serviço…`,
+    );
+    this.broadcast();
+
+    try {
+      const effectiveName = await this.adoptIfExternal(
+        spec,
+        known.name,
+        known.endpoint,
+      );
+      let readyUrl = "";
+      let readyDns = "";
+      let readyToken = "";
+      let readyGpu = known.hardware;
+      let health = "";
+      let protection = "";
+      // A fresh tunnel token lets the VM's keeper reopen anything it lost.
+      const creds = await this.readVmCredentials(
+        spec,
+        effectiveName,
+        known.endpoint,
+      );
+      const execRes = await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "exec", "-s", effectiveName, "--timeout", "90"],
+        {
+          stdin:
+            buildColabAttachPython(this.storedConfig().tsHostname, creds) +
+            "\n",
+          timeoutMs: 120_000,
+          abortOnAuthPrompt: true,
+          onLine: (line) => {
+            const plain = line.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").trim();
+            if (plain.startsWith(READY_MARKERS.url))
+              readyUrl = plain.slice(READY_MARKERS.url.length).trim();
+            else if (plain.startsWith(READY_MARKERS.dns))
+              readyDns = plain.slice(READY_MARKERS.dns.length).trim();
+            else if (plain.startsWith(READY_MARKERS.token))
+              readyToken = plain.slice(READY_MARKERS.token.length).trim();
+            else if (plain.startsWith(READY_MARKERS.gpu))
+              readyGpu =
+                plain.slice(READY_MARKERS.gpu.length).trim() || known.hardware;
+            else if (plain.startsWith(READY_MARKERS.health))
+              health = plain.slice(READY_MARKERS.health.length).trim();
+            else if (plain.startsWith(READY_MARKERS.protection))
+              protection = plain
+                .slice(READY_MARKERS.protection.length)
+                .trim();
+            else this.pushLog(plain);
+          },
+        },
+      );
+      if (execRes.needsAuth) {
+        this.authenticated = false;
+        throw new Error("Sessão Google expirada. Autentique novamente.");
+      }
+      if (execRes.code !== 0) {
+        throw new Error(
+          execRes.stderr.trim() ||
+            "Não foi possível consultar a VM ativa no Colab.",
+        );
+      }
+      const finalUrl = readyUrl || readyDns;
+      if (health !== "ok" || !finalUrl || !readyToken) {
+        throw new Error(
+          "A VM está ligada, mas o Codebit não está respondendo nela. Use Reiniciar serviço (manter VM).",
+        );
+      }
+      const vmProtected = protection.startsWith("protegida");
+      this.bootPhase = "Conectado à VM!";
+      this.pushLog(`[codebit] Codebit ativo em ${finalUrl}.`);
+      this.pushLog(
+        vmProtected
+          ? `[codebit] Proteção contra a ociosidade do Colab ativa (${protection.split(":")[1] || "ok"} vigílias conectadas).`
+          : `[aviso] VM sem proteção contra a ociosidade do Colab (${protection || "sem resposta"}): ela pode ser recolhida em ~20 min. Use Reiniciar serviço (manter VM).`,
+      );
+      return {
+        url: finalUrl,
+        dnsUrl: readyDns || undefined,
+        token: readyToken,
+        gpu: readyGpu,
+        sessionName: effectiveName,
+        vmProtected,
+      };
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.pushLog(`[erro] ${this.lastError}`);
+      throw e;
+    } finally {
+      this.booting = false;
+      this.broadcast();
+    }
+  }
+
+  // The tunnel token Colab issues for a running VM, plus the account's OAuth
+  // credential that lets the VM renew that token on its own.
+  private async readVmCredentials(
+    spec: ColabCommandSpec,
+    sessionName: string,
+    endpoint?: string,
+  ): Promise<ColabVmCredentials | undefined> {
     if (!this.runner.runPython) return undefined;
     try {
       const py = [
-        "import json, sys",
+        "import json, sys, time",
         "from colab_cli.common import state",
-        "from colab_cli.auth import _get_token_from_keyring",
         "name = sys.argv[1] if len(sys.argv) > 1 else 'codebit'",
+        "target = sys.argv[2] if len(sys.argv) > 2 else ''",
         "s = state.store.get(name)",
-        "ep = getattr(s, 'endpoint', '') if s else ''",
-        "if not ep:",
-        "    for a in state.client.list_assignments():",
-        "        ep = getattr(a, 'endpoint', '')",
-        "        if ep: break",
-        "raw = _get_token_from_keyring()",
-        "if not ep or not raw:",
-        "    sys.exit(0)",
-        "d = json.loads(raw)",
-        "out = {",
-        "    'endpoint': ep,",
-        "    'accessToken': d.get('token') or '',",
-        "    'refreshToken': d.get('refresh_token') or '',",
-        "    'clientId': d.get('client_id') or '',",
-        "    'clientSecret': d.get('client_secret') or '',",
-        "}",
-        "if out['accessToken']:",
-        "    print(json.dumps(out))",
+        "ep = target or (getattr(s, 'endpoint', '') if s else '')",
+        "out = {}",
+        "for a in state.client.list_assignments():",
+        "    if ep and a.endpoint != ep:",
+        "        continue",
+        "    ep = a.endpoint",
+        "    i = a.runtime_proxy_info",
+        "    out['proxy'] = {'url': i.url, 'token': i.token, 'expiresAtMs': int((time.time() + i.token_expires_in_seconds) * 1000)}",
+        "    break",
+        "try:",
+        "    from colab_cli.auth import _get_token_from_keyring",
+        "    d = json.loads(_get_token_from_keyring() or '{}')",
+        "    if out.get('proxy') and d.get('refresh_token'):",
+        "        out['oauth'] = {'endpoint': ep, 'accessToken': d.get('token') or '', 'refreshToken': d.get('refresh_token') or '', 'clientId': d.get('client_id') or '', 'clientSecret': d.get('client_secret') or ''}",
+        "except Exception:",
+        "    pass",
+        "print(json.dumps(out))",
       ].join("\n");
-      const res = await this.runner.runPython(spec, py, [sessionName], {
-        timeoutMs: 15_000,
-      });
+      const res = await this.runner.runPython(
+        spec,
+        py,
+        [sessionName, endpoint ?? ""],
+        { timeoutMs: 20_000 },
+      );
       if (res.code !== 0) return undefined;
       const line = res.stdout.trim().split(/\r?\n/).pop()?.trim();
       if (!line || !line.startsWith("{")) return undefined;
-      const parsed = JSON.parse(line) as ColabKeepalivePayload;
-      return parsed.endpoint && parsed.accessToken ? parsed : undefined;
+      const parsed = JSON.parse(line) as ColabVmCredentials;
+      return parsed.proxy?.url && parsed.proxy.token ? parsed : undefined;
     } catch {
       return undefined;
     }
@@ -2252,10 +2514,12 @@ export class ColabService {
     }
     const ghToken = this.resolveSecret("githubToken", ["GITHUB_TOKEN"]).value;
     const rcloneConf = this.resolveSecret("rcloneConf", ["RCLONE_CONF"]).value;
-    const colabKeepalive = await this.readDesktopKeepalivePayload(
-      spec,
-      sessionName,
-    );
+    const vmCredentials = await this.readVmCredentials(spec, sessionName);
+    if (!vmCredentials) {
+      this.pushLog(
+        "[aviso] Não foi possível obter o token do túnel desta VM; sem ele a VM fica sem proteção contra a ociosidade do Colab.",
+      );
+    }
 
     if (!rcloneConf) {
       this.pushLog(
@@ -2275,7 +2539,7 @@ export class ColabService {
       tsAuthKey: tsKey || undefined,
       githubToken: ghToken || undefined,
       rcloneConf: rcloneConf || undefined,
-      colabKeepalive,
+      vmCredentials,
     });
 
     let readyUrl = "";
@@ -2353,6 +2617,7 @@ export class ColabService {
   async stopVm(
     sessionName = "codebit",
     endpoint?: string,
+    opts?: { selfStopping?: boolean },
   ): Promise<ColabState> {
     const spec = await this.ensureCli();
     const targetEndpoint =
@@ -2366,8 +2631,48 @@ export class ColabService {
     this.bootPhase = `Encerrando sessão '${label}' no Colab…`;
     this.pushLog(`[codebit] Encerrando VM Colab '${label}'…`);
 
+    // The VM was already told to shut itself down (final backup, then release):
+    // releasing it from here right away would cut that backup short.
+    if (opts?.selfStopping && targetEndpoint) {
+      this.pushLog(
+        "[codebit] Aguardando a VM concluir o backup e se desligar sozinha…",
+      );
+      const pollMs = this.deps.selfStopPollMs ?? 5000;
+      const deadline = Date.now() + (this.deps.selfStopWaitMs ?? 150_000);
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, pollMs));
+        await this.refresh();
+        if (!this.sessions.some((s) => s.endpoint === targetEndpoint)) {
+          this.pushLog("[codebit] VM desligada após o backup.");
+          this.bootPhase = undefined;
+          this.broadcast();
+          return this.state();
+        }
+      }
+      this.pushLog(
+        "[codebit] A VM não se desligou a tempo; encerrando pela API do Colab…",
+      );
+    }
+
     let needDirectUnassign = sessionName === "?";
     if (!needDirectUnassign) {
+      const backup = await this.runner.run(
+        spec,
+        ["--auth", "oauth2", "exec", "-s", sessionName, "--timeout", "0"],
+        {
+          stdin: buildColabStopPython() + "\n",
+          timeoutMs: 8 * 60_000,
+          abortOnAuthPrompt: true,
+          onLine: (l) => {
+            if (!l.includes("CODEBIT_STOP_DONE=")) this.pushLog(l);
+          },
+        },
+      );
+      if (backup.needsAuth) {
+        this.authenticated = false;
+        this.broadcast();
+        throw new Error("Sessão Google expirada. Autentique novamente.");
+      }
       const res = await this.runner.run(
         spec,
         ["--auth", "oauth2", "stop", "-s", sessionName],
@@ -2412,7 +2717,7 @@ export class ColabService {
         "try:",
         "    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)",
         "    try:",
-        "        rt.execute_code(\"import os, subprocess\\nif os.path.exists('/content/codebit/cloud/colab/stop.sh'):\\n env = os.environ.copy(); env['CODEBIT_SKIP_UNASSIGN'] = '1'\\n subprocess.run(['bash', '/content/codebit/cloud/colab/stop.sh'], env=env, check=False)\\n\", timeout=45)",
+        "        rt.execute_code(sys.argv[2], timeout=480)",
         "    except Exception:",
         "        pass",
         "    try:",
@@ -2430,9 +2735,9 @@ export class ColabService {
       const pyRes = await this.runner.runPython(
         spec,
         unassignPy,
-        [targetEndpoint || ""],
+        [targetEndpoint || "", buildColabStopPython()],
         {
-          timeoutMs: 90_000,
+          timeoutMs: 10 * 60_000,
           abortOnAuthPrompt: true,
           onLine: (l) => this.pushLog(l),
         },

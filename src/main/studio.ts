@@ -558,11 +558,29 @@ export class StudioService {
     return { result, episode: updatedEp };
   }
 
-  deleteChannel(channelId: string) {
+  private async deleteLinkedTasks(match: (t: Task) => boolean) {
+    const targets = this.store.all<Task>("task").filter(match);
+    for (const t of targets) {
+      try {
+        await this.runtime.interrupt(t.id).catch(() => {});
+        await this.runtime.deleteTask(t.id, false);
+      } catch {
+        // Task may already be gone.
+      }
+    }
+  }
+
+  async deleteChannel(channelId: string) {
     const series = this.store
       .all<StudioSeries>("studio-series")
       .filter((s) => s.channelId === channelId);
-    for (const s of series) this.deleteSeries(s.id);
+    for (const s of series) await this.deleteSeries(s.id);
+    for (const r of this.store
+      .all<StudioRadarItem>("studio-radar")
+      .filter((r) => r.channelId === channelId)) {
+      this.store.delete("studio-radar", r.id);
+    }
+    await this.deleteLinkedTasks((t) => t.studio?.channelId === channelId);
     this.store.delete("studio-channel", channelId);
     this.notify();
   }
@@ -620,11 +638,17 @@ export class StudioService {
     return series;
   }
 
-  deleteSeries(seriesId: string) {
+  async deleteSeries(seriesId: string) {
     const eps = this.store
       .all<StudioEpisode>("studio-episode")
       .filter((e) => e.seriesId === seriesId);
-    for (const ep of eps) this.store.delete("studio-episode", ep.id);
+    for (const ep of eps) await this.deleteEpisode(ep.id);
+    for (const r of this.store
+      .all<StudioRadarItem>("studio-radar")
+      .filter((r) => r.seriesId === seriesId)) {
+      this.store.delete("studio-radar", r.id);
+    }
+    await this.deleteLinkedTasks((t) => t.studio?.seriesId === seriesId);
     this.store.delete("studio-series", seriesId);
     this.notify();
   }
@@ -771,6 +795,20 @@ export class StudioService {
     }>,
   ): Promise<StudioEpisode> {
     const ep = this.store.get<StudioEpisode>("studio-episode", episodeId);
+    if (patch.stage !== undefined) {
+      const series = this.store.get<StudioSeries>("studio-series", ep.seriesId);
+      const format = STUDIO_FORMATS[series.format] ?? STUDIO_FORMATS.pixel;
+      const maxStage = Math.max(0, format.stages.length - 1);
+      if (
+        !Number.isInteger(patch.stage) ||
+        patch.stage < 0 ||
+        patch.stage > maxStage
+      ) {
+        throw new Error(
+          `Etapa inválida para o formato ${format.name} (permitido: 0 a ${maxStage}).`,
+        );
+      }
+    }
     const updated: StudioEpisode = {
       ...ep,
       ...patch,
@@ -810,7 +848,25 @@ export class StudioService {
     return updated;
   }
 
-  deleteEpisode(episodeId: string) {
+  async deleteEpisode(episodeId: string) {
+    const ep = this.store
+      .all<StudioEpisode>("studio-episode")
+      .find((e) => e.id === episodeId);
+    const linkedIds = new Set(
+      [ep?.edicaoTaskId, ep?.assetsTaskId].filter(
+        (v): v is string => typeof v === "string" && !!v,
+      ),
+    );
+    await this.deleteLinkedTasks(
+      (t) => linkedIds.has(t.id) || t.studio?.episodeId === episodeId,
+    );
+    for (const r of this.store
+      .all<StudioRadarItem>("studio-radar")
+      .filter((r) => r.episodeId === episodeId)) {
+      const next: StudioRadarItem = { ...r };
+      delete next.episodeId;
+      this.store.put("studio-radar", next);
+    }
     this.store.delete("studio-episode", episodeId);
     this.notify();
   }

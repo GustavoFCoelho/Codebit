@@ -1166,7 +1166,29 @@ export const en: Record<string, string> = {
   "Estes valores ficam cifrados no cofre local do Codebit (nunca exibidos em logs) e são injetados na VM quando você clica em Ligar VM.":
     "These values stay encrypted in Codebit's local vault (never printed in logs) and are injected into the VM when you click Start VM.",
   "Hostname Tailscale": "Tailscale hostname",
-  "Auto-stop ociosidade (min, 0 = desliga)": "Idle auto-stop (min, 0 = off)",
+  "Auto-stop sem agente atuando (min, 0 = nunca)":
+    "Auto-stop with no agent working (min, 0 = never)",
+  "Conectar à VM ativa ({gpu})": "Connect to the running VM ({gpu})",
+  "Já existe uma VM {gpu} ligada na sua conta Google Colab. Deseja ligar OUTRA VM mesmo assim (Compute Units em dobro)? Cancele para conectar à que já está ligada.":
+    "A {gpu} VM is already running on your Google Colab account. Start ANOTHER VM anyway (double the Compute Units)? Cancel to connect to the one that is already on.",
+  "Diário da VM (ciclo de vida)": "VM diary (lifecycle)",
+  "Proteção contra a ociosidade do Colab": "Protection against Colab idle reclaim",
+  "Ativa ({cells}/{wanted})": "On ({cells}/{wanted})",
+  "VM desprotegida": "VM unprotected",
+  "Sem a proteção o Colab recolhe a VM cerca de 20 minutos depois, mesmo com agentes trabalhando. Use Conectar à VM ativa ou Reiniciar serviço (manter VM) para rearmar.":
+    "Without it Colab reclaims the VM about 20 minutes later, even with agents working. Use Connect to the running VM or Restart service (keep VM) to re-arm.",
+  "Conectado à VM {gpu}, mas ela está sem proteção contra a ociosidade do Colab e pode ser recolhida em cerca de 20 minutos. Use Reiniciar serviço (manter VM).":
+    "Connected to the {gpu} VM, but it has no protection against Colab idle reclaim and may be taken back in about 20 minutes. Use Restart service (keep VM).",
+  "Esta VM está sem proteção contra a ociosidade do Colab e pode ser recolhida em cerca de 20 minutos. Abra Nuvem & VM e use Reiniciar serviço (manter VM).":
+    "This VM has no protection against Colab idle reclaim and may be taken back in about 20 minutes. Open Cloud & VM and use Restart service (keep VM).",
+  "Batidas a cada 5 min, reinícios e o motivo de cada desligamento. A linha sessao-anterior-sem-desligamento indica que a VM anterior foi recolhida pelo Colab, não desligada pelo Codebit.":
+    "Heartbeats every 5 min, restarts and the reason for each shutdown. A sessao-anterior-sem-desligamento line means the previous VM was reclaimed by Colab, not shut down by Codebit.",
+  "Entra na VM que já está ligada (por este PC, pelo celular ou por outro PC) sem reiniciar nada nela":
+    "Joins the VM that is already on (started by this PC, the phone or another PC) without restarting anything on it",
+  "Conectado à VM {gpu} que já estava ligada, sem reiniciar o serviço.":
+    "Connected to the {gpu} VM that was already on, without restarting the service.",
+  "VM {gpu} localizada! Abra o link direto da VM abaixo.":
+    "{gpu} VM found! Open the direct VM link below.",
   "Branch do Codebit": "Codebit branch",
   "Via Secrets": "Via Secrets",
   "Salvo · preencha apenas para substituir": "Saved · fill in only to replace",

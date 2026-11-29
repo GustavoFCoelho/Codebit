@@ -13,7 +13,7 @@ import type { BrowserService } from "./browser";
 import type { StudioService } from "./studio";
 import type { ColabService } from "./colab";
 import type { MobileBridge } from "./mobile-bridge";
-import { collectMachineTelemetry } from "./telemetry";
+import { collectMachineTelemetry, readVmProtection } from "./telemetry";
 import type { VoiceController } from "./voice";
 import type { Updater } from "./updater";
 import type { SourceMode } from "./source";
@@ -92,6 +92,7 @@ export const rpcMethods = new Set([
   "colab.auth.cancel",
   "colab.startVm",
   "colab.restartService",
+  "colab.attachVm",
   "colab.stopVm",
   "colab.exportMobileBundle",
   "colab.rclone.test",
@@ -440,6 +441,68 @@ export interface RpcContext {
   desktop?: DesktopHooks;
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  id: "identificador",
+  projectId: "projeto",
+  taskId: "tarefa",
+  seriesId: "série",
+  channelId: "canal",
+  episodeId: "episódio",
+  title: "título",
+  name: "nome",
+  text: "mensagem",
+  prompt: "prompt",
+  agent: "agente",
+  mode: "modo",
+  model: "modelo",
+  effort: "esforço",
+  status: "status",
+  path: "caminho",
+  url: "URL",
+  data: "arquivo",
+  stage: "etapa",
+  token: "token",
+  value: "valor",
+};
+
+function formatZodError(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return "Dados inválidos na solicitação.";
+  const rawField = issue.path.map(String).filter((p) => p !== "patch").pop();
+  const field = rawField ? (FIELD_LABELS[rawField] ?? rawField) : "";
+  const atField = field ? ` em "${field}"` : "";
+  // Preserve explicit pt-BR custom messages from schema refinements/regexes.
+  if (
+    issue.message &&
+    !/^(Invalid|Too small|Too big|Required|Expected|Unrecognized)/i.test(
+      issue.message,
+    )
+  ) {
+    return issue.message;
+  }
+  switch (issue.code) {
+    case "invalid_type":
+      return field
+        ? `Campo "${field}" obrigatório ou com tipo inválido.`
+        : "Tipo de dado inválido na solicitação.";
+    case "too_small":
+      if ((issue as any).minimum === 1 && (issue as any).origin === "string") {
+        return field
+          ? `O campo "${field}" não pode ficar vazio.`
+          : "Campo obrigatório vazio.";
+      }
+      return `Valor abaixo do mínimo permitido${atField}.`;
+    case "too_big":
+      return `Valor acima do limite permitido${atField}.`;
+    case "invalid_value":
+      return `Opção inválida${atField}.`;
+    case "invalid_format":
+      return `Formato inválido${atField}.`;
+    default:
+      return `Dados inválidos${atField}.`;
+  }
+}
+
 export function createRpcHandler(ctx: RpcContext) {
   const { store, runtime, emit } = ctx;
   const terminals = new Map<string, import("node-pty").IPty>();
@@ -530,11 +593,34 @@ export function createRpcHandler(ctx: RpcContext) {
     },
   };
 
+  // Last moment an agent was acting. Sampled so a turn that starts and ends
+  // between two polls of the VM watchdog still pushes its idle clock.
+  let lastWorkAt = ctx.startedAt;
+  const sampleWork = () => {
+    const activity = runtime.activity();
+    if (activity.working > 0) lastWorkAt = Date.now();
+    return activity;
+  };
+  const workTimer =
+    ctx.mode === "headless"
+      ? setInterval(() => {
+          try {
+            sampleWork();
+          } catch {
+            /* The next sample tries again. */
+          }
+        }, 5000)
+      : undefined;
+  workTimer?.unref();
+
   async function serverInfo(): Promise<RemoteServerInfo> {
     const tasks = store.snapshot().tasks;
     const activeTasks = tasks.filter(
       (t) => ["running", "waiting", "queued"].includes(t.status) || !!t.background,
     ).length;
+    // A failure here fails the call: the VM watchdog reads "unknown", which
+    // keeps the VM on, instead of a made-up "nobody is working".
+    const activity = sampleWork();
     const workspaceDir =
       process.env.CODEBIT_WORKSPACE_DIR ||
       (existsSync("/content/workspace") ? "/content/workspace" : homedir());
@@ -550,11 +636,26 @@ export function createRpcHandler(ctx: RpcContext) {
       gpu: await detectGpuSummary(),
       uptimeSec: Math.max(0, Math.floor((Date.now() - ctx.startedAt) / 1000)),
       activeTasks,
+      workingTasks: activity.working,
+      waitingTasks: activity.waiting,
+      lastWorkAt,
+      vmProtection: readVmProtection(),
       canStopRemote: !!ctx.stopRemote,
     };
   }
 
   async function handle(method: string, args: any = {}): Promise<any> {
+    try {
+      return await dispatch(method, args);
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        throw new Error(formatZodError(err));
+      }
+      throw err;
+    }
+  }
+
+  async function dispatch(method: string, args: any = {}): Promise<any> {
     switch (method) {
       case "server.info":
         return serverInfo();
@@ -648,7 +749,7 @@ export function createRpcHandler(ctx: RpcContext) {
               repo: "https://github.com/GustavoFCoelho/Codebit.git",
               branch: "main",
               tsHostname: "codebit-colab",
-              idleMinutes: 25,
+              idleMinutes: 60,
               hasVaultPassphrase: false,
               hasTsAuthKey: false,
               hasGithubToken: false,
@@ -739,6 +840,19 @@ export function createRpcHandler(ctx: RpcContext) {
           .parse(args ?? {});
         return ctx.colab.restartService(a.sessionName, a.endpoint);
       }
+      case "colab.attachVm": {
+        if (!ctx.colab)
+          throw new Error(
+            "Conectar a uma VM Colab ativa só está disponível no host Desktop ou Ponte Mobile.",
+          );
+        const a = z
+          .object({
+            sessionName: z.string().trim().min(1).max(64).optional(),
+            endpoint: z.string().trim().min(1).max(128).optional(),
+          })
+          .parse(args ?? {});
+        return ctx.colab.attachVm(a.sessionName, a.endpoint);
+      }
       case "colab.stopVm": {
         if (!ctx.colab)
           throw new Error(
@@ -748,9 +862,12 @@ export function createRpcHandler(ctx: RpcContext) {
           .object({
             sessionName: z.string().trim().min(1).max(64).optional(),
             endpoint: z.string().trim().min(1).max(128).optional(),
+            selfStopping: z.boolean().optional(),
           })
           .parse(args ?? {});
-        return ctx.colab.stopVm(a.sessionName, a.endpoint);
+        return ctx.colab.stopVm(a.sessionName, a.endpoint, {
+          selfStopping: a.selfStopping,
+        });
       }
       case "colab.exportMobileBundle": {
         if (!ctx.colab)
@@ -1002,7 +1119,10 @@ export function createRpcHandler(ctx: RpcContext) {
             }),
           })
           .parse(args);
-        inactive(input.id);
+        const patchKeys = Object.keys(input.patch).filter(
+          (k) => (input.patch as Record<string, unknown>)[k] !== undefined,
+        );
+        if (patchKeys.some((k) => k !== "title")) inactive(input.id);
         return runtime.updateTask(input.id, input.patch as Partial<Task>);
       }
       case "task.read": {
@@ -1368,7 +1488,18 @@ export function createRpcHandler(ctx: RpcContext) {
         const a = z
           .object({
             id,
-            name: z.string().regex(/^[\w-]{1,80}\.(png|jpe?g|webp|gif)$/i),
+            name: z
+              .string()
+              .trim()
+              .min(1, "Informe o nome da imagem.")
+              .max(160, "Nome de imagem muito longo.")
+              .refine(
+                (v) =>
+                  !/[\\/\0]/.test(v) &&
+                  !v.includes("..") &&
+                  /\.(png|jpe?g|webp|gif)$/i.test(v),
+                "Nome de imagem inválido. Use um arquivo PNG, JPG, WebP ou GIF sem caminhos relativos.",
+              ),
             data: z.base64().max(27_000_000),
           })
           .parse(args);
@@ -2287,7 +2418,7 @@ export function createRpcHandler(ctx: RpcContext) {
       }
       case "studio.channel.delete":
         if (!ctx.studio) return;
-        ctx.studio.deleteChannel(id.parse(args.id));
+        await ctx.studio.deleteChannel(id.parse(args.id));
         return;
       case "studio.series.save": {
         if (!ctx.studio)
@@ -2320,7 +2451,7 @@ export function createRpcHandler(ctx: RpcContext) {
       }
       case "studio.series.delete":
         if (!ctx.studio) return;
-        ctx.studio.deleteSeries(id.parse(args.id));
+        await ctx.studio.deleteSeries(id.parse(args.id));
         return;
       case "studio.bible.save": {
         if (!ctx.studio)
@@ -2415,7 +2546,7 @@ export function createRpcHandler(ctx: RpcContext) {
       }
       case "studio.episode.delete":
         if (!ctx.studio) return;
-        ctx.studio.deleteEpisode(id.parse(args.id));
+        await ctx.studio.deleteEpisode(id.parse(args.id));
         return;
       case "studio.episode.files":
         if (!ctx.studio)
@@ -2546,6 +2677,7 @@ export function createRpcHandler(ctx: RpcContext) {
   }
 
   function closeTerminals() {
+    if (workTimer) clearInterval(workTimer);
     for (const t of terminals.values()) t.kill();
     terminals.clear();
   }

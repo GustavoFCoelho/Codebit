@@ -7,48 +7,29 @@ import {
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { join, normalize, resolve } from "node:path";
 import type { Store } from "./store";
 import type { StudioService } from "./studio";
 import { rpcMethods } from "./rpc";
+import {
+  extractAuthToken,
+  isHashedAssetPath,
+  parseJsonBody,
+  serveMediaWithRange,
+  serveStaticAsset,
+} from "./http-static";
 import {
   appVersion,
   type AppEvent,
   type Artifact,
   type MobileBridgeInfo,
 } from "../shared/types";
-
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".webmanifest": "application/manifest+json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".ico": "image/x-icon",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".mov": "video/quicktime",
-  ".glb": "model/gltf-binary",
-  ".gltf": "model/gltf+json",
-  ".bin": "application/octet-stream",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-};
 
 const MAX_BODY_BYTES = 35 * 1024 * 1024;
 const DEFAULT_PORT = 4790;
@@ -80,14 +61,6 @@ function safeEqual(a: string, b: string) {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);
   return ba.length === bb.length && timingSafeEqual(ba, bb);
-}
-
-function extractToken(req: IncomingMessage, url: URL): string {
-  const auth = req.headers.authorization || "";
-  if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
-  const query = url.searchParams.get("token");
-  if (query) return query.trim();
-  return "";
 }
 
 function isTailscaleIpv4(ip: string): boolean {
@@ -142,67 +115,6 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
-}
-
-async function serveStatic(res: ServerResponse, filePath: string) {
-  const info = await stat(filePath).catch(() => null);
-  if (!info?.isFile()) {
-    res.writeHead(404).end();
-    return;
-  }
-  const data = await readFile(filePath);
-  const ext = extname(filePath).toLowerCase();
-  res.writeHead(200, {
-    "Content-Type": MIME[ext] || "application/octet-stream",
-    "Content-Length": data.length,
-    "Cache-Control": "no-store",
-  });
-  res.end(data);
-}
-
-async function serveRange(
-  req: IncomingMessage,
-  res: ServerResponse,
-  filePath: string,
-) {
-  const info = await stat(filePath).catch(() => null);
-  if (!info?.isFile()) {
-    res.writeHead(404).end();
-    return;
-  }
-  const size = info.size;
-  const ext = extname(filePath).toLowerCase();
-  const contentType = MIME[ext] || "application/octet-stream";
-  const range = req.headers.range;
-  if (range) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-    if (!match) {
-      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
-      return;
-    }
-    const start = match[1] ? Number(match[1]) : 0;
-    const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-    if (start < 0 || start > end || start >= size) {
-      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
-      return;
-    }
-    res.writeHead(206, {
-      "Content-Type": contentType,
-      "Content-Range": `bytes ${start}-${end}/${size}`,
-      "Accept-Ranges": "bytes",
-      "Content-Length": end - start + 1,
-      "Cache-Control": "no-store",
-    });
-    createReadStream(filePath, { start, end }).pipe(res);
-    return;
-  }
-  res.writeHead(200, {
-    "Content-Type": contentType,
-    "Accept-Ranges": "bytes",
-    "Content-Length": size,
-    "Cache-Control": "no-store",
-  });
-  createReadStream(filePath).pipe(res);
 }
 
 export class MobileBridge {
@@ -346,7 +258,7 @@ export class MobileBridge {
       const isProtected =
         url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/");
       if (isProtected) {
-        const provided = extractToken(req, url);
+        const provided = extractAuthToken(req, url);
         if (!provided || !safeEqual(provided, this.token)) {
           res.writeHead(401, {
             "Content-Type": "application/json; charset=utf-8",
@@ -358,12 +270,25 @@ export class MobileBridge {
         }
       }
 
+      if (req.method === "GET" && url.pathname === "/api/ping") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            mode: "desktop-bridge",
+            version: appVersion,
+          }),
+        );
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/api/events") {
         req.socket?.setNoDelay?.(true);
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
         });
         res.write(": connected\n\n");
         this.sseClients.add(res);
@@ -375,7 +300,7 @@ export class MobileBridge {
         req.socket?.setNoDelay?.(true);
         try {
           const raw = await readBody(req);
-          const parsed = raw ? JSON.parse(raw) : {};
+          const parsed = parseJsonBody(raw);
           const method = typeof parsed.method === "string" ? parsed.method : "";
           if (!rpcMethods.has(method)) {
             res.writeHead(403, {
@@ -411,7 +336,11 @@ export class MobileBridge {
             url.pathname.slice("/media/artifact/".length),
           );
           const artifact = this.deps.store.get<Artifact>("artifact", id);
-          await serveStatic(res, artifact.path);
+          const dl =
+            url.searchParams.get("download") === "1"
+              ? artifact.path.split(/[\\/]/).pop() || "artifact"
+              : undefined;
+          await serveMediaWithRange(req, res, artifact.path, dl);
         } catch {
           res.writeHead(404).end();
         }
@@ -428,7 +357,11 @@ export class MobileBridge {
             url.searchParams.get("path") ?? "",
             url.searchParams.get("base") ?? undefined,
           );
-          await serveStatic(res, resolved);
+          const dl =
+            url.searchParams.get("download") === "1"
+              ? resolved.split(/[\\/]/).pop() || "download"
+              : undefined;
+          await serveMediaWithRange(req, res, resolved, dl);
         } catch {
           res.writeHead(404).end();
         }
@@ -441,7 +374,11 @@ export class MobileBridge {
             url.searchParams.get("path") ?? "",
             url.searchParams.get("base") ?? undefined,
           );
-          await serveRange(req, res, resolved);
+          const dl =
+            url.searchParams.get("download") === "1"
+              ? resolved.split(/[\\/]/).pop() || "download"
+              : undefined;
+          await serveMediaWithRange(req, res, resolved, dl);
         } catch {
           res.writeHead(404).end();
         }
@@ -461,10 +398,49 @@ export class MobileBridge {
             epId,
             url.searchParams.get("file") ?? "",
           );
-          await serveRange(req, res, resolved);
+          const dl =
+            url.searchParams.get("download") === "1"
+              ? resolved.split(/[\\/]/).pop() || "download"
+              : undefined;
+          await serveMediaWithRange(req, res, resolved, dl);
         } catch {
           res.writeHead(404).end();
         }
+        return;
+      }
+
+      if (
+        req.method === "GET" &&
+        this.deps.studio &&
+        url.pathname.startsWith("/media/studio-series/")
+      ) {
+        try {
+          const seriesId = decodeURIComponent(
+            url.pathname.slice("/media/studio-series/".length),
+          );
+          const resolved = this.deps.studio.resolveSeriesMediaFile(
+            seriesId,
+            url.searchParams.get("file") ?? "",
+          );
+          const dl =
+            url.searchParams.get("download") === "1"
+              ? resolved.split(/[\\/]/).pop() || "download"
+              : undefined;
+          await serveMediaWithRange(req, res, resolved, dl);
+        } catch {
+          res.writeHead(404).end();
+        }
+        return;
+      }
+
+      // Never fall through to SPA index.html for unmatched API or media routes.
+      if (url.pathname.startsWith("/api/")) {
+        res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Endpoint não encontrado." }));
+        return;
+      }
+      if (url.pathname.startsWith("/media/")) {
+        res.writeHead(404).end();
         return;
       }
 
@@ -472,12 +448,14 @@ export class MobileBridge {
         const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         const safe = resolve(rendererDir, normalize(rel));
         if (safe.startsWith(rendererDir) && existsSync(safe)) {
-          await serveStatic(res, safe);
+          await serveStaticAsset(req, res, safe, {
+            immutable: isHashedAssetPath(url.pathname),
+          });
           return;
         }
         const index = join(rendererDir, "index.html");
         if (existsSync(index)) {
-          await serveStatic(res, index);
+          await serveStaticAsset(req, res, index);
           return;
         }
       }

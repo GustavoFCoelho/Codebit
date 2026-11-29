@@ -320,6 +320,10 @@ label,
   color: var(--green);
   background: var(--green-bg);
 }
+.badge.danger {
+  border-color: var(--red-strong);
+  color: var(--red-strong);
+}
 .status-dot {
   display: inline-block;
   width: 7px;

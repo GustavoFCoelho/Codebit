@@ -2,16 +2,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { join, normalize, resolve } from "node:path";
 import { Store } from "../main/store";
 import { Runtime } from "../main/runtime";
 import { ImageBridge } from "../main/bridge";
@@ -21,6 +19,13 @@ import { DiscordService } from "../main/discord";
 import { BrowserService } from "../main/browser";
 import { StudioService } from "../main/studio";
 import { findCloudflared, hostFiles } from "../main/tunnel";
+import {
+  extractAuthToken,
+  isHashedAssetPath,
+  parseJsonBody,
+  serveMediaWithRange,
+  serveStaticAsset,
+} from "../main/http-static";
 import {
   createFileCrypto,
   headlessImagePreview,
@@ -39,39 +44,6 @@ export interface CodebitServerOptions {
   stopScript?: string;
   autoDetect?: boolean;
 }
-
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".webmanifest": "application/manifest+json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".bmp": "image/bmp",
-  ".ico": "image/x-icon",
-  ".avif": "image/avif",
-  ".ttf": "font/ttf",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".mov": "video/quicktime",
-  ".m4v": "video/mp4",
-  ".mkv": "video/x-matroska",
-  ".ogv": "video/ogg",
-  ".glb": "model/gltf-binary",
-  ".gltf": "model/gltf+json",
-  ".bin": "application/octet-stream",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".ogg": "audio/ogg",
-};
 
 const MAX_BODY_BYTES = 35 * 1024 * 1024;
 
@@ -99,16 +71,6 @@ function safeEqual(a: string, b: string) {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
-function extractToken(req: IncomingMessage, url: URL): string {
-  const auth = req.headers.authorization || "";
-  if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
-  const query = url.searchParams.get("token");
-  if (query) return query.trim();
-  const cookie = req.headers.cookie || "";
-  const match = /(?:^|;\s*)codebit_token=([^;]+)/.exec(cookie);
-  return match ? decodeURIComponent(match[1]) : "";
-}
-
 function setCors(req: IncomingMessage, res: ServerResponse) {
   const origin = req.headers.origin;
   res.setHeader("Access-Control-Allow-Origin", origin || "*");
@@ -133,81 +95,6 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
-}
-
-async function serveFile(res: ServerResponse, filePath: string) {
-  const info = await stat(filePath).catch(() => null);
-  if (!info?.isFile()) {
-    res.writeHead(404).end();
-    return;
-  }
-  const data = await readFile(filePath);
-  const ext = extname(filePath).toLowerCase();
-  res.writeHead(200, {
-    "Content-Type": MIME[ext] || "application/octet-stream",
-    "Content-Length": data.length,
-    "Cache-Control": "no-store",
-  });
-  res.end(data);
-}
-
-async function serveMediaWithRange(
-  req: IncomingMessage,
-  res: ServerResponse,
-  filePath: string,
-  downloadName?: string,
-) {
-  const info = await stat(filePath).catch(() => null);
-  if (!info?.isFile()) {
-    res.writeHead(404).end();
-    return;
-  }
-  const size = info.size;
-  const ext = extname(filePath).toLowerCase();
-  const contentType = MIME[ext] || "application/octet-stream";
-  const dispHeader: Record<string, string> = downloadName
-    ? {
-        "Content-Disposition": `attachment; filename="${downloadName.replace(/["\\\r\n]/g, "_")}"`,
-      }
-    : {};
-  const range = req.headers.range;
-  if (range) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-    if (!match) {
-      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
-      return;
-    }
-    const start = match[1] ? Number(match[1]) : 0;
-    const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-    if (
-      !Number.isFinite(start) ||
-      !Number.isFinite(end) ||
-      start < 0 ||
-      start > end ||
-      start >= size
-    ) {
-      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
-      return;
-    }
-    res.writeHead(206, {
-      "Content-Type": contentType,
-      "Content-Range": `bytes ${start}-${end}/${size}`,
-      "Accept-Ranges": "bytes",
-      "Content-Length": end - start + 1,
-      "Cache-Control": "no-store",
-      ...dispHeader,
-    });
-    createReadStream(filePath, { start, end }).pipe(res);
-    return;
-  }
-  res.writeHead(200, {
-    "Content-Type": contentType,
-    "Accept-Ranges": "bytes",
-    "Content-Length": size,
-    "Cache-Control": "no-store",
-    ...dispHeader,
-  });
-  createReadStream(filePath).pipe(res);
 }
 
 export async function startCodebitServer(options: CodebitServerOptions = {}) {
@@ -385,7 +272,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
     const isProtected =
       url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/");
     if (isProtected) {
-      const provided = extractToken(req, url);
+      const provided = extractAuthToken(req, url);
       if (!provided || !safeEqual(provided, token)) {
         res.writeHead(401, {
           "Content-Type": "application/json; charset=utf-8",
@@ -397,12 +284,21 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
       }
     }
 
+    if (req.method === "GET" && url.pathname === "/api/ping") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({ ok: true, mode: "headless", version: appVersion }),
+      );
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/events") {
       req.socket?.setNoDelay?.(true);
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
       });
       res.write(": connected\n\n");
       sseClients.add(res);
@@ -414,7 +310,7 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
       req.socket?.setNoDelay?.(true);
       try {
         const raw = await readBody(req);
-        const parsed = raw ? JSON.parse(raw) : {};
+        const parsed = parseJsonBody(raw);
         const method = typeof parsed.method === "string" ? parsed.method : "";
         if (!rpcMethods.has(method)) {
           res.writeHead(403, {
@@ -450,7 +346,11 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
           url.pathname.slice("/media/artifact/".length),
         );
         const artifact = store.get<Artifact>("artifact", id);
-        await serveFile(res, artifact.path);
+        const dl =
+          url.searchParams.get("download") === "1"
+            ? artifact.path.split(/[\\/]/).pop() || "artifact"
+            : undefined;
+        await serveMediaWithRange(req, res, artifact.path, dl);
       } catch {
         res.writeHead(404).end();
       }
@@ -467,7 +367,11 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
           url.searchParams.get("path") ?? "",
           url.searchParams.get("base") ?? undefined,
         );
-        await serveFile(res, resolved);
+        const dl =
+          url.searchParams.get("download") === "1"
+            ? resolved.split(/[\\/]/).pop() || "download"
+            : undefined;
+        await serveMediaWithRange(req, res, resolved, dl);
       } catch {
         res.writeHead(404).end();
       }
@@ -500,7 +404,11 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
           episodeId,
           url.searchParams.get("file") ?? "",
         );
-        await serveMediaWithRange(req, res, resolved);
+        const dl =
+          url.searchParams.get("download") === "1"
+            ? resolved.split(/[\\/]/).pop() || "download"
+            : undefined;
+        await serveMediaWithRange(req, res, resolved, dl);
       } catch {
         res.writeHead(404).end();
       }
@@ -516,10 +424,25 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
           seriesId,
           url.searchParams.get("file") ?? "",
         );
-        await serveMediaWithRange(req, res, resolved);
+        const dl =
+          url.searchParams.get("download") === "1"
+            ? resolved.split(/[\\/]/).pop() || "download"
+            : undefined;
+        await serveMediaWithRange(req, res, resolved, dl);
       } catch {
         res.writeHead(404).end();
       }
+      return;
+    }
+
+    // Never fall through to SPA index.html for unmatched API or media routes.
+    if (url.pathname.startsWith("/api/")) {
+      res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: false, error: "Endpoint não encontrado." }));
+      return;
+    }
+    if (url.pathname.startsWith("/media/")) {
+      res.writeHead(404).end();
       return;
     }
 
@@ -528,12 +451,14 @@ export async function startCodebitServer(options: CodebitServerOptions = {}) {
       const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
       const safe = resolve(rendererDir, normalize(rel));
       if (safe.startsWith(rendererDir) && existsSync(safe)) {
-        await serveFile(res, safe);
+        await serveStaticAsset(req, res, safe, {
+          immutable: isHashedAssetPath(url.pathname),
+        });
         return;
       }
       const index = join(rendererDir, "index.html");
       if (existsSync(index)) {
-        await serveFile(res, index);
+        await serveStaticAsset(req, res, index);
         return;
       }
     }

@@ -7,11 +7,14 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -228,6 +231,9 @@ class MainActivity : AppCompatActivity() {
                 if (store.active()?.id != active.id) return@runOnUiThread
                 if (reachable && offlineOverlay.visibility == View.VISIBLE) {
                     loadServer(active)
+                } else if (reachable) {
+                    // Voltou do bloqueio com a página ainda carregada: confere a proteção da VM.
+                    protectVmIfNeeded(active)
                 }
             }
         }
@@ -294,12 +300,39 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            // O servidor já marca os arquivos versionados como imutáveis e o index.html como
+            // no-cache: com o cache padrão, reabrir o app não baixa a interface inteira de novo.
+            cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = "$userAgentString CodebitAndroid/${BuildConfig.VERSION_NAME}"
         }
 
+        // Mantém o processo de renderização prioritário mesmo com a tela bloqueada, para o
+        // Android não descartar a página carregada na primeira falta de memória.
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+
         webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                // Se ainda assim o Android encerrar o processo de renderização, o app inteiro
+                // fecharia. Recriar a tela devolve a mesma VM em poucos segundos.
+                if (view != null) {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                // Duas mortes seguidas indicam uma página que não cabe na memória: fecha a tela
+                // em vez de recriá-la em laço.
+                val now = SystemClock.elapsedRealtime()
+                val looping = lastRendererRecoveryMs > 0L && now - lastRendererRecoveryMs < 15_000L
+                lastRendererRecoveryMs = now
+                if (!isFinishing && !isDestroyed) {
+                    if (looping) finish() else recreate()
+                }
+                return true
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -681,6 +714,20 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12.5f
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cb_text))
             }
+            val btnConnect = TextView(this).apply {
+                text = "⚡ Conectar a esta VM"
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_btn_primary)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.cb_bg))
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (36 * dp).toInt()
+                )
+                lp.topMargin = (8 * dp).toInt()
+                layoutParams = lp
+                setOnClickListener { connectToActiveVmFromPhone(a) }
+            }
             val actions = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 val lp = LinearLayout.LayoutParams(
@@ -713,12 +760,51 @@ class MainActivity : AppCompatActivity() {
             actions.addView(btnRestart)
             actions.addView(btnStop)
             card.addView(title)
+            card.addView(btnConnect)
             card.addView(actions)
             colabActiveSessionsList.addView(card)
         }
     }
 
-    private fun startColabVmFromPhone() {
+    // Entra numa VM que já está ligada (pelo PC ou por este celular) sem reiniciar nada nela.
+    private fun connectToActiveVmFromPhone(assignment: ColabAssignment) {
+        if (colabBusy) return
+        colabBusy = true
+        clearLogs()
+        syncColabUi()
+        showColabFeedback("Conectando à VM ${assignment.accelerator} que já está ligada…", isError = false)
+
+        ioExecutor.execute {
+            try {
+                val res = colabClient.attachToAssignment(assignment) { appendLog(it) }
+                runOnUiThread {
+                    colabBusy = false
+                    val profile = store.upsert("VM Colab (${res.gpu.substringBefore(" ")})", res.url, res.token)
+                    syncColabUi()
+                    if (res.vmProtected == false) {
+                        Toast.makeText(
+                            this,
+                            "Conectado, mas a VM está sem proteção contra a ociosidade do Colab. Use Reiniciar serviço.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(this, "Conectado à VM ${res.gpu}!", Toast.LENGTH_SHORT).show()
+                    }
+                    colabOverlay.visibility = View.GONE
+                    loadServer(profile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    colabBusy = false
+                    appendLog("[erro] ${e.message}")
+                    showColabFeedback(e.message ?: "Falha ao conectar à VM ativa.", isError = true)
+                    syncColabUi()
+                }
+            }
+        }
+    }
+
+    private fun startColabVmFromPhone(skipActiveCheck: Boolean = false) {
         if (colabBusy) return
         val cfg = colabStore.loadConfig().copy(
             gpu = selectedGpu,
@@ -730,6 +816,45 @@ class MainActivity : AppCompatActivity() {
                 "Importe primeiro o QR Autônomo do PC (ou informe TS_AUTHKEY) para a VM entrar no seu Tailscale.",
                 isError = true
             )
+            return
+        }
+        if (!skipActiveCheck) {
+            // Antes de alugar outra VM, confere se já existe uma ligada na conta (pelo PC, por
+            // exemplo): conectar a ela evita pagar Compute Units em dobro.
+            colabBusy = true
+            syncColabUi()
+            showColabFeedback("Verificando se já existe uma VM ligada…", isError = false)
+            ioExecutor.execute {
+                val active = try {
+                    colabClient.listAssignments()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                runOnUiThread {
+                    colabBusy = false
+                    syncColabUi()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val running = active.firstOrNull()
+                    if (running == null) {
+                        startColabVmFromPhone(skipActiveCheck = true)
+                    } else {
+                        renderActiveAssignments(active)
+                        AlertDialog.Builder(this)
+                            .setTitle("Já existe uma VM ligada")
+                            .setMessage(
+                                "Há uma VM ${running.accelerator} ativa na sua conta (${running.endpoint}). " +
+                                    "Conectar a ela não reinicia nada e evita pagar por duas VMs."
+                            )
+                            .setNegativeButton("Ligar outra") { _, _ ->
+                                startColabVmFromPhone(skipActiveCheck = true)
+                            }
+                            .setPositiveButton("Conectar") { _, _ ->
+                                connectToActiveVmFromPhone(running)
+                            }
+                            .show()
+                    }
+                }
+            }
             return
         }
         colabBusy = true
@@ -907,6 +1032,67 @@ class MainActivity : AppCompatActivity() {
         loadingBar.visibility = View.VISIBLE
         loadingBar.progress = 15
         webView.loadUrl(profile.launchUrl())
+        protectVmIfNeeded(profile)
+    }
+
+    // Se a VM perdeu a proteção contra a ociosidade do Colab (ou foi ligada por um app antigo,
+    // que não a armava), leva um token novo do túnel para o keeper dela rearmar. É silencioso:
+    // só avisa se, mesmo assim, a VM continuar desprotegida.
+    private fun protectVmIfNeeded(profile: ServerProfile) {
+        if (colabBusy || !colabClient.isAuthenticated()) return
+        val isVm = profile.name.contains("Colab", ignoreCase = true) ||
+            Uri.parse(profile.baseUrl).port == 4789
+        if (!isVm) return
+        try {
+            ioExecutor.execute {
+                try {
+                    if (!vmNeedsProtection(profile)) return@execute
+                    val running = colabClient.listAssignments().firstOrNull() ?: return@execute
+                    val res = colabClient.attachToAssignment(running) { }
+                    if (res.vmProtected == false) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(
+                                    this,
+                                    "VM sem proteção contra a ociosidade do Colab. Abra VM Colab e toque em Reiniciar serviço.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
+    // Pergunta ao servidor da VM (server.info) se o keeper dela está sem células de vigília.
+    private fun vmNeedsProtection(profile: ServerProfile): Boolean {
+        val conn = (URL("${profile.baseUrl.trimEnd('/')}/api/call").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 8000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer ${profile.token}")
+        }
+        try {
+            conn.outputStream.use {
+                it.write("{\"method\":\"server.info\",\"args\":{}}".toByteArray(Charsets.UTF_8))
+            }
+            if (conn.responseCode !in 200..299) return false
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val protection = org.json.JSONObject(body)
+                .optJSONObject("result")
+                ?.optJSONObject("vmProtection")
+                ?: return false
+            return protection.optString("state") != "protegida" ||
+                (protection.optInt("cells") < protection.optInt("cellsWanted") &&
+                    !protection.optBoolean("canRearm"))
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun showOffline(detail: String) {
@@ -930,6 +1116,42 @@ class MainActivity : AppCompatActivity() {
             btnSwitchOther.visibility = View.GONE
         }
         offlineOverlay.visibility = View.VISIBLE
+        explainOfflineVm(active)
+    }
+
+    // "Servidor inacessível" sozinho não diz se a VM foi desligada ou se é só a rede/Tailscale
+    // do celular. A conta Colab responde isso: há ou não uma VM ligada agora.
+    private fun explainOfflineVm(active: ServerProfile?) {
+        if (active == null || !colabClient.isAuthenticated()) return
+        val isVm = active.name.contains("Colab", ignoreCase = true) ||
+            Uri.parse(active.baseUrl).port == 4789
+        if (!isVm) return
+        val base = offlineReason.text.toString()
+        try {
+            ioExecutor.execute {
+                val hint = try {
+                    val running = colabClient.listAssignments().firstOrNull()
+                    if (running == null) {
+                        "Nenhuma VM está ligada na sua conta Colab: ela foi desligada (1 hora sem agente " +
+                            "atuando, desligamento manual ou limite do próprio Colab). Toque em VM Colab para ligar."
+                    } else {
+                        "Há uma VM ${running.accelerator} ligada na sua conta: o problema é de rede/Tailscale " +
+                            "ou de endereço. Toque em VM Colab e depois em Conectar a esta VM."
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (hint != null) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (offlineOverlay.visibility == View.VISIBLE && store.active()?.id == active.id) {
+                            offlineReason.text = "$base\n\n$hint"
+                        }
+                    }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     private fun openServerManager(allowClose: Boolean) {
@@ -1073,5 +1295,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    companion object {
+        // Sobrevive à recriação da Activity (o processo do app continua o mesmo).
+        private var lastRendererRecoveryMs = 0L
     }
 }

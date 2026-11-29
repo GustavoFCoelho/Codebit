@@ -10,7 +10,11 @@ import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, join } from "node:path";
 import { capture } from "./process";
 export async function within(root: string, path: string) {
-  const base = await realpath(root);
+  const base = await realpath(root).catch((e) => {
+    throw e?.code === "ENOENT"
+      ? new Error("A pasta de trabalho da tarefa não foi encontrada.")
+      : e;
+  });
   const target = await realpath(resolve(root, path)).catch((e) => {
     throw e?.code === "ENOENT"
       ? new Error(
@@ -54,6 +58,10 @@ export async function createWorktree(cwd: string, target: string, id: string) {
 }
 // The branch stays in the repository, with any commits made in the worktree.
 export async function removeWorktree(repo: string, target: string) {
+  if (!existsSync(target)) {
+    await capture("git", ["worktree", "prune"], repo, 15000).catch(() => {});
+    return;
+  }
   const r = await capture(
     "git",
     ["worktree", "remove", "--force", target],
@@ -128,16 +136,29 @@ export async function treeDiff(
     truncated: names.truncated || diff.truncated,
   };
 }
-export async function files(cwd: string, sub = "") {
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  directory: boolean;
+}
+export interface WorkspaceFilesResult {
+  items: WorkspaceFileEntry[];
+  truncated: boolean;
+  total: number;
+}
+const MAX_WORKSPACE_FILES = 500;
+export async function files(
+  cwd: string,
+  sub = "",
+): Promise<WorkspaceFilesResult> {
   const root = await within(cwd, sub);
   const entries = await readdir(root, { withFileTypes: true });
-  return entries
+  const sorted = entries
     .filter(
       (e) =>
         ![".git", "node_modules", "dist", ".next", ".venv"].includes(e.name) &&
         !e.isSymbolicLink(),
     )
-    .slice(0, 500)
     .map((e) => ({
       name: e.name,
       path: relative(cwd, join(root, e.name)),
@@ -148,14 +169,36 @@ export async function files(cwd: string, sub = "") {
         Number(b.directory) - Number(a.directory) ||
         a.name.localeCompare(b.name),
     );
+  const items = sorted.slice(0, MAX_WORKSPACE_FILES);
+  return {
+    items,
+    truncated: sorted.length > MAX_WORKSPACE_FILES,
+    total: sorted.length,
+  };
+}
+function isLikelyBinary(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 8192);
+  if (sampleLen === 0) return false;
+  let suspicious = 0;
+  for (let i = 0; i < sampleLen; i++) {
+    const b = buf[i];
+    if (b === 0) return true;
+    if (b < 7 || (b > 13 && b < 32 && b !== 27)) suspicious++;
+  }
+  return suspicious / sampleLen > 0.1;
 }
 export async function fileContent(cwd: string, path: string) {
   const target = await within(cwd, path);
   if ((await stat(target)).size > 2_000_000)
     throw new Error("Prévia limitada a arquivos de até 2 MB.");
-  return readFile(target, "utf8");
+  const buf = await readFile(target);
+  if (isLikelyBinary(buf))
+    throw new Error("Arquivo binário sem prévia de texto.");
+  return buf.toString("utf8");
 }
 export async function changes(cwd: string) {
+  if (!existsSync(cwd))
+    throw new Error("A pasta de trabalho da tarefa não foi encontrada.");
   if (!(await isGit(cwd)))
     return { git: false, diff: "", status: "", truncated: false };
   const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];

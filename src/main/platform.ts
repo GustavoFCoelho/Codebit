@@ -177,22 +177,75 @@ export async function headlessPrepareInstagramImage(
   return { width: 1080, height: 1080 };
 }
 
+const WINDOWS_SYSTEM_DIRS = new Set([
+  "$recycle.bin",
+  "system volume information",
+  "$winreagent",
+  "config.msi",
+  "recovery",
+  "documents and settings",
+]);
+
+function expandTilde(input: string): string {
+  if (input === "~") return homedir();
+  if (input.startsWith("~/") || input.startsWith("~\\")) {
+    return join(homedir(), input.slice(2));
+  }
+  return input;
+}
+
+async function listWindowsDrives(): Promise<RemoteDirListing> {
+  const candidates = Array.from({ length: 26 }, (_, i) =>
+    `${String.fromCharCode(65 + i)}:\\`,
+  );
+  const checks = await Promise.all(
+    candidates.map(async (drive) => {
+      const ok = await stat(drive)
+        .then((s) => s.isDirectory())
+        .catch(() => false);
+      return ok ? { name: drive, path: drive, isGit: false } : null;
+    }),
+  );
+  return {
+    path: "",
+    parent: undefined,
+    entries: checks.filter(
+      (e): e is { name: string; path: string; isGit: boolean } => e !== null,
+    ),
+  };
+}
+
 // Lists subdirectories on the host so a remote Desktop/Mobile client can pick
 // a project folder on the cloud VM without a native Electron file dialog.
 export async function browseDirectory(
   rawPath?: string,
 ): Promise<RemoteDirListing> {
+  const trimmed = rawPath?.trim() ?? "";
+  if (process.platform === "win32" && trimmed === "__drives__") {
+    return listWindowsDrives();
+  }
   const fallback =
     process.env.CODEBIT_WORKSPACE_DIR ||
     (existsSync("/content/workspace") ? "/content/workspace" : homedir());
-  const target = resolve(rawPath?.trim() ? rawPath.trim() : fallback);
+  const target = resolve(trimmed ? expandTilde(trimmed) : fallback);
   const info = await stat(target).catch(() => null);
-  if (!info?.isDirectory()) {
+  if (!info) {
     throw new Error(`Pasta não encontrada no servidor: ${target}`);
   }
+  if (!info.isDirectory()) {
+    throw new Error(
+      `O caminho informado é um arquivo, não uma pasta: ${target}`,
+    );
+  }
   const items = await readdir(target, { withFileTypes: true });
+  const isWin = process.platform === "win32";
   const entries = items
-    .filter((d) => d.isDirectory() && !d.name.startsWith("."))
+    .filter(
+      (d) =>
+        d.isDirectory() &&
+        !d.name.startsWith(".") &&
+        !(isWin && WINDOWS_SYSTEM_DIRS.has(d.name.toLowerCase())),
+    )
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, 200)
     .map((d) => {
@@ -206,7 +259,8 @@ export async function browseDirectory(
   const parent = dirname(target);
   return {
     path: target,
-    parent: parent !== target ? parent : undefined,
+    parent:
+      parent !== target ? parent : isWin ? "__drives__" : undefined,
     entries,
   };
 }

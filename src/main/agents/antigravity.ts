@@ -1106,8 +1106,9 @@ export class AntigravitySession implements AgentSession {
         ? allow
         : {
             decision: "deny",
-            reason:
-              "Modo Planejar: não altere arquivos. Escreva o plano e espere a aprovação do usuário.",
+            reason: this.task.orchestratorParentId
+              ? "Sub-sessão somente leitura: não altere arquivos. Publique sua análise ou parecer diretamente em texto, sem pedir aprovação humana."
+              : "Modo Planejar: não altere arquivos. Escreva o plano e espere a aprovação do usuário.",
           };
     }
     if (this.currentMode === "bypass") {

@@ -359,3 +359,111 @@ describe("Codebit Headless Server e Camada Linux (Fase 1)", () => {
     expect(entries.some((e) => e.kind === "assistant")).toBe(true);
   });
 });
+
+describe("Sinal de atividade para o auto-stop da VM (server.info)", () => {
+  it("conta só agente atuando: nem clientes conectados nem tarefa aguardando o usuário", async () => {
+    const dataDir = await tempDir("codebit-act-data-");
+    const workspace = await tempDir("codebit-act-ws-");
+    const startedBefore = Date.now();
+    const srv = await startCodebitServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      autoDetect: false,
+      imageMcpPath: "noop",
+    });
+    cleanups.push(() => srv.close());
+    srv.runtime.agents = (["claude"] as AgentId[]).map((id) => ({
+      id,
+      name: id,
+      auth: "ready",
+      models: [],
+      installations: [fakeInstallation(id)],
+      selected: fakeInstallation(id),
+    }));
+
+    const call = async (method: string, args: any = {}) => {
+      const res = await fetch(`${srv.url}/api/call`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${srv.token}`,
+        },
+        body: JSON.stringify({ method, args }),
+      });
+      const body = await res.json();
+      expect(body.ok).toBe(true);
+      return body.result;
+    };
+    const info = async () =>
+      (await call("server.info")) as {
+        activeTasks: number;
+        workingTasks: number;
+        waitingTasks: number;
+        lastWorkAt: number;
+      };
+
+    // A client connected to the event stream and polling the server is not activity.
+    const sseAbort = new AbortController();
+    cleanups.push(() => sseAbort.abort());
+    const sse = await fetch(
+      `${srv.url}/api/events?token=${encodeURIComponent(srv.token)}`,
+      { signal: sseAbort.signal },
+    );
+    expect(sse.status).toBe(200);
+    const boot = await info();
+    expect(boot.workingTasks).toBe(0);
+    expect(boot.waitingTasks).toBe(0);
+    expect(boot.lastWorkAt).toBeGreaterThanOrEqual(startedBefore);
+    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 5; i++) await info();
+    expect((await info()).lastWorkAt).toBe(boot.lastWorkAt);
+
+    const projDir = join(workspace, "proj");
+    await mkdir(projDir, { recursive: true });
+    const project = await call("project.add", { path: projDir });
+    const task = await call("task.create", {
+      projectId: project.id,
+      title: "Atividade",
+      agent: "claude",
+    });
+    const setTask = (patch: Record<string, unknown>) =>
+      srv.store.put("task", { ...srv.runtime.task(task.id), ...patch });
+
+    // Parked on an approval or a question: waiting for the user, not acting.
+    setTask({ status: "waiting" });
+    const waiting = await info();
+    expect(waiting.workingTasks).toBe(0);
+    expect(waiting.waitingTasks).toBe(1);
+    expect(waiting.activeTasks).toBe(1);
+    expect(waiting.lastWorkAt).toBe(boot.lastWorkAt);
+
+    // A turn in progress is an agent acting.
+    setTask({ status: "running" });
+    const beforeRun = Date.now();
+    const running = await info();
+    expect(running.workingTasks).toBe(1);
+    expect(running.waitingTasks).toBe(0);
+    expect(running.lastWorkAt).toBeGreaterThanOrEqual(beforeRun);
+
+    // Once it ends, the mark stays at the last moment of work.
+    setTask({ status: "idle" });
+    await new Promise((r) => setTimeout(r, 20));
+    const done = await info();
+    expect(done.workingTasks).toBe(0);
+    expect(done.lastWorkAt).toBe(running.lastWorkAt);
+
+    // Queued turns and background work (also behind a pending approval) count.
+    setTask({ status: "queued" });
+    expect((await info()).workingTasks).toBe(1);
+    setTask({ status: "idle", background: 2 });
+    expect((await info()).workingTasks).toBe(1);
+    setTask({ status: "waiting", background: 1 });
+    const mixed = await info();
+    expect(mixed.workingTasks).toBe(1);
+    expect(mixed.waitingTasks).toBe(0);
+
+    setTask({ status: "idle", background: undefined });
+    sseAbort.abort();
+  });
+});

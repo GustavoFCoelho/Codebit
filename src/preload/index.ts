@@ -100,6 +100,7 @@ const allowed = new Set([
   "colab.auth.cancel",
   "colab.startVm",
   "colab.restartService",
+  "colab.attachVm",
   "colab.stopVm",
   "colab.exportMobileBundle",
   "colab.rclone.test",
