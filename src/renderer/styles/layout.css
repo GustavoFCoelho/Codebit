@@ -29,6 +29,11 @@
   font-weight: 650;
   letter-spacing: -0.6px;
 }
+.mobile-drawer-close {
+  display: none;
+  margin-left: auto;
+  -webkit-app-region: no-drag;
+}
 .new-task {
   margin: 4px 14px 0;
   height: 36px;
@@ -139,11 +144,11 @@
   position: relative;
   justify-content: flex-start;
   width: 100%;
-  padding: 8px 10px 8px 26px;
+  padding: 7px 8px 7px 22px;
   font-size: 12px;
   border-radius: var(--radius);
   color: var(--text-2);
-  gap: 9px;
+  gap: 6px;
   text-align: left;
 }
 /* Archive and delete appear over a row on hover or keyboard focus. */
@@ -291,23 +296,40 @@
   border-color: var(--green);
 }
 .sidebar-bottom {
-  padding: 8px 8px 0;
+  padding: 6px 8px;
   border-top: 1px solid var(--border);
 }
 .sidebar-footer {
   display: flex;
   align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 2px;
+}
+.sidebar-footer-env {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sidebar-footer-actions {
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  height: 40px;
-  padding: 0 4px 0 8px;
+  flex-shrink: 0;
+}
+.footer-icon-label {
+  display: none;
 }
 .sidebar-footer .icon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   color: var(--muted);
 }
 .sidebar-footer .icon.active-link {
-  background: var(--selected);
+  background: var(--green-bg);
+  border-color: var(--green-border);
   color: var(--green-text);
 }
 .archived-note {
@@ -362,8 +384,9 @@
   -webkit-app-region: drag;
 }
 .title-context {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 200px;
+  min-width: 140px;
+  overflow: hidden;
   display: flex;
   align-items: baseline;
   gap: 12px;
@@ -372,6 +395,7 @@
   font-size: 16px;
   letter-spacing: -0.2px;
   font-weight: 600;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -395,19 +419,89 @@
   font-size: 13px;
   color: var(--muted);
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .title-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   align-self: stretch;
+  padding-right: 6px;
   -webkit-app-region: no-drag;
+}
+.title-task-actions-desktop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.title-manage-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.title-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+.title-toggle-icon.toggled {
+  background: var(--green-bg);
+  border-color: var(--green-border);
+  color: var(--green-text);
+}
+.mobile-actions-wrap {
+  display: none;
+  position: relative;
+}
+.mobile-actions-menu {
+  position: fixed;
+  top: calc(var(--titlebar-h) + 4px);
+  right: 10px;
+  z-index: 82;
+  min-width: 224px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
+}
+.mobile-actions-menu button {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  gap: 10px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.mobile-actions-menu button:not(:disabled):hover {
+  background: var(--hover-strong);
+  color: var(--text);
+}
+.mobile-actions-menu button.active {
+  color: var(--green-text);
+  background: var(--green-bg);
+}
+.mobile-actions-menu button.danger {
+  color: var(--red);
+  border-color: transparent;
 }
 .window-actions {
   height: 32px;
   align-self: flex-start;
   display: flex;
-  margin-left: 8px;
+  margin-left: 6px;
+  padding-left: 2px;
+  border-left: 1px solid var(--border);
 }
 .window-actions > button {
   width: 42px;
@@ -430,21 +524,44 @@
   background: var(--surface-1);
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 0 15px;
+  gap: 11px;
+  padding: 0 14px;
   font-size: 11px;
   color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
 }
 .statusbar > span,
 .statusbar > button {
   display: inline-flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
+  flex-shrink: 0;
+}
+.statusbar > button.status-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 .statusbar > button {
   font-size: 11px;
   padding: 0;
   color: var(--muted);
+}
+.statusbar .status-voice-btn {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+}
+.statusbar .status-voice-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.statusbar .status-voice-btn.active {
+  color: var(--green-text);
+  background: var(--green-bg);
+}
+.context-label-short {
+  display: none;
 }
 .context-meter .meter {
   width: 46px;
@@ -703,22 +820,22 @@
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--sunken);
   border: 1px solid var(--border);
 }
 .cloud-switch-opt {
   min-width: 0;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--muted);
-  gap: 5px;
+  gap: 4px;
   border: 1px solid transparent;
 }
 .cloud-switch-opt:not(:disabled):hover {

@@ -18,6 +18,7 @@ import {
   LayoutDashboard,
   LoaderCircle,
   MessageSquare,
+  MoreHorizontal,
   Palette,
   Play,
   Plus,
@@ -84,6 +85,25 @@ const CHANNEL_COLORS = [
   "#f4c3c0",
 ];
 
+const VALID_STUDIO_STATUSES: Set<StudioEpisodeStatus> = new Set([
+  "roteiro",
+  "producao",
+  "revisao",
+  "agendado",
+  "publicado",
+]);
+
+function normalizeEpisodeStatus(status: string): StudioEpisodeStatus {
+  return VALID_STUDIO_STATUSES.has(status as StudioEpisodeStatus)
+    ? (status as StudioEpisodeStatus)
+    : "roteiro";
+}
+
+function shortFolderLabel(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
+}
+
 function formatDuration(sec?: number) {
   if (!sec || sec <= 0) return "";
   const m = Math.floor(sec / 60);
@@ -109,6 +129,14 @@ export function StudioView({
   const [channelId, setChannelId] = useState<string>("");
   const [seriesId, setSeriesId] = useState<string>("");
   const [selectedEpId, setSelectedEpId] = useState<string>("");
+  const [mobileDeskOpen, setMobileDeskOpen] = useState(false);
+  const [studioMenuOpen, setStudioMenuOpen] = useState(false);
+  const studioMenuRef = useRef<HTMLDivElement>(null);
+  const studioTabsRef = useRef<HTMLDivElement>(null);
+  const [studioTabsScroll, setStudioTabsScroll] = useState({
+    left: false,
+    right: false,
+  });
   const [epFiles, setEpFiles] = useState<StudioEpisodeFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
 
@@ -577,6 +605,35 @@ export function StudioView({
     [episodes],
   );
 
+  useEffect(() => {
+    if (!studioMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!studioMenuRef.current?.contains(e.target as Node))
+        setStudioMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [studioMenuOpen]);
+
+  useEffect(() => {
+    const el = studioTabsRef.current;
+    if (!el) return;
+    const sync = () => {
+      setStudioTabsScroll({
+        left: el.scrollLeft > 4,
+        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      });
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      ro.disconnect();
+    };
+  }, [tab, channels.length]);
+
   const taskStatusOf = (taskId?: string) =>
     taskId ? snapshot?.tasks.find((t) => t.id === taskId) : undefined;
 
@@ -590,49 +647,67 @@ export function StudioView({
         onChange={(e) => void handleImportConfigFile(e)}
       />
       <div className="studio-topbar">
-        <div className="studio-channels" role="tablist" aria-label={tr("Canais")}>
-          <button
-            type="button"
-            className={`studio-pill ${!channelId ? "active" : ""}`}
-            onClick={() => {
-              setChannelId("");
-              setSeriesId("");
-            }}
-          >
-            <Clapperboard size={13} />
-            {tr("Todos os canais")}
-          </button>
+        <select
+          className="studio-channel-select"
+          aria-label={tr("Filtrar por canal")}
+          value={channelId}
+          onChange={(e) => {
+            setChannelId(e.target.value);
+            setSeriesId("");
+          }}
+        >
+          <option value="">{tr("Todos os canais")}</option>
           {channels.map((ch) => (
+            <option key={ch.id} value={ch.id}>
+              {ch.name}
+            </option>
+          ))}
+        </select>
+        <div className="studio-channels-wrap">
+          <div className="studio-channels" role="tablist" aria-label={tr("Canais")}>
             <button
-              key={ch.id}
               type="button"
-              className={`studio-pill ${channelId === ch.id ? "active" : ""}`}
+              className={`studio-pill ${!channelId ? "active" : ""}`}
               onClick={() => {
-                setChannelId(ch.id);
+                setChannelId("");
                 setSeriesId("");
               }}
             >
-              <span
-                className="studio-dot"
-                style={{ background: ch.color || "var(--green)" }}
-              />
-              {ch.name}
+              <Clapperboard size={13} />
+              {tr("Todos os canais")}
             </button>
-          ))}
-          <button
-            type="button"
-            className="studio-pill ghost"
-            onClick={openNewChannel}
-          >
-            <Plus size={13} />
-            {tr("Novo canal")}
-          </button>
+            {channels.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                className={`studio-pill ${channelId === ch.id ? "active" : ""}`}
+                onClick={() => {
+                  setChannelId(ch.id);
+                  setSeriesId("");
+                }}
+              >
+                <span
+                  className="studio-dot"
+                  style={{ background: ch.color || "var(--green)" }}
+                />
+                {ch.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="studio-pill ghost"
+              onClick={openNewChannel}
+            >
+              <Plus size={13} />
+              {tr("Novo canal")}
+            </button>
+          </div>
         </div>
 
         <div className="studio-top-actions">
           <button
             type="button"
-            className="quiet compact"
+            className="quiet compact studio-desktop-action"
             title={tr(
               "Importar arquivo JSON de canais e contas do Quadro (sem catálogo)",
             )}
@@ -643,7 +718,7 @@ export function StudioView({
           </button>
           <button
             type="button"
-            className="quiet compact"
+            className="quiet compact studio-desktop-action"
             title={tr("Importar pastas existentes do Quadro (ex.: D:\\Video Works)")}
             onClick={() => {
               if (!isRemoteConnected()) {
@@ -662,7 +737,7 @@ export function StudioView({
           </button>
           <button
             type="button"
-            className="quiet compact"
+            className="quiet compact studio-desktop-action"
             disabled={!selectedEp}
             onClick={() => {
               setPilotOrientation("");
@@ -674,7 +749,7 @@ export function StudioView({
           </button>
           <button
             type="button"
-            className="primary compact"
+            className="primary compact studio-new-ep-btn"
             disabled={!seriesList.length}
             title={
               seriesList.length
@@ -684,32 +759,148 @@ export function StudioView({
             onClick={openNewEpisode}
           >
             <Plus size={14} />
-            {tr("Novo episódio")}
+            <span className="studio-new-ep-full">{tr("Novo episódio")}</span>
+            <span className="studio-new-ep-short">{tr("Episódio")}</span>
           </button>
+          <div className="studio-mobile-menu-wrap" ref={studioMenuRef}>
+            <button
+              type="button"
+              className={`quiet icon studio-mobile-more ${studioMenuOpen ? "toggled" : ""}`}
+              aria-label={tr("Mais ações do Estúdio")}
+              aria-expanded={studioMenuOpen}
+              onClick={() => setStudioMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+            {studioMenuOpen && (
+              <div className="studio-mobile-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setStudioMenuOpen(false);
+                    openNewChannel();
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>{tr("Novo canal")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!channels.length}
+                  onClick={() => {
+                    setStudioMenuOpen(false);
+                    openNewSeries();
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>{tr("Nova série")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!selectedEp}
+                  onClick={() => {
+                    setStudioMenuOpen(false);
+                    setPilotOrientation("");
+                    setModal("pilot");
+                  }}
+                >
+                  <Zap size={14} />
+                  <span>{tr("Piloto automático")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setStudioMenuOpen(false);
+                    configFileRef.current?.click();
+                  }}
+                >
+                  <Upload size={14} />
+                  <span>{tr("Importar Config")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setStudioMenuOpen(false);
+                    if (!isRemoteConnected()) {
+                      void run(async () => {
+                        const res = await api("studio.importWorkspace", {});
+                        if (res) await refreshStudio();
+                      });
+                    } else {
+                      setImportPath("");
+                      setModal("import");
+                    }
+                  }}
+                >
+                  <FolderInput size={14} />
+                  <span>{tr("Importar Quadro")}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       <div className="studio-subbar">
-        <div className="studio-tabs">
-          {(
-            [
-              ["painel", LayoutDashboard, tr("Painel")],
-              ["episodios", Film, tr("Episódios")],
-              ["radar", Radar, tr("Radar & Cortes")],
-              ["agenda", Calendar, tr("Agenda")],
-              ["biblia", BookOpen, tr("Bíblia")],
-            ] as const
-          ).map(([id, Icon, label]) => (
+        <div
+          className={`studio-tabs-wrap ${studioTabsScroll.left ? "can-left" : ""} ${studioTabsScroll.right ? "can-right" : ""}`}
+        >
+          {studioTabsScroll.left && (
             <button
-              key={id}
               type="button"
-              className={`studio-tab ${tab === id ? "active" : ""}`}
-              onClick={() => setTab(id)}
+              className="studio-tab-scroll left"
+              aria-label={tr("Abas anteriores do Estúdio")}
+              onClick={() =>
+                studioTabsRef.current?.scrollBy({
+                  left: -140,
+                  behavior: "smooth",
+                })
+              }
             >
-              <Icon size={14} />
-              {label}
+              <ChevronLeft size={14} />
             </button>
-          ))}
+          )}
+          <div className="studio-tabs" ref={studioTabsRef}>
+            {(
+              [
+                ["painel", LayoutDashboard, tr("Painel")],
+                ["episodios", Film, tr("Episódios")],
+                ["radar", Radar, tr("Radar & Cortes")],
+                ["agenda", Calendar, tr("Agenda")],
+                ["biblia", BookOpen, tr("Bíblia")],
+              ] as const
+            ).map(([id, Icon, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`studio-tab ${tab === id ? "active" : ""}`}
+                onClick={() => setTab(id)}
+              >
+                <Icon size={14} />
+                {label}
+              </button>
+            ))}
+          </div>
+          {studioTabsScroll.right && (
+            <button
+              type="button"
+              className="studio-tab-scroll right"
+              aria-label={tr("Mais abas do Estúdio")}
+              onClick={() =>
+                studioTabsRef.current?.scrollBy({
+                  left: 140,
+                  behavior: "smooth",
+                })
+              }
+            >
+              <ChevronRight size={14} />
+            </button>
+          )}
         </div>
 
         <div className="studio-series-strip">
@@ -953,14 +1144,15 @@ export function StudioView({
           </div>
         </div>
       ) : tab === "episodios" ? (
-        <div className="studio-episodes-split">
+        <div className={`studio-episodes-split ${mobileDeskOpen ? "mobile-desk-open" : ""}`}>
           <div className="studio-kanban">
             {KANBAN_COLUMNS.map((col) => {
-              const colEps = filteredEpisodes.filter((e) =>
-                col.id === "agendado"
-                  ? e.status === "agendado" || e.status === "publicado"
-                  : e.status === col.id,
-              );
+              const colEps = filteredEpisodes.filter((e) => {
+                const st = normalizeEpisodeStatus(e.status);
+                return col.id === "agendado"
+                  ? st === "agendado" || st === "publicado"
+                  : st === col.id;
+              });
               return (
                 <div key={col.id} className="studio-column">
                   <div className="studio-col-head">
@@ -984,10 +1176,15 @@ export function StudioView({
                           role="button"
                           tabIndex={0}
                           className={`studio-ep-card ${selected ? "selected" : ""}`}
-                          onClick={() => setSelectedEpId(ep.id)}
+                          onClick={() => {
+                            setSelectedEpId(ep.id);
+                            setMobileDeskOpen(true);
+                          }}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ")
+                            if (e.key === "Enter" || e.key === " ") {
                               setSelectedEpId(ep.id);
+                              setMobileDeskOpen(true);
+                            }
                           }}
                         >
                           <div className="studio-ep-top">
@@ -1095,7 +1292,16 @@ export function StudioView({
             ) : (
               <>
                 <div className="studio-desk-head">
-                  <div>
+                  <button
+                    type="button"
+                    className="icon studio-desk-back"
+                    aria-label={tr("Voltar aos episódios")}
+                    title={tr("Voltar aos episódios")}
+                    onClick={() => setMobileDeskOpen(false)}
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  <div className="studio-desk-head-info">
                     <span className="studio-ep-num">
                       #{String(selectedEp.number).padStart(2, "0")} ·{" "}
                       {selectedEpSeries?.name}
@@ -1206,7 +1412,7 @@ export function StudioView({
                         <label>
                           {tr("Coluna")}
                           <select
-                            value={selectedEp.status}
+                            value={normalizeEpisodeStatus(selectedEp.status)}
                             onChange={(e) =>
                               void run(() =>
                                 api("studio.episode.update", {
@@ -1301,8 +1507,9 @@ export function StudioView({
                             {tr("Lendo pasta…")}
                           </p>
                         ) : !epFiles.length ? (
-                          <p className="help">
-                            {tr("Pasta vazia:")} <code>{selectedEp.folder}</code>
+                          <p className="help studio-empty-folder" title={selectedEp.folder}>
+                            {tr("Pasta vazia:")}{" "}
+                            <code>{shortFolderLabel(selectedEp.folder)}</code>
                           </p>
                         ) : (
                           epFiles.slice(0, 20).map((f) => (

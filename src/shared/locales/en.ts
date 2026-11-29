@@ -23,16 +23,20 @@ export const en: Record<string, string> = {
   "Priorizar API": "Prioritize API",
   "Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.":
     "Unchecked: use the subscription, switching to the API when its quota runs out. Checked: use the API from the start. API usage is billed separately.",
-  "Cadastre a chave deste agente em Configurações → Agentes para usar a API.":
-    "Add this agent's key in Settings → Agents to use the API.",
-  "Último acesso:": "Last access:",
-  "API · cobrança por consumo": "API · usage-based billing",
+  "Cadastre a chave em Configurações → Agentes para usar a API.":
+    "Add the key in Settings → Agents to use the API.",
+  "Usa cobrança por API desde o início.": "Uses API billing from the start.",
+  API: "API",
   Assinatura: "Subscription",
   "Conversa parada há mais de 1 hora com {used} de contexto: a próxima mensagem relê tudo sem o desconto de cache. Para gastar menos, envie /compact ou use Continuar com outro agente.":
     "This chat has been idle for over an hour with {used} of context: the next message rereads all of it without the cache discount. To spend less, send /compact or use Continue with another agent.",
   "Sub-agentes do CLI": "CLI sub-agents",
-  "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes. Desmarcado: todo o trabalho fica nesta sessão.":
-    "Checked: the agent may start the CLI's own sub-agents, in separate contexts, for searches and independent parts. Unchecked: all the work stays in this session.",
+  "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes.":
+    "Checked: the agent may start the CLI's own sub-agents, in separate contexts, for searches and independent parts.",
+  "Permite delegar buscas e partes independentes no CLI.":
+    "Allows delegating searches and independent parts inside the CLI.",
+  "Coordena sub-sessões reais na barra lateral.":
+    "Coordinates real sub-sessions in the sidebar.",
   "Nova tarefa": "New task",
   "Nova tarefa (Ctrl+N)": "New task (Ctrl+N)",
   "Nova conversa": "New chat",
@@ -62,7 +66,6 @@ export const en: Record<string, string> = {
   "Editar {name}": "Edit {name}",
   "Salve pedidos rápidos para rodar sem sair da conversa.":
     "Save quick requests to run without leaving the chat.",
-  "Seu workspace local": "Local workspace",
   "Mostrar tarefas ativas": "Show active tasks",
   Arquivadas: "Archived",
   "Skills e MCP": "Skills and MCP",
@@ -121,8 +124,8 @@ export const en: Record<string, string> = {
   Fechar: "Close",
   "UM WORKSPACE. SEUS AGENTES.": "ONE WORKSPACE. YOUR AGENTS.",
   "O que vamos construir?": "What are we building?",
-  "Codex, Claude, Devin e Antigravity, no mesmo lugar.":
-    "Codex, Claude, Devin and Antigravity, in one place.",
+  "Codex, Claude, Devin, Antigravity, DeepSeek, Venice e modelos locais, no mesmo lugar.":
+    "Codex, Claude, Devin, Antigravity, DeepSeek, Venice and local models, in one place.",
   "Seu código, suas ferramentas e seus modelos de imagem.":
     "Your code, your tools and your image models.",
   "Abrir um projeto": "Open a project",
@@ -428,7 +431,7 @@ export const en: Record<string, string> = {
     "Leave empty to use the CLI default. Identifiers entered by hand are checked by the agent when a task starts.",
   "Modelo padrão {agent}": "Default model {agent}",
   "Salvar padrões": "Save defaults",
-  "Um fluxo, cinco agentes": "One flow, five agents",
+  "Um fluxo, sete agentes": "One flow, seven agents",
   "Conversa em streaming": "Streaming chat",
   "Retomar tarefas": "Resume tasks",
   "Aprovações na conversa": "Approvals in the chat",
@@ -438,8 +441,8 @@ export const en: Record<string, string> = {
   "O login continua sendo gerenciado pelo agente.":
     "Login is still handled by the agent.",
   "Se necessário, execute no terminal:": "If needed, run in the terminal:",
-  "No agy, entre com a sua conta Google.":
-    "In agy, sign in with your Google account.",
+  "No agy, entre com a sua conta Google. DeepSeek e Venice usam chave de API; Local usa servidor compatível na máquina.":
+    "In agy, sign in with your Google account. DeepSeek and Venice use an API key; Local uses a compatible server on the machine.",
   "Uma instalação detectada ainda pode exigir login ou atualização. O Codebit informa falhas de protocolo sem substituir o agente.":
     "A detected installation may still need a login or an update. Codebit reports protocol failures without replacing the agent.",
   "Diretrizes para os agentes": "Guidelines for the agents",
@@ -1295,4 +1298,25 @@ export const en: Record<string, string> = {
   "Enviar selecionados para o Drive": "Upload selected to Drive",
   "Baixar novos da VM (Drive → PC)": "Download new from VM (Drive → PC)",
   "Log de sincronização com o Google Drive": "Google Drive sync log",
+  "Fechar menu": "Close menu",
+  "Menos ferramentas": "Fewer tools",
+  "Mais ferramentas": "More tools",
+  Ajustes: "Settings",
+  "Ações da tarefa": "Task actions",
+  "Contexto: {used}": "Context: {used}",
+  "Voltar à conversa": "Back to chat",
+  "Abas anteriores": "Previous tabs",
+  "Mais abas": "More tabs",
+  "Abrir .md": "Open .md",
+  "Na pasta": "In folder",
+  "Gerencie os CLIs e modelos disponíveis no host conectado.":
+    "Manage the CLIs and models available on the connected host.",
+  "Seções anteriores": "Previous sections",
+  "Mais seções": "More sections",
+  "Filtrar por canal": "Filter by channel",
+  Episódio: "Episode",
+  "Mais ações do Estúdio": "More Studio actions",
+  "Abas anteriores do Estúdio": "Previous Studio tabs",
+  "Mais abas do Estúdio": "More Studio tabs",
+  "Voltar aos episódios": "Back to episodes",
 };

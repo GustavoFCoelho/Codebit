@@ -79,7 +79,7 @@
   align-items: center;
 }
 .tester-proposer-controls select {
-  padding: 6px 9px;
+  padding: 6px 28px 6px 10px;
   font-size: 12px;
   max-width: 180px;
 }

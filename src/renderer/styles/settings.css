@@ -5,7 +5,18 @@
   display: grid;
   grid-template-columns: 196px minmax(0, 1fr);
 }
+.settings-nav-wrap {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.settings-nav-scroll {
+  display: none;
+}
 .settings-nav {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -220,13 +231,14 @@ input.narrow {
 .installation-choice select {
   font-size: 11px;
   width: 100%;
-  padding: 8px;
+  padding: 8px 28px 8px 10px;
 }
 .settings-inspector {
   background: var(--surface-2);
   border: 1px solid var(--border-card);
   border-radius: var(--radius-lg);
   padding: 22px;
+  margin-bottom: 20px;
   align-self: start;
 }
 .settings-inspector > h3 {
@@ -444,7 +456,7 @@ input.narrow {
   bottom: 47px;
   left: calc(50% + 110px);
   transform: translateX(-50%);
-  z-index: 40;
+  z-index: 90;
   max-width: min(750px, 75vw);
   min-width: 300px;
   display: flex;
@@ -475,7 +487,7 @@ input.narrow {
   padding: 30px;
   background: #050b10b8;
   backdrop-filter: blur(4px);
-  z-index: 30;
+  z-index: 80;
 }
 .modal {
   background: var(--surface-2);

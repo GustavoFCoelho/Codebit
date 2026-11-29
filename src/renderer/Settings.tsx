@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bot,
   Check,
+  ChevronLeft,
   ChevronRight,
   CircleAlert,
   Code2,
@@ -41,7 +42,7 @@ import {
   defaultGuidelines,
   defaultDeleteGuard,
 } from "../shared/types";
-import { api } from "./api";
+import { api, hasDesktopShell } from "./api";
 import { Switch } from "./parts";
 import { ReviewerForm } from "./Reviewer";
 import { uiLocale, setLanguage, tr } from "./i18n";
@@ -61,7 +62,9 @@ const sections = () => [
     icon: Bot,
     name: tr("Agentes"),
     title: tr("Agentes e modelos"),
-    description: tr("Use os CLIs instalados neste computador."),
+    description: hasDesktopShell()
+      ? tr("Use os CLIs instalados neste computador.")
+      : tr("Gerencie os CLIs e modelos disponíveis no host conectado."),
   },
   {
     id: "Comportamento",
@@ -168,6 +171,8 @@ export function SettingsView({
   onTestSkill?: (skillId: string) => void;
 }) {
   const [tab, setTab] = useState(extensionsOnly ? "Skills" : "Agentes");
+  const navRef = useRef<HTMLElement>(null);
+  const [navScroll, setNavScroll] = useState({ left: false, right: false });
   const [settings, setSettings] = useState<Settings>();
   const [mdAssoc, setMdAssoc] = useState<MarkdownAssociation>();
   const [imgAssoc, setImgAssoc] = useState<ImageAssociation>();
@@ -190,6 +195,28 @@ export function SettingsView({
   useEffect(() => {
     setTab(extensionsOnly ? "Skills" : "Agentes");
   }, [extensionsOnly]);
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const sync = () => {
+      setNavScroll({
+        left: el.scrollLeft > 4,
+        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      });
+    };
+    const active = el.querySelector<HTMLButtonElement>("button.selected");
+    active?.scrollIntoView({ inline: "center", block: "nearest" });
+    sync();
+    const raf = requestAnimationFrame(sync);
+    el.addEventListener("scroll", sync, { passive: true });
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener("scroll", sync);
+      ro.disconnect();
+    };
+  }, [tab, !!settings]);
   useEffect(() => {
     if (tab === "Skills" || tab === "MCP")
       void run(async () =>
@@ -230,25 +257,54 @@ export function SettingsView({
   const section = list.find((s) => s.id === tab) ?? list[0];
   return (
     <div className="settings-page">
-      <nav
-        className="settings-nav"
-        aria-label={tr("Seções das configurações")}
+      <div
+        className={`settings-nav-wrap ${navScroll.left ? "can-left" : ""} ${navScroll.right ? "can-right" : ""}`}
       >
-        {list.map((s) => (
+        {navScroll.left && (
           <button
-            key={s.id}
-            className={tab === s.id ? "selected" : ""}
-            aria-current={tab === s.id ? "page" : undefined}
-            onClick={() => {
-              setTab(s.id);
-              setNotice("");
-            }}
+            type="button"
+            className="settings-nav-scroll left"
+            aria-label={tr("Seções anteriores")}
+            onClick={() =>
+              navRef.current?.scrollBy({ left: -140, behavior: "smooth" })
+            }
           >
-            <s.icon size={16} />
-            {s.name}
+            <ChevronLeft size={14} />
           </button>
-        ))}
-      </nav>
+        )}
+        <nav
+          ref={navRef}
+          className="settings-nav"
+          aria-label={tr("Seções das configurações")}
+        >
+          {list.map((s) => (
+            <button
+              key={s.id}
+              className={tab === s.id ? "selected" : ""}
+              aria-current={tab === s.id ? "page" : undefined}
+              onClick={() => {
+                setTab(s.id);
+                setNotice("");
+              }}
+            >
+              <s.icon size={16} />
+              {s.name}
+            </button>
+          ))}
+        </nav>
+        {navScroll.right && (
+          <button
+            type="button"
+            className="settings-nav-scroll right"
+            aria-label={tr("Mais seções")}
+            onClick={() =>
+              navRef.current?.scrollBy({ left: 140, behavior: "smooth" })
+            }
+          >
+            <ChevronRight size={14} />
+          </button>
+        )}
+      </div>
       <div className="settings-content">
         <div className="settings-heading">
           <div>
@@ -530,7 +586,7 @@ export function SettingsView({
               </div>
             </section>
             <aside className="settings-inspector">
-              <h3>{tr("Um fluxo, cinco agentes")}</h3>
+              <h3>{tr("Um fluxo, sete agentes")}</h3>
               <div className="capability-list">
                 {[
                   tr("Conversa em streaming"),
@@ -554,7 +610,9 @@ export function SettingsView({
               <code className="command">devin auth login</code>
               <code className="command">agy</code>
               <p className="help">
-                {tr("No agy, entre com a sua conta Google.")}
+                {tr(
+                  "No agy, entre com a sua conta Google. DeepSeek e Venice usam chave de API; Local usa servidor compatível na máquina.",
+                )}
               </p>
               <div className="divider" />
               <p className="help">

@@ -85,21 +85,35 @@ export function ContextMeter({
   const number = (n: number) => n.toLocaleString(uiLocale());
   const label = !size ? (
     <>
-      {used
-        ? tr("Contexto: {used} usados", { used: formatTokens(used) })
-        : tr("Contexto: após a resposta")}
+      <span className="context-label-full">
+        {used
+          ? tr("Contexto: {used} usados", { used: formatTokens(used) })
+          : tr("Contexto: após a resposta")}
+      </span>
+      <span className="context-label-short">
+        {used
+          ? tr("Contexto: {used}", { used: formatTokens(used) })
+          : tr("Contexto: após a resposta")}
+      </span>
     </>
   ) : (
     <>
       <span className="meter">
         <span style={{ width: `${share}%` }} />
       </span>
-      {used === undefined
-        ? tr("Contexto: {size}", { size: formatTokens(size) })
-        : tr("Contexto: {free} livres de {size}", {
-            free: formatTokens(Math.max(0, size - used)),
-            size: formatTokens(size),
-          })}
+      <span className="context-label-full">
+        {used === undefined
+          ? tr("Contexto: {size}", { size: formatTokens(size) })
+          : tr("Contexto: {free} livres de {size}", {
+              free: formatTokens(Math.max(0, size - used)),
+              size: formatTokens(size),
+            })}
+      </span>
+      <span className="context-label-short">
+        {used === undefined
+          ? formatTokens(size)
+          : `${formatTokens(Math.max(0, size - used))} / ${formatTokens(size)}`}
+      </span>
     </>
   );
   const title = !size

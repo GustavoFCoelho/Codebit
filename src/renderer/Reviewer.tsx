@@ -178,7 +178,7 @@ export function ReviewerControl({
         title="Revisor"
       >
         <ShieldCheck size={15} />
-        <span>Revisor</span>
+        <span className="truncate">Revisor</span>
       </button>
       {open && (
         <div

@@ -178,7 +178,7 @@ export function SkillsManager({
             {tr("Importar pasta…")}
           </button>
           <button
-            className="icon"
+            className="quiet icon"
             title={tr("Sincronizar pasta do cofre")}
             aria-label={tr("Sincronizar pasta do cofre")}
             onClick={() =>
@@ -191,7 +191,7 @@ export function SkillsManager({
             <RefreshCw size={15} />
           </button>
           <button
-            className="icon"
+            className="quiet icon"
             title={tr("Abrir pasta do cofre")}
             aria-label={tr("Abrir pasta do cofre")}
             onClick={() => void run(() => api("skills.openFolder"))}

@@ -43,6 +43,7 @@ import {
   onAppEvent,
 } from "./api";
 import { tr, useLanguage } from "./i18n";
+import { Switch } from "./parts";
 import type {
   ColabBootResult,
   ColabGpuType,
@@ -969,7 +970,7 @@ export function CloudMonitor({
             <div className={`cm-kpi ${balanceTone}`}>
               <span className="cm-kpi-label">{tr("Compute Units disponíveis")}</span>
               <strong className="cm-kpi-value">
-                {colab.usage.currentBalance.toFixed(2)} <small>CU</small>
+                {colab.usage.currentBalance.toFixed(1)} <small>CU</small>
               </strong>
               <span className="cm-kpi-sub">
                 {tr("Atualizado às {time}", {
@@ -984,7 +985,7 @@ export function CloudMonitor({
             <div className="cm-kpi">
               <span className="cm-kpi-label">{tr("Consumo atual")}</span>
               <strong className="cm-kpi-value">
-                {colab.usage.consumptionRateHourly.toFixed(2)}{" "}
+                {colab.usage.consumptionRateHourly.toFixed(1)}{" "}
                 <small>CU/h</small>
               </strong>
               <span className="cm-kpi-sub">
@@ -1004,7 +1005,7 @@ export function CloudMonitor({
               <span className="cm-kpi-sub">
                 {sessionBurned !== undefined
                   ? tr("Sessão atual: ~{cu} CU", {
-                      cu: sessionBurned.toFixed(2),
+                      cu: sessionBurned.toFixed(1),
                     })
                   : tr("Sem gasto ativo")}
               </span>
@@ -1150,7 +1151,7 @@ export function CloudMonitor({
           /* Authenticated: 1-Click Start / Stop Controls */
           <div className="cm-vm-controls">
             {!colab.config.hasRcloneConf && (
-              <div className="cm-callout">
+              <div className="cm-callout warn">
                 <TriangleAlert size={16} />
                 <div style={{ flex: 1 }}>
                   <strong>{tr("RCLONE_CONF ainda não salvo no Codebit")}</strong>
@@ -1185,24 +1186,22 @@ export function CloudMonitor({
             </div>
 
             <div className="cm-vm-action-bar">
-              <label className="cm-check">
-                <input
-                  type="checkbox"
+              <div className="cm-vm-switches">
+                <Switch
                   checked={fallbackGpu}
                   disabled={colab.booting}
-                  onChange={(e) => setFallbackGpu(e.target.checked)}
-                />
-                <span>{tr("Fallback por VRAM (G4 → A100 → H100 → L4 → T4)")}</span>
-              </label>
-              <label className="cm-check">
-                <input
-                  type="checkbox"
+                  onChange={setFallbackGpu}
+                >
+                  {tr("Fallback por VRAM (G4 → A100 → H100 → L4 → T4)")}
+                </Switch>
+                <Switch
                   checked={highMem}
                   disabled={colab.booting}
-                  onChange={(e) => setHighMem(e.target.checked)}
-                />
-                <span>{tr("High-RAM")}</span>
-              </label>
+                  onChange={setHighMem}
+                >
+                  {tr("High-RAM")}
+                </Switch>
+              </div>
 
               <div className="cm-vm-buttons">
                 <button

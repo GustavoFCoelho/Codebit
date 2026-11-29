@@ -197,7 +197,7 @@ button.danger {
   width: auto;
   max-width: 150px;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 28px 0 10px;
   font-size: 12px;
 }
 .quick-chat-options .mode-toggle {
@@ -235,10 +235,6 @@ button.danger {
 .board-link .status-dot {
   margin-left: auto;
 }
-/* The two links under the search share its spacing. */
-.board-link + .board-link {
-  margin-top: -16px;
-}
 .settings-mode {
   width: fit-content;
   margin: 0;
@@ -249,11 +245,14 @@ button.danger {
 }
 /* Image files mentioned in the chat open in the side panel. */
 .file-link {
-  color: var(--green);
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
+  color: var(--green-text);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(100, 206, 142, 0.35);
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+.file-link:hover {
+  border-bottom-color: var(--green);
 }
 .file-link code {
   color: inherit;

@@ -36,6 +36,19 @@ export function Board({
   const running = cards.filter((c) => busy.includes(c.task.status)).length;
   const available = snapshot.tasks.filter((t) => !t.boardAt && !t.archived);
   const add = (id: string) => run(() => api("task.board", { id, on: true }));
+  const orderedCards = [...cards].sort((a, b) => {
+    const aWait =
+      a.entries.some((e) => e.kind === "request" && !e.resolved) ||
+      a.task.status === "waiting"
+        ? 1
+        : 0;
+    const bWait =
+      b.entries.some((e) => e.kind === "request" && !e.resolved) ||
+      b.task.status === "waiting"
+        ? 1
+        : 0;
+    return bWait - aWait;
+  });
   return (
     <div
       className={`board ${over ? "drag-over" : ""}`}
@@ -65,41 +78,43 @@ export function Board({
             : `${running} tarefas em execução`}
         </span>
       </div>
-      <div className="board-grid">
-        {cards.map((card) => (
-          <BoardCardView
-            key={card.task.id}
-            card={card}
-            model={snapshot.agents
-              .find((a) => a.id === card.task.agent)
-              ?.models.find((m) => m.id === card.task.model)}
-            run={run}
-            onOpen={onOpen}
-          />
-        ))}
-        <div className="board-drop" aria-label="Soltar tarefa">
-          <LayoutGrid size={26} />
-          <strong>Solte aqui para iniciar</strong>
-          <small>
-            Arraste tarefas da barra lateral para executá-las em paralelo.
-          </small>
-          <select
-            aria-label="Adicionar tarefa ao quadro"
-            value=""
-            disabled={!available.length}
-            onChange={(e) => void add(e.target.value)}
-          >
-            <option value="">
-              {available.length
-                ? "Ou escolha uma tarefa…"
-                : "Todas as tarefas já estão no quadro"}
-            </option>
-            {available.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title}
+      <div className="board-scroll">
+        <div className="board-grid">
+          {orderedCards.map((card) => (
+            <BoardCardView
+              key={card.task.id}
+              card={card}
+              model={snapshot.agents
+                .find((a) => a.id === card.task.agent)
+                ?.models.find((m) => m.id === card.task.model)}
+              run={run}
+              onOpen={onOpen}
+            />
+          ))}
+          <div className="board-drop" aria-label="Soltar tarefa">
+            <LayoutGrid size={26} />
+            <strong>Solte aqui para iniciar</strong>
+            <small>
+              Arraste tarefas da barra lateral para executá-las em paralelo.
+            </small>
+            <select
+              aria-label="Adicionar tarefa ao quadro"
+              value=""
+              disabled={!available.length}
+              onChange={(e) => void add(e.target.value)}
+            >
+              <option value="">
+                {available.length
+                  ? "Ou escolha uma tarefa…"
+                  : "Todas as tarefas já estão no quadro"}
               </option>
-            ))}
-          </select>
+              {available.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
       <BoardComposer snapshot={snapshot} run={run} />
@@ -123,12 +138,15 @@ const BoardCardView = memo(
     const [text, setText] = useState("");
     const log = useRef<HTMLDivElement>(null);
     const active = busy.includes(task.status);
-    const pending = card.entries.filter((e) => e.kind === "request");
+    const pending = card.entries.filter((e) => e.kind === "request" && !e.resolved);
     const recent = card.entries.filter((e) => e.kind !== "request");
-    // New activity shows at the bottom of the card.
+    const visualStatus = pending.length ? "waiting" : task.status;
+    // New activity shows at the bottom of the card when no approval is blocking it.
     useLayoutEffect(() => {
-      log.current?.scrollTo({ top: log.current.scrollHeight });
-    }, [card]);
+      const el = log.current;
+      if (!el || pending.length) return;
+      el.scrollTo({ top: el.scrollHeight });
+    }, [card, pending.length]);
     const send = () =>
       run(async () => {
         await api(active ? "task.enqueue" : "task.send", {
@@ -140,54 +158,58 @@ const BoardCardView = memo(
       });
     return (
       <article
-        className={`board-card status-${task.status}`}
+        className={`board-card status-${visualStatus} ${pending.length ? "has-pending" : ""}`}
         aria-label={task.title}
       >
         <header>
-          <strong title={task.title}>{task.title}</strong>
-          <span className={`badge agent-badge ${task.agent}`}>
-            <AgentMark agent={task.agent} />
-            {agentNames[task.agent]}
-            {model ? ` · ${model.name}` : ""}
-          </span>
-          <span className="card-status">
-            <span
-              className={`status-dot ${task.status === "waiting" ? "amber" : task.status === "failed" ? "red" : busy.includes(task.status) ? "" : "muted-dot"}`}
-            />
-            {statusName(task)}
-          </span>
-          <span className="card-actions">
-            <button
-              className="icon"
-              title="Abrir conversa"
-              aria-label="Abrir conversa"
-              onClick={() => onOpen(task.id)}
-            >
-              <MessageSquare size={14} />
-            </button>
-            {active && (
+          <div className="board-card-top">
+            <strong title={task.title}>{task.title}</strong>
+            <span className="card-actions">
               <button
                 className="icon"
-                title="Interromper"
-                aria-label="Interromper"
+                title="Abrir conversa"
+                aria-label="Abrir conversa"
+                onClick={() => onOpen(task.id)}
+              >
+                <MessageSquare size={14} />
+              </button>
+              {active && (
+                <button
+                  className="icon"
+                  title="Interromper"
+                  aria-label="Interromper"
+                  onClick={() =>
+                    void run(() => api("task.interrupt", { id: task.id }))
+                  }
+                >
+                  <Square size={13} />
+                </button>
+              )}
+              <button
+                className="icon"
+                title="Tirar do quadro"
+                aria-label="Tirar do quadro"
                 onClick={() =>
-                  void run(() => api("task.interrupt", { id: task.id }))
+                  void run(() => api("task.board", { id: task.id, on: false }))
                 }
               >
-                <Square size={13} />
+                <X size={14} />
               </button>
-            )}
-            <button
-              className="icon"
-              title="Tirar do quadro"
-              aria-label="Tirar do quadro"
-              onClick={() =>
-                void run(() => api("task.board", { id: task.id, on: false }))
-              }
-            >
-              <X size={14} />
-            </button>
-          </span>
+            </span>
+          </div>
+          <div className="board-card-sub">
+            <span className={`badge agent-badge ${task.agent}`}>
+              <AgentMark agent={task.agent} />
+              {agentNames[task.agent]}
+              {model ? ` · ${model.name}` : ""}
+            </span>
+            <span className="card-status">
+              <span
+                className={`status-dot ${visualStatus === "waiting" ? "amber" : visualStatus === "failed" ? "red" : busy.includes(visualStatus) ? "" : "muted-dot"}`}
+              />
+              {pending.length ? "Aguardando aprovação" : statusName(task)}
+            </span>
+          </div>
         </header>
         <div className="board-log" ref={log}>
           {!recent.length && !pending.length && (
@@ -238,10 +260,14 @@ const BoardCardView = memo(
               </div>
             ),
           )}
-          {pending.map((e) => (
-            <RequestCard key={e.id} entry={e} taskId={task.id} run={run} />
-          ))}
         </div>
+        {pending.length > 0 && (
+          <div className="board-pending-dock">
+            {pending.map((e) => (
+              <RequestCard key={e.id} entry={e} taskId={task.id} run={run} />
+            ))}
+          </div>
+        )}
         <footer>
           <div className="card-meta">
             <ContextMeter task={task} model={model} />

@@ -9,7 +9,7 @@ import {
 import { api, onAppEvent } from "./api";
 import { tr, useLanguage } from "./i18n";
 import "./styles/voice.css";
-const label = (phase: VoicePhase) =>
+export const voicePhaseLabel = (phase: VoicePhase) =>
   ({
     off: tr("Desligada"),
     checking: tr("Verificando motor local"),
@@ -26,9 +26,17 @@ const label = (phase: VoicePhase) =>
 export function VoicePanel({
   snapshot,
   onOpen,
+  embedded,
+  open,
+  onOpenChange,
+  onStateChange,
 }: {
   snapshot?: Snapshot;
   onOpen: (id: string) => void;
+  embedded?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onStateChange?: (state: VoiceState) => void;
 }) {
   useLanguage();
   const [state, setState] = useState<VoiceState>({
@@ -36,7 +44,12 @@ export function VoicePanel({
     enabled: false,
     options: defaultVoice,
   });
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = open ?? internalExpanded;
+  const setExpanded = (next: boolean) => {
+    setInternalExpanded(next);
+    onOpenChange?.(next);
+  };
   const [options, setOptions] = useState(defaultVoice);
   const [target, setTarget] = useState("");
   const [text, setText] = useState("");
@@ -45,11 +58,17 @@ export function VoicePanel({
   useEffect(() => {
     let live = true;
     const unsub = onAppEvent((e) => {
-      if (e.type === "voice" && live) setState(e.state);
+      if (e.type === "voice" && live) {
+        setState(e.state);
+        onStateChange?.(e.state);
+      }
     });
     void api<VoiceState>("voice.state")
       .then((v) => {
-        if (live) setState(v);
+        if (live) {
+          setState(v);
+          onStateChange?.(v);
+        }
       })
       .catch((e) => {
         if (live) setError(e.message);
@@ -95,6 +114,9 @@ export function VoicePanel({
     !!state.capabilities?.recognizers.some(
       (r) => r.id === options.recognizerId,
     );
+  if (embedded && !expanded && !state.enabled && !state.draft && !state.notice && !error) {
+    return null;
+  }
   return (
     <section
       className={`voice-panel ${audioActive ? "voice-active" : ""}`}
@@ -108,7 +130,7 @@ export function VoicePanel({
         >
           {audioActive ? <Mic size={15} /> : <MicOff size={15} />}
           <span>
-            {tr("Voz")} · {label(state.phase)}
+            {tr("Voz")} · {voicePhaseLabel(state.phase)}
           </span>
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>

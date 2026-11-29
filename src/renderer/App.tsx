@@ -61,11 +61,13 @@ import {
   Cloud,
   Globe,
   Clapperboard,
-  Monitor,
   Power,
   SlidersHorizontal,
   Box,
   Menu,
+  Mic,
+  MicOff,
+  MoreHorizontal,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -124,6 +126,7 @@ import {
   formatTokens,
   RequestCard,
   SectionLabel,
+  Switch,
   statusName,
   statusNames,
 } from "./parts";
@@ -155,7 +158,8 @@ import { ContextMeter } from "./Context";
 import { draftIds, getDraft, pruneDrafts, saveDraft } from "./drafts";
 import { DraftInput, useEditorDraft } from "./DraftInput";
 import { QuickChat, quickChatStatus, useQuickChat } from "./QuickChat";
-import { VoicePanel } from "./Voice";
+import { VoicePanel, voicePhaseLabel } from "./Voice";
+import type { VoiceState } from "../shared/voice";
 import { GamingBench } from "./GamingBench";
 import { SkillTester } from "./SkillTester";
 import { BrowserPane } from "./BrowserPane";
@@ -171,6 +175,37 @@ function useStable<T extends (...args: any[]) => any>(fn: T): T {
   const latest = useRef(fn);
   latest.current = fn;
   return useCallback(((...args) => latest.current(...args)) as T, []);
+}
+// Readable short model name when the CLI catalog has not resolved a label yet.
+function friendlyModelName(raw: string): string {
+  const id = raw.trim();
+  if (!id) return "";
+  const claude = /^claude-(opus|sonnet|haiku)-(\d+)[-.](\d+)(?:[-.]\d+)?$/i.exec(id);
+  if (claude) {
+    const fam = claude[1].charAt(0).toUpperCase() + claude[1].slice(1).toLowerCase();
+    return `${fam} ${claude[2]}.${claude[3]}`;
+  }
+  const gpt = /^gpt-(.+)$/i.exec(id);
+  if (gpt) return `GPT-${gpt[1]}`;
+  const gemini = /^gemini-([\d.]+)-(pro|flash)(?:-(high|low|medium|thinking))?$/i.exec(id);
+  if (gemini) {
+    const tier = gemini[2].charAt(0).toUpperCase() + gemini[2].slice(1).toLowerCase();
+    return `Gemini ${gemini[1]} ${tier}`;
+  }
+  return id;
+}
+// Inline backtick code spans for short plain-text notices and warnings.
+function renderInlineCode(text: string): ReactNode {
+  if (!text.includes("`")) return text;
+  return text.split(/(`[^`]+`)/g).map((part, i) =>
+    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+      <code key={i} className="inline-code">
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      part
+    ),
+  );
 }
 export default function App() {
   useLanguage();
@@ -246,6 +281,11 @@ export default function App() {
     typeof window !== "undefined" ? window.innerWidth > 820 : true,
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>();
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const mobileActionsRef = useRef<HTMLDivElement>(null);
   const [colabState, setColabState] = useState<ColabState>();
   const [webAuthRequired, setWebAuthRequired] = useState(() => needsWebToken());
   const [webAuthToken, setWebAuthToken] = useState("");
@@ -660,10 +700,30 @@ export default function App() {
     setView("workspace");
     setMobileNavOpen(false);
   });
-  // Close mobile sidebar drawer when changing view.
+  // Close mobile sidebar drawer when changing view or opening any dialog.
   useEffect(() => {
     setMobileNavOpen(false);
-  }, [view]);
+    setMobileActionsOpen(false);
+  }, [view, modal, deleting, removing, promptForm, mediaPickerOpen, chatOpen]);
+  useEffect(() => {
+    setMobileActionsOpen(false);
+  }, [task?.id]);
+  useEffect(() => {
+    if (!mobileActionsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!mobileActionsRef.current?.contains(e.target as Node))
+        setMobileActionsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileActionsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [mobileActionsOpen]);
   function startRename(t: Task) {
     setRenameId(t.id);
     setTitle(t.title);
@@ -839,7 +899,7 @@ export default function App() {
   const agentSummary = task
     ? [
         agentNames[task.agent],
-        selectedModel?.name ?? task.model,
+        selectedModel?.name ?? friendlyModelName(task.model),
         task.effort ? effortName(task.effort) : "",
       ]
         .filter(Boolean)
@@ -955,6 +1015,7 @@ export default function App() {
   // An empty project id creates a conversation without a project.
   function newTask(p = project?.id ?? snapshot?.projects[0]?.id ?? "") {
     if (modal === "handoff") closeModal();
+    setMobileNavOpen(false);
     setProjectId(p);
     setTitle("");
     setWorktree(false);
@@ -1347,6 +1408,14 @@ export default function App() {
         <div className="brand">
           <CodebitMark size={24} />
           <span>Codebit</span>
+          <button
+            type="button"
+            className="icon mobile-drawer-close"
+            aria-label={tr("Fechar menu")}
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <X size={18} />
+          </button>
         </div>
         <button
           className="primary new-task"
@@ -1412,8 +1481,8 @@ export default function App() {
                     className={`board-link ${view === "board" ? "active-link" : ""}`}
                     onClick={() => setView("board")}
                   >
-                    <LayoutGrid size={17} />
-                    {tr("Multitarefa")}
+                    <LayoutGrid size={15} />
+                    <span className="truncate">{tr("Multitarefa")}</span>
                     {(() => {
                       const running = snapshot?.tasks.filter(
                         (t) =>
@@ -1426,62 +1495,25 @@ export default function App() {
                     })()}
                   </button>
                   <button
-                    className={`board-link ${view === "gaming" ? "active-link" : ""}`}
-                    onClick={() => setView("gaming")}
-                  >
-                    <Gamepad2 size={17} />
-                    Gaming Bench
-                  </button>
-                  <button
-                    className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
-                    onClick={() => setView("skill-tester")}
-                  >
-                    <FlaskConical size={17} />
-                    Skill Tester
-                    {(() => {
-                      const pending = (snapshot?.skillTests ?? []).filter(
-                        (t) => t.outcome === "pending",
-                      ).length;
-                      return pending ? (
-                        <span className="badge">{pending}</span>
-                      ) : null;
-                    })()}
-                  </button>
-                  <button
                     className={`board-link ${view === "studio" ? "active-link" : ""}`}
                     onClick={() => setView("studio")}
                   >
-                    <Clapperboard size={17} />
-                    {tr("Estúdio de Vídeo")}
+                    <Clapperboard size={15} />
+                    <span className="truncate">{tr("Estúdio de Vídeo")}</span>
                   </button>
                   <button
                     className={`board-link ${view === "cloud" ? "active-link" : ""}`}
                     onClick={() => setView("cloud")}
                   >
-                    <Cloud size={17} />
-                    {tr("Nuvem & VM")}
+                    <Cloud size={15} />
+                    <span className="truncate">{tr("Nuvem & VM")}</span>
                     {colabState?.booting ? (
-                      <LoaderCircle size={13} className="spin" />
+                      <LoaderCircle size={12} className="spin" />
                     ) : colabState?.usage ? (
                       <span className="badge">
-                        {colabState.usage.currentBalance.toFixed(0)} CU
+                        {colabState.usage.currentBalance.toFixed(1)} CU
                       </span>
                     ) : null}
-                  </button>
-                  <button
-                    className={`board-link ${view === "browser" ? "active-link" : ""}`}
-                    onClick={() => setView("browser")}
-                  >
-                    <Globe size={17} />
-                    {tr("Navegador")}
-                  </button>
-                  <button
-                    className={`board-link ${mediaDoc || mediaPickerOpen ? "active-link" : ""}`}
-                    title={tr("Carregador de Vídeo e 3D")}
-                    onClick={() => setMediaPickerOpen(true)}
-                  >
-                    <Box size={17} />
-                    {tr("Vídeo & 3D")}
                   </button>
                   <button
                     className={`board-link ${chatOpen ? "active-link" : ""}`}
@@ -1490,8 +1522,8 @@ export default function App() {
                     )}
                     onClick={toggleChat}
                   >
-                    <Zap size={17} />
-                    {tr("Chat rápido")}
+                    <Zap size={15} />
+                    <span className="truncate">{tr("Chat rápido")}</span>
                     {quickChat && (
                       <span
                         className={`status-dot ${quickChat === "waiting" ? "amber" : ""}`}
@@ -1504,6 +1536,77 @@ export default function App() {
                     )}
                     <kbd>Ctrl J</kbd>
                   </button>
+                  {(() => {
+                    const secondaryActive =
+                      view === "browser" ||
+                      view === "gaming" ||
+                      view === "skill-tester" ||
+                      !!mediaDoc ||
+                      mediaPickerOpen;
+                    const expandedMore = moreToolsOpen || secondaryActive;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          className="board-link board-link-more"
+                          aria-expanded={expandedMore}
+                          onClick={() => setMoreToolsOpen((v) => !v)}
+                        >
+                          {expandedMore ? (
+                            <ChevronDown size={13} />
+                          ) : (
+                            <ChevronRight size={13} />
+                          )}
+                          <span className="truncate">
+                            {expandedMore
+                              ? tr("Menos ferramentas")
+                              : tr("Mais ferramentas")}
+                          </span>
+                        </button>
+                        {expandedMore && (
+                          <>
+                            <button
+                              className={`board-link ${view === "browser" ? "active-link" : ""}`}
+                              onClick={() => setView("browser")}
+                            >
+                              <Globe size={15} />
+                              <span className="truncate">{tr("Navegador")}</span>
+                            </button>
+                            <button
+                              className={`board-link ${view === "gaming" ? "active-link" : ""}`}
+                              onClick={() => setView("gaming")}
+                            >
+                              <Gamepad2 size={15} />
+                              <span className="truncate">Gaming Bench</span>
+                            </button>
+                            <button
+                              className={`board-link ${view === "skill-tester" ? "active-link" : ""}`}
+                              onClick={() => setView("skill-tester")}
+                            >
+                              <FlaskConical size={15} />
+                              <span className="truncate">Skill Tester</span>
+                              {(() => {
+                                const pending = (
+                                  snapshot?.skillTests ?? []
+                                ).filter((t) => t.outcome === "pending").length;
+                                return pending ? (
+                                  <span className="badge">{pending}</span>
+                                ) : null;
+                              })()}
+                            </button>
+                            <button
+                              className={`board-link ${mediaDoc || mediaPickerOpen ? "active-link" : ""}`}
+                              title={tr("Carregador de Vídeo e 3D")}
+                              onClick={() => setMediaPickerOpen(true)}
+                            >
+                              <Box size={15} />
+                              <span className="truncate">{tr("Vídeo & 3D")}</span>
+                            </button>
+                          </>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -1566,8 +1669,11 @@ export default function App() {
               />
             </div>
           )}
-          <div className="section-label">
-            <span>{tr("PROJETOS")}</span>
+          <SectionLabel
+            label={tr("PROJETOS")}
+            open={isOpen("projetos")}
+            onToggle={() => toggleSection("projetos")}
+          >
             <button
               className="icon"
               title={tr("Adicionar projeto")}
@@ -1576,13 +1682,13 @@ export default function App() {
             >
               <Plus size={15} />
             </button>
-          </div>
-          {!snapshot?.projects.length && (
+          </SectionLabel>
+          {isOpen("projetos") && !snapshot?.projects.length && (
             <p className="sidebar-hint">
               {tr("Abra uma pasta para começar seu primeiro projeto.")}
             </p>
           )}
-          {snapshot?.projects.filter((p) => !p.hidden).map((p) => (
+          {isOpen("projetos") && snapshot?.projects.filter((p) => !p.hidden).map((p) => (
             <div className="project" key={p.id}>
               <div
                 className="project-title"
@@ -1741,120 +1847,148 @@ export default function App() {
               )}
             </div>
           )}
-          {(() => {
-            const cfg = getRemoteConfig();
-            const hasSavedRemote = !!(cfg.url && cfg.token);
-            const cloudLabel =
-              cfg.label || remoteInfo?.hostname || tr("Nuvem");
-            return (
-              <div className="cloud-quick-bar">
-                {hasDesktopShell() && (
-                  <div
-                    className="cloud-switch"
-                    role="group"
-                    aria-label={tr("Alternar entre Workspace local e VM na nuvem (Tailscale)")}
-                  >
-                    <button
-                      type="button"
-                      className={`cloud-switch-opt ${!remoteActive ? "active" : ""}`}
-                      aria-pressed={!remoteActive}
-                      disabled={cloudBusy}
-                      title={tr("Seu workspace local")}
-                      onClick={() => void quickSwitchCloud(false)}
-                    >
-                      <Monitor size={12} />
-                      <span>{tr("Local")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`cloud-switch-opt ${remoteActive ? "active is-remote" : ""}`}
-                      aria-pressed={remoteActive}
-                      disabled={cloudBusy}
-                      title={
-                        hasSavedRemote
-                          ? remoteActive
-                            ? tr("Nuvem · {label}", { label: cloudLabel })
-                            : tr("Conectar direto a {label} em 1 clique", {
-                                label: cloudLabel,
-                              })
-                          : tr("Configurar VM na nuvem (Tailscale)")
-                      }
-                      onClick={() => void quickSwitchCloud(true)}
-                    >
-                      {cloudBusy ? (
-                        <LoaderCircle size={12} className="spin" />
-                      ) : (
-                        <span
-                          className={`status-dot ${
-                            remoteActive
-                              ? "pulse"
-                              : remoteReachable
-                                ? "online"
-                                : "muted-dot"
-                          }`}
-                        />
-                      )}
-                      <span className="truncate">
-                        {hasSavedRemote ? cloudLabel : tr("Nuvem")}
-                      </span>
-                    </button>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  className="icon cloud-config-btn"
-                  title={tr("Configurar conexão da Nuvem (endereço e token)")}
-                  aria-label={tr("Configurar conexão da Nuvem (endereço e token)")}
-                  onClick={() => setCloudModal(true)}
-                >
-                  <SlidersHorizontal size={13} />
-                </button>
-              </div>
-            );
-          })()}
           <div className="sidebar-footer">
-            <span className="local-label">
-              <span className={`status-dot ${remoteActive ? "pulse" : ""}`} />
-              <span className="truncate">
-                {remoteActive
-                  ? tr("Nuvem · {label}", {
-                      label:
-                        getRemoteConfig().label ||
-                        remoteInfo?.hostname ||
-                        "VM",
-                    })
-                  : tr("Seu workspace local")}
-              </span>
-            </span>
-            <button
-              className={`icon ${showArchived ? "active-link" : ""}`}
-              title={
-                showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
-              }
-              aria-label={
-                showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
-              }
-              aria-pressed={showArchived}
-              onClick={() => setShowArchived(!showArchived)}
-            >
-              <Archive size={16} />
-            </button>
-            <button
-              className={`icon ${view === "extensions" ? "active-link" : ""}`}
-              title={tr("Skills e MCP")}
-              aria-label={tr("Skills e MCP")}
-              onClick={() => setView("extensions")}
-            >
-              <Layers size={16} />
-            </button>
-            <button
-              className={`icon ${view === "settings" ? "active-link" : ""}`}
-              title={tr("Configurações")}
-              aria-label={tr("Configurações")}
-              onClick={() => setView("settings")}
-            >
-              <SettingsIcon size={16} />
-            </button>
+            <div className="sidebar-footer-env">
+              {hasDesktopShell() ? (
+                (() => {
+                  const cfg = getRemoteConfig();
+                  const hasSavedRemote = !!(cfg.url && cfg.token);
+                  const cloudLabel =
+                    cfg.label || remoteInfo?.hostname || tr("Nuvem");
+                  return (
+                    <div
+                      className="cloud-switch"
+                      role="group"
+                      aria-label={tr(
+                        "Alternar entre Workspace local e VM na nuvem (Tailscale)",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        className={`cloud-switch-opt ${!remoteActive ? "active" : ""}`}
+                        aria-pressed={!remoteActive}
+                        disabled={cloudBusy}
+                        title={tr("Workspace local")}
+                        onClick={() => void quickSwitchCloud(false)}
+                      >
+                        <span
+                          className={`status-dot ${!remoteActive ? "" : "muted-dot"}`}
+                        />
+                        <span>{tr("Local")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`cloud-switch-opt ${remoteActive ? "active is-remote" : ""}`}
+                        aria-pressed={remoteActive}
+                        disabled={cloudBusy}
+                        title={
+                          hasSavedRemote
+                            ? remoteActive
+                              ? tr("Nuvem · {label}", { label: cloudLabel })
+                              : tr("Conectar direto a {label} em 1 clique", {
+                                  label: cloudLabel,
+                                })
+                            : tr("Configurar VM na nuvem (Tailscale)")
+                        }
+                        onClick={() => void quickSwitchCloud(true)}
+                      >
+                        {cloudBusy ? (
+                          <LoaderCircle size={11} className="spin" />
+                        ) : (
+                          <span
+                            className={`status-dot ${
+                              remoteActive
+                                ? "pulse"
+                                : remoteReachable
+                                  ? "online"
+                                  : "muted-dot"
+                            }`}
+                          />
+                        )}
+                        <span className="truncate">
+                          {hasSavedRemote ? cloudLabel : tr("Nuvem")}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()
+              ) : (
+                <>
+                  <span className="local-label">
+                    <span
+                      className={`status-dot ${remoteActive ? "pulse" : ""}`}
+                    />
+                    <span className="truncate">
+                      {(() => {
+                        if (!remoteActive) return tr("Workspace local");
+                        const rawLabel = (
+                          getRemoteConfig().label ||
+                          remoteInfo?.hostname ||
+                          ""
+                        ).trim();
+                        if (
+                          !rawLabel ||
+                          rawLabel.toLowerCase() === tr("Nuvem").toLowerCase()
+                        ) {
+                          return remoteInfo?.hostname
+                            ? `${tr("Nuvem")} · ${remoteInfo.hostname}`
+                            : tr("Nuvem");
+                        }
+                        return tr("Nuvem · {label}", { label: rawLabel });
+                      })()}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="icon sidebar-env-config"
+                    title={tr("Configurar conexão da Nuvem (endereço e token)")}
+                    aria-label={tr(
+                      "Configurar conexão da Nuvem (endereço e token)",
+                    )}
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      setCloudModal(true);
+                    }}
+                  >
+                    <SlidersHorizontal size={14} />
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="sidebar-footer-actions">
+              <button
+                className={`icon ${showArchived ? "active-link" : ""}`}
+                title={
+                  showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
+                }
+                aria-label={
+                  showArchived ? tr("Mostrar tarefas ativas") : tr("Arquivadas")
+                }
+                aria-pressed={showArchived}
+                onClick={() => setShowArchived(!showArchived)}
+              >
+                <Archive size={16} />
+                <span className="footer-icon-label">{tr("Arquivadas")}</span>
+              </button>
+              <button
+                className={`icon ${view === "extensions" ? "active-link" : ""}`}
+                title={tr("Skills e MCP")}
+                aria-label={tr("Skills e MCP")}
+                onClick={() => setView("extensions")}
+              >
+                <Layers size={16} />
+                <span className="footer-icon-label">Skills</span>
+              </button>
+              <button
+                className={`icon ${view === "settings" ? "active-link" : ""}`}
+                title={tr("Configurações")}
+                aria-label={tr("Configurações")}
+                onClick={() => setView("settings")}
+              >
+                <SettingsIcon size={16} />
+                <span className="footer-icon-label">{tr("Ajustes")}</span>
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -1887,25 +2021,6 @@ export default function App() {
                     tr("Conversa sem projeto")
                   )}
                   {task.worktree && <span className="badge">worktree</span>}
-                  {task.orchestrator && (() => {
-                    const children = (snapshot?.tasks ?? []).filter(
-                      (c) => c.orchestratorParentId === task.id && !c.archived,
-                    );
-                    const active = children.filter(
-                      (c) =>
-                        ["running", "waiting", "queued"].includes(c.status) ||
-                        !!c.background,
-                    ).length;
-                    return (
-                      <span className="badge orchestrator-badge">
-                        <Network size={11} />
-                        {tr("Orquestrador")}
-                        {children.length > 0
-                          ? ` · ${active ? `${active}/` : ""}${children.length}`
-                          : ""}
-                      </span>
-                    );
-                  })()}
                   {task.orchestratorParentId && (() => {
                     const parentTask = snapshot?.tasks.find(
                       (p) => p.id === task.orchestratorParentId,
@@ -1996,7 +2111,10 @@ export default function App() {
             )}
           </div>
           <div className="title-actions">
-            {(remoteActive || colabState?.usage || colabState?.booting) && (
+            {view !== "cloud" &&
+              (remoteActive ||
+                colabState?.booting ||
+                (colabState?.usage && collapsed.includes("tools"))) && (
               <div className="cloud-title-group">
                 <button
                   type="button"
@@ -2057,162 +2175,342 @@ export default function App() {
                 )}
               </div>
             )}
-            {task && view === "workspace" && (
-              <>
-                {!task.orchestratorParentId && (
-                  <button
-                    className={`quiet compact ${task.orchestrator ? "toggled" : ""}`}
-                    aria-pressed={!!task.orchestrator}
-                    disabled={locked}
-                    title={
-                      task.orchestrator
-                        ? tr(
-                            "Modo Orquestrador ativo: esta conversa pode abrir e coordenar sub-sessões reais na barra lateral",
-                          )
-                        : tr(
-                            "Ativar Modo Orquestrador para esta conversa abrir e coordenar sub-sessões reais na barra lateral",
-                          )
-                    }
-                    onClick={() =>
-                      void run(() => patch({ orchestrator: !task.orchestrator }))
-                    }
-                  >
-                    <Network size={15} />
-                    <span>{tr("Orquestrador")}</span>
-                  </button>
-                )}
-                <button
-                  className={`quiet compact ${hideContext ? "toggled" : ""}`}
-                  aria-pressed={hideContext}
-                  title={tr(
-                    "Mostra só a conversa, sem as execuções de ferramentas e aprovações respondidas",
-                  )}
-                  onClick={() => {
-                    localStorage.setItem(
-                      "codebit.hideContext",
-                      hideContext ? "0" : "1",
-                    );
-                    setHideContext(!hideContext);
-                  }}
-                >
-                  {hideContext ? <Eye size={15} /> : <EyeOff size={15} />}
-                  <span>
-                    {hideContext
-                      ? tr("Mostrar contexto")
-                      : tr("Ocultar contexto")}
-                  </span>
-                </button>
-                <button
-                  className={`quiet compact ${hideThoughts ? "toggled" : ""}`}
-                  aria-pressed={hideThoughts}
-                  title={tr(
-                    "Mostra ou esconde o que o agente pensa entre as ações",
-                  )}
-                  onClick={() => {
-                    localStorage.setItem(
-                      "codebit.hideThoughts",
-                      hideThoughts ? "0" : "1",
-                    );
-                    setHideThoughts(!hideThoughts);
-                  }}
-                >
-                  <Brain size={15} />
-                  <span>
-                    {hideThoughts
-                      ? tr("Mostrar pensamentos")
-                      : tr("Ocultar pensamentos")}
-                  </span>
-                </button>
-                <button
-                  className="quiet compact"
-                  disabled={locked}
-                  title={tr("Continuar com outro agente")}
-                  onClick={() => void prepareHandoff(task)}
-                >
-                  <ArrowRightLeft size={15} />
-                  <span>{tr("Continuar com outro agente")}</span>
-                </button>
+            {task && view === "workspace" && (() => {
+              const orchChildren = task.orchestrator
+                ? (snapshot?.tasks ?? []).filter(
+                    (c) => c.orchestratorParentId === task.id && !c.archived,
+                  )
+                : [];
+              const orchActive = orchChildren.filter(
+                (c) =>
+                  ["running", "waiting", "queued"].includes(c.status) ||
+                  !!c.background,
+              ).length;
+              return (
+                <>
+                  <div className="title-task-actions-desktop">
+                    {!task.orchestratorParentId && (
+                      <button
+                        className={`quiet compact ${task.orchestrator ? "toggled" : ""}`}
+                        aria-pressed={!!task.orchestrator}
+                        disabled={locked}
+                        title={
+                          task.orchestrator
+                            ? tr(
+                                "Modo Orquestrador ativo: esta conversa pode abrir e coordenar sub-sessões reais na barra lateral",
+                              )
+                            : tr(
+                                "Ativar Modo Orquestrador para esta conversa abrir e coordenar sub-sessões reais na barra lateral",
+                              )
+                        }
+                        onClick={() =>
+                          void run(() => patch({ orchestrator: !task.orchestrator }))
+                        }
+                      >
+                        <Network size={15} />
+                        <span>
+                          {tr("Orquestrador")}
+                          {task.orchestrator && orchChildren.length > 0
+                            ? ` · ${orchActive ? `${orchActive}/` : ""}${orchChildren.length}`
+                            : ""}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      className={`icon title-toggle-icon ${hideContext ? "toggled" : ""}`}
+                      aria-pressed={hideContext}
+                      aria-label={
+                        hideContext
+                          ? tr("Mostrar contexto")
+                          : tr("Ocultar contexto")
+                      }
+                      title={
+                        (hideContext
+                          ? tr("Mostrar contexto")
+                          : tr("Ocultar contexto")) +
+                        " · " +
+                        tr(
+                          "Mostra só a conversa, sem as execuções de ferramentas e aprovações respondidas",
+                        )
+                      }
+                      onClick={() => {
+                        localStorage.setItem(
+                          "codebit.hideContext",
+                          hideContext ? "0" : "1",
+                        );
+                        setHideContext(!hideContext);
+                      }}
+                    >
+                      {hideContext ? <Eye size={15} /> : <EyeOff size={15} />}
+                    </button>
+                    <button
+                      className={`icon title-toggle-icon ${hideThoughts ? "toggled" : ""}`}
+                      aria-pressed={hideThoughts}
+                      aria-label={
+                        hideThoughts
+                          ? tr("Mostrar pensamentos")
+                          : tr("Ocultar pensamentos")
+                      }
+                      title={
+                        (hideThoughts
+                          ? tr("Mostrar pensamentos")
+                          : tr("Ocultar pensamentos")) +
+                        " · " +
+                        tr(
+                          "Mostra ou esconde o que o agente pensa entre as ações",
+                        )
+                      }
+                      onClick={() => {
+                        localStorage.setItem(
+                          "codebit.hideThoughts",
+                          hideThoughts ? "0" : "1",
+                        );
+                        setHideThoughts(!hideThoughts);
+                      }}
+                    >
+                      <Brain size={15} />
+                    </button>
+                    <button
+                      className="icon"
+                      disabled={locked}
+                      aria-label={tr("Continuar com outro agente")}
+                      title={tr("Continuar com outro agente")}
+                      onClick={() => void prepareHandoff(task)}
+                    >
+                      <ArrowRightLeft size={15} />
+                    </button>
+                    <span className="title-divider title-manage-group" aria-hidden />
+                    <span className="title-manage-group">
+                      <button
+                        className="icon"
+                        title={tr("Renomear tarefa")}
+                        aria-label={tr("Renomear tarefa")}
+                        onClick={() => startRename(task)}
+                        disabled={locked}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        className="icon"
+                        title={
+                          task.archived
+                            ? tr("Restaurar tarefa")
+                            : tr("Arquivar tarefa")
+                        }
+                        aria-label={
+                          task.archived
+                            ? tr("Restaurar tarefa")
+                            : tr("Arquivar tarefa")
+                        }
+                        onClick={() =>
+                          void run(() => patch({ archived: !task.archived }))
+                        }
+                        disabled={locked}
+                      >
+                        {task.archived ? (
+                          <ArchiveRestore size={16} />
+                        ) : (
+                          <Archive size={16} />
+                        )}
+                      </button>
+                      <button
+                        className="icon danger-icon"
+                        title={
+                          locked
+                            ? tr("Interrompa a tarefa antes de excluí-la")
+                            : tr("Excluir tarefa")
+                        }
+                        aria-label={tr("Excluir tarefa")}
+                        onClick={() => startDelete(task)}
+                        disabled={locked}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </span>
+                    <span className="title-divider" aria-hidden />
+                  </div>
 
+                  <div className="mobile-actions-wrap" ref={mobileActionsRef}>
+                    <button
+                      type="button"
+                      className={`icon mobile-more-btn ${mobileActionsOpen ? "toggled" : ""}`}
+                      aria-label={tr("Ações da tarefa")}
+                      aria-expanded={mobileActionsOpen}
+                      title={tr("Ações da tarefa")}
+                      onClick={() => setMobileActionsOpen((v) => !v)}
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                    {mobileActionsOpen && (
+                      <div className="mobile-actions-menu" role="menu">
+                        {!task.orchestratorParentId && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={locked}
+                            className={task.orchestrator ? "active" : ""}
+                            onClick={() => {
+                              setMobileActionsOpen(false);
+                              void run(() =>
+                                patch({ orchestrator: !task.orchestrator }),
+                              );
+                            }}
+                          >
+                            <Network size={15} />
+                            <span>
+                              {tr("Orquestrador")}
+                              {task.orchestrator && orchChildren.length > 0
+                                ? ` · ${orchChildren.length}`
+                                : ""}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            localStorage.setItem(
+                              "codebit.hideContext",
+                              hideContext ? "0" : "1",
+                            );
+                            setHideContext(!hideContext);
+                            setMobileActionsOpen(false);
+                          }}
+                        >
+                          {hideContext ? <Eye size={15} /> : <EyeOff size={15} />}
+                          <span>
+                            {hideContext
+                              ? tr("Mostrar contexto")
+                              : tr("Ocultar contexto")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            localStorage.setItem(
+                              "codebit.hideThoughts",
+                              hideThoughts ? "0" : "1",
+                            );
+                            setHideThoughts(!hideThoughts);
+                            setMobileActionsOpen(false);
+                          }}
+                        >
+                          <Brain size={15} />
+                          <span>
+                            {hideThoughts
+                              ? tr("Mostrar pensamentos")
+                              : tr("Ocultar pensamentos")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={locked}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            void prepareHandoff(task);
+                          }}
+                        >
+                          <ArrowRightLeft size={15} />
+                          <span>{tr("Continuar com outro agente")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={locked}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            startRename(task);
+                          }}
+                        >
+                          <Pencil size={15} />
+                          <span>{tr("Renomear tarefa")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={locked}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            void run(() => patch({ archived: !task.archived }));
+                          }}
+                        >
+                          {task.archived ? (
+                            <ArchiveRestore size={15} />
+                          ) : (
+                            <Archive size={15} />
+                          )}
+                          <span>
+                            {task.archived
+                              ? tr("Restaurar tarefa")
+                              : tr("Arquivar tarefa")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="danger"
+                          disabled={locked}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            startDelete(task);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                          <span>{tr("Excluir tarefa")}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    className="icon"
+                    title={tr("Alternar painel")}
+                    aria-label={tr("Alternar painel")}
+                    onClick={() => setPanel(!panel)}
+                  >
+                    {panel ? (
+                      <PanelRightClose size={18} />
+                    ) : (
+                      <PanelRightOpen size={18} />
+                    )}
+                  </button>
+                </>
+              );
+            })()}
+            {hasDesktopShell() && (
+              <div className="window-actions">
                 <button
-                  className="icon"
-                  title={tr("Renomear tarefa")}
-                  onClick={() => startRename(task)}
-                  disabled={locked}
+                  aria-label={tr("Minimizar")}
+                  onClick={() => void api("window.minimize")}
                 >
-                  <Pencil size={15} />
+                  <Minus size={15} />
                 </button>
                 <button
-                  className="icon"
-                  title={
-                    task.archived
-                      ? tr("Restaurar tarefa")
-                      : tr("Arquivar tarefa")
-                  }
-                  aria-label={
-                    task.archived
-                      ? tr("Restaurar tarefa")
-                      : tr("Arquivar tarefa")
-                  }
-                  onClick={() =>
-                    void run(() => patch({ archived: !task.archived }))
-                  }
-                  disabled={locked}
+                  aria-label={tr("Maximizar")}
+                  onClick={() => void api("window.maximize")}
                 >
-                  {task.archived ? (
-                    <ArchiveRestore size={16} />
-                  ) : (
-                    <Archive size={16} />
-                  )}
+                  <Maximize2 size={13} />
                 </button>
                 <button
-                  className="icon danger-icon"
-                  title={
-                    locked
-                      ? tr("Interrompa a tarefa antes de excluí-la")
-                      : tr("Excluir tarefa")
-                  }
-                  aria-label={tr("Excluir tarefa")}
-                  onClick={() => startDelete(task)}
-                  disabled={locked}
+                  aria-label={tr("Fechar")}
+                  onClick={() => void api("window.close")}
                 >
-                  <Trash2 size={15} />
+                  <X size={18} />
                 </button>
-                <button
-                  className="icon"
-                  title={tr("Alternar painel")}
-                  onClick={() => setPanel(!panel)}
-                >
-                  {panel ? (
-                    <PanelRightClose size={18} />
-                  ) : (
-                    <PanelRightOpen size={18} />
-                  )}
-                </button>
-              </>
+              </div>
             )}
-            <div className="window-actions">
-              <button
-                aria-label={tr("Minimizar")}
-                onClick={() => void api("window.minimize")}
-              >
-                <Minus size={15} />
-              </button>
-              <button
-                aria-label={tr("Maximizar")}
-                onClick={() => void api("window.maximize")}
-              >
-                <Maximize2 size={13} />
-              </button>
-              <button
-                aria-label={tr("Fechar")}
-                onClick={() => void api("window.close")}
-              >
-                <X size={18} />
-              </button>
-            </div>
           </div>
         </header>
-        <VoicePanel snapshot={snapshot} onOpen={openTask} />
+        <VoicePanel
+          snapshot={snapshot}
+          onOpen={openTask}
+          embedded
+          open={voiceOpen}
+          onOpenChange={setVoiceOpen}
+          onStateChange={setVoiceState}
+        />
         {view === "board" && snapshot ? (
           <Board
             cards={board}
@@ -2292,7 +2590,9 @@ export default function App() {
             </span>
             <h2>{tr("O que vamos construir?")}</h2>
             <p>
-              {tr("Codex, Claude, Devin e Antigravity, no mesmo lugar.")}
+              {tr(
+                "Codex, Claude, Devin, Antigravity, DeepSeek, Venice e modelos locais, no mesmo lugar.",
+              )}
               <br />
               {tr("Seu código, suas ferramentas e seus modelos de imagem.")}
             </p>
@@ -2306,20 +2606,25 @@ export default function App() {
                 {tr("Conversa sem projeto")}
               </button>
             </div>
-            <div className="welcome-providers">
-              {snapshot?.agents.map((a) => (
-                <span key={a.id}>
-                  <span
-                    className={`status-dot ${a.selected ? "" : "muted-dot"}`}
-                  />
-                  {a.name}
-                  <small>
-                    {a.selected ? tr("Detectado") : tr("Não encontrado")}
-                  </small>
-                </span>
-              ))}
-            </div>
-            <button className="text-button" onClick={() => setView("settings")}>
+            {(snapshot?.agents?.length ?? 0) > 0 && (
+              <div className="welcome-providers">
+                {snapshot!.agents.map((a) => (
+                  <span key={a.id}>
+                    <span
+                      className={`status-dot ${a.selected ? "" : "muted-dot"}`}
+                    />
+                    {a.name}
+                    <small>
+                      {a.selected ? tr("Detectado") : tr("Não encontrado")}
+                    </small>
+                  </span>
+                ))}
+              </div>
+            )}
+            <button
+              className="text-button welcome-settings-link"
+              onClick={() => setView("settings")}
+            >
               {tr("Configurar agentes e imagens")} <ChevronRight size={14} />
             </button>
           </div>
@@ -2617,152 +2922,202 @@ export default function App() {
                     }}
                   />
                   <div className="composer-bar">
-                    <button
-                      className="icon"
-                      title={tr("Anexar arquivos")}
-                      aria-label={tr("Anexar arquivos")}
-                      onClick={() =>
-                        void run(async () => {
-                          const a = await api<string[]>("attachments.add", {
-                            id: task.id,
-                          });
-                          setAttachments([...attachments, ...a].slice(0, 10));
-                        })
-                      }
-                    >
-                      <Paperclip size={17} />
-                    </button>
-                    <div className="chip-wrap">
+                    {pop && (
+                      <div
+                        className="popover-mobile-backdrop"
+                        onClick={() => setPop(null)}
+                      />
+                    )}
+                    <div className="composer-bar-tools">
                       <button
-                        className={`chip ${pop === "agent" ? "open" : ""}`}
-                        aria-label={tr("Agente e modelo")}
-                        aria-expanded={pop === "agent"}
-                        title={`${agentSummary}${task.model ? "" : ` · ${tr("modelo padrão do CLI")}`}`}
-                        onClick={() => setPop(pop === "agent" ? null : "agent")}
+                        className="icon"
+                        title={tr("Anexar arquivos")}
+                        aria-label={tr("Anexar arquivos")}
+                        onClick={() =>
+                          void run(async () => {
+                            const a = await api<string[]>("attachments.add", {
+                              id: task.id,
+                            });
+                            setAttachments([...attachments, ...a].slice(0, 10));
+                          })
+                        }
                       >
-                        <AgentMark agent={task.agent} />
-                        <span className="truncate">{agentSummary}</span>
-                        {selectedInfo?.catalogStatus === "loading" ? (
-                          <LoaderCircle size={12} className="spin" />
-                        ) : (
-                          <ChevronDown size={12} />
-                        )}
+                        <Paperclip size={17} />
                       </button>
-                      {pop === "agent" && (
-                        <div
-                          className="popover"
-                          role="dialog"
+                      <div className="chip-wrap chip-wrap-agent">
+                        <button
+                          className={`chip ${pop === "agent" ? "open" : ""}`}
                           aria-label={tr("Agente e modelo")}
+                          aria-expanded={pop === "agent"}
+                          title={`${agentSummary}${task.model ? "" : ` · ${tr("modelo padrão do CLI")}`}`}
+                          onClick={() => setPop(pop === "agent" ? null : "agent")}
                         >
-                          <strong className="popover-title">
-                            {tr("Agente e modelo")}
-                          </strong>
-                          <label>
-                            {tr("Agente")}
-                            <select
-                              aria-label={tr("Agente")}
-                              className="agent-select"
-                              disabled={locked}
-                              value={task.agent}
-                              onChange={(e) =>
-                                void run(() =>
-                                  patch({ agent: e.target.value as AgentId }),
-                                )
-                              }
-                            >
-                              {agentIds.map((id) => (
-                                <option
-                                  key={id}
-                                  value={id}
-                                  disabled={
-                                    !snapshot?.agents.find((a) => a.id === id)
-                                      ?.selected
-                                  }
-                                >
-                                  {agentNames[id]}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          {(task.agent === "codex" ||
-                            task.agent === "claude" ||
-                            task.agent === "antigravity") && (
-                            <div>
-                              <label className="checkbox">
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr("Priorizar API")}
-                                  checked={!!task.apiPriority?.[task.agent]}
-                                  disabled={locked}
-                                  onChange={(e) => void run(() => patch({
-                                    apiPriority: { ...task.apiPriority, [task.agent]: e.target.checked },
-                                  }))}
-                                />
-                                {tr("Priorizar API")}
-                              </label>
-                              <p className="help">{tr("Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.")}</p>
-                              {!snapshot?.secrets.some(
-                                (s) =>
-                                  s.name ===
-                                  (task.agent === "codex"
-                                    ? "CODEX_API_KEY"
-                                    : task.agent === "claude"
-                                      ? "CLAUDE_API_KEY"
-                                      : "ANTIGRAVITY_API_KEY"),
-                              ) && (
-                                <p className="help">{tr("Cadastre a chave deste agente em Configurações → Agentes para usar a API.")}</p>
+                          <AgentMark agent={task.agent} />
+                          <span className="truncate">{agentSummary}</span>
+                          {selectedInfo?.catalogStatus === "loading" ? (
+                            <LoaderCircle size={12} className="spin" />
+                          ) : (
+                            <ChevronDown size={12} />
+                          )}
+                        </button>
+                        {pop === "agent" && (
+                          <div
+                            className="popover agent-popover"
+                            role="dialog"
+                            aria-label={tr("Agente e modelo")}
+                          >
+                            <div className="popover-head">
+                              <strong className="popover-title">
+                                {tr("Agente e modelo")}
+                              </strong>
+                              <button
+                                type="button"
+                                className="icon popover-close"
+                                aria-label={tr("Fechar")}
+                                onClick={() => setPop(null)}
+                              >
+                                <X size={15} />
+                              </button>
+                            </div>
+                            <label>
+                              {tr("Agente")}
+                              <select
+                                aria-label={tr("Agente")}
+                                className="agent-select"
+                                disabled={locked}
+                                value={task.agent}
+                                onChange={(e) =>
+                                  void run(() =>
+                                    patch({ agent: e.target.value as AgentId }),
+                                  )
+                                }
+                              >
+                                {agentIds.map((id) => (
+                                  <option
+                                    key={id}
+                                    value={id}
+                                    disabled={
+                                      !snapshot?.agents.find((a) => a.id === id)
+                                        ?.selected
+                                    }
+                                  >
+                                    {agentNames[id]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <div className="popover-switches">
+                              {(task.agent === "codex" ||
+                                task.agent === "claude" ||
+                                task.agent === "antigravity") && (
+                                <div className="popover-toggle-item">
+                                  <label
+                                    className="checkbox"
+                                    title={tr(
+                                      "Desmarcado: usa a assinatura e troca para a API quando a cota acabar. Marcado: usa a API desde o início. A API é cobrada por consumo.",
+                                    )}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="switch"
+                                      aria-label={tr("Priorizar API")}
+                                      checked={!!task.apiPriority?.[task.agent]}
+                                      disabled={locked}
+                                      onChange={(e) =>
+                                        void run(() =>
+                                          patch({
+                                            apiPriority: {
+                                              ...task.apiPriority,
+                                              [task.agent]: e.target.checked,
+                                            },
+                                          }),
+                                        )
+                                      }
+                                    />
+                                    <span>{tr("Priorizar API")}</span>
+                                  </label>
+                                  <p className="help">
+                                    {!snapshot?.secrets.some(
+                                      (s) =>
+                                        s.name ===
+                                        (task.agent === "codex"
+                                          ? "CODEX_API_KEY"
+                                          : task.agent === "claude"
+                                            ? "CLAUDE_API_KEY"
+                                            : "ANTIGRAVITY_API_KEY"),
+                                    )
+                                      ? tr(
+                                          "Cadastre a chave em Configurações → Agentes para usar a API.",
+                                        )
+                                      : tr("Usa cobrança por API desde o início.")}
+                                    {task.agentAccess?.agent === task.agent &&
+                                      ` · ${task.agentAccess.mode === "api" ? tr("API") : tr("Assinatura")}`}
+                                  </p>
+                                </div>
                               )}
-                              {task.agentAccess?.agent === task.agent && <p className="help">
-                                {tr("Último acesso:")} {task.agentAccess.mode === "api" ? tr("API · cobrança por consumo") : tr("Assinatura")}
-                              </p>}
+                              {task.agent !== "deepseek" && (
+                                <div className="popover-toggle-item">
+                                  <label
+                                    className="checkbox"
+                                    title={tr(
+                                      "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes.",
+                                    )}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="switch"
+                                      aria-label={tr("Sub-agentes do CLI")}
+                                      checked={task.nativeSubagents !== false}
+                                      disabled={locked}
+                                      onChange={(e) =>
+                                        void run(() =>
+                                          patch({
+                                            nativeSubagents: e.target.checked,
+                                          }),
+                                        )
+                                      }
+                                    />
+                                    <span>{tr("Sub-agentes do CLI")}</span>
+                                  </label>
+                                  <p className="help">
+                                    {tr(
+                                      "Permite delegar buscas e partes independentes no CLI.",
+                                    )}
+                                  </p>
+                                </div>
+                              )}
+                              {!task.orchestratorParentId && (
+                                <div className="popover-toggle-item">
+                                  <label
+                                    className="checkbox"
+                                    title={tr(
+                                      "Permite que esta conversa abra, envie instruções, acompanhe e interrompa sub-sessões reais na barra lateral usando qualquer agente instalado (MCP codebit_orchestrator).",
+                                    )}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="switch"
+                                      aria-label={tr("Modo Orquestrador")}
+                                      checked={!!task.orchestrator}
+                                      disabled={locked}
+                                      onChange={(e) =>
+                                        void run(() =>
+                                          patch({
+                                            orchestrator: e.target.checked,
+                                          }),
+                                        )
+                                      }
+                                    />
+                                    <span>{tr("Modo Orquestrador")}</span>
+                                  </label>
+                                  <p className="help">
+                                    {tr(
+                                      "Coordena sub-sessões reais na barra lateral.",
+                                    )}
+                                  </p>
+                                </div>
+                              )}
                             </div>
-                          )}
-                          {task.agent !== "deepseek" && (
-                            <div>
-                              <label className="checkbox">
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr("Sub-agentes do CLI")}
-                                  checked={task.nativeSubagents !== false}
-                                  disabled={locked}
-                                  onChange={(e) =>
-                                    void run(() =>
-                                      patch({ nativeSubagents: e.target.checked }),
-                                    )
-                                  }
-                                />
-                                {tr("Sub-agentes do CLI")}
-                              </label>
-                              <p className="help">
-                                {tr(
-                                  "Marcado: o agente pode abrir sub-agentes do próprio CLI, em contextos separados, para buscas e partes independentes. Desmarcado: todo o trabalho fica nesta sessão.",
-                                )}
-                              </p>
-                            </div>
-                          )}
-                          {!task.orchestratorParentId && (
-                            <div>
-                              <label className="checkbox">
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr("Modo Orquestrador")}
-                                  checked={!!task.orchestrator}
-                                  disabled={locked}
-                                  onChange={(e) =>
-                                    void run(() =>
-                                      patch({ orchestrator: e.target.checked }),
-                                    )
-                                  }
-                                />
-                                {tr("Modo Orquestrador")}
-                              </label>
-                              <p className="help">
-                                {tr(
-                                  "Permite que esta conversa abra, envie instruções, acompanhe e interrompa sub-sessões reais na barra lateral usando qualquer agente instalado (MCP codebit_orchestrator).",
-                                )}
-                              </p>
-                            </div>
-                          )}
                           <label>
                             {tr("Modelo")}
                             <span className="field-row">
@@ -2891,7 +3246,7 @@ export default function App() {
                               </option>
                               {efforts.map((effort) => (
                                 <option key={effort} value={effort}>
-                                  {effortName(effort)} · {effort}
+                                  {effortName(effort)}
                                 </option>
                               ))}
                               {task.effort &&
@@ -3114,89 +3469,98 @@ export default function App() {
                       }}
                     />
                     <ReviewerControl task={task} agents={snapshot?.agents ?? []} settings={snapshot?.settings} disabled={locked} onChange={reviewer => void run(() => patch({ reviewer }))} onShow={() => { setPanel(true); setTab("Revisor"); }} />
-                    <span className="composer-spacer" />
-                    <div
-                      className="mode-toggle"
-                      role="group"
-                      aria-label={tr("Modo")}
-                    >
-                      <button
-                        className={task.mode === "plan" ? "selected" : ""}
-                        aria-pressed={task.mode === "plan"}
-                        disabled={locked}
-                        title={tr(
-                          "O agente só lê e propõe um plano para você aprovar.",
-                        )}
-                        onClick={() => void run(() => patch({ mode: "plan" }))}
-                      >
-                        {tr("Planejar")}
-                      </button>
-                      <button
-                        className={task.mode === "execute" ? "selected" : ""}
-                        aria-pressed={task.mode === "execute"}
-                        disabled={locked}
-                        title={tr(
-                          "O agente pede permissão antes de comandos e alterações sensíveis.",
-                        )}
-                        onClick={() =>
-                          void run(() => patch({ mode: "execute" }))
-                        }
-                      >
-                        {tr("Executar")}
-                      </button>
-                      <button
-                        className={`bypass ${task.mode === "bypass" ? "selected" : ""}`}
-                        aria-pressed={task.mode === "bypass"}
-                        disabled={locked}
-                        title={tr(
-                          "Executa comandos e altera arquivos sem pedir permissão. Use apenas em projetos em que você confia.",
-                        )}
-                        onClick={() =>
-                          void run(() => patch({ mode: "bypass" }))
-                        }
-                      >
-                        Bypass
-                      </button>
                     </div>
-                    {active && (
-                      <button
-                        className="send queue"
-                        title={tr("Adicionar à fila (Enter)")}
-                        aria-label={tr("Adicionar à fila")}
-                        disabled={
-                          submitting || (!draft.trim() && !attachments.length)
-                        }
-                        onClick={() => void run(submit)}
+                    <span className="composer-spacer" />
+                    <div className="composer-bar-end">
+                      <div
+                        className="mode-toggle"
+                        role="group"
+                        aria-label={tr("Modo")}
                       >
-                        <ListPlus size={18} />
-                      </button>
-                    )}
-                    {active ? (
-                      <button
-                        className="send stop"
-                        title={tr("Interromper (Ctrl+.)")}
-                        aria-label={tr("Interromper")}
-                        onClick={() =>
-                          void run(() => api("task.interrupt", { id: task.id }))
-                        }
-                      >
-                        <Square size={15} />
-                      </button>
-                    ) : (
-                      <button
-                        className="send"
-                        title={tr("Enviar (Enter) · Shift+Enter para nova linha")}
-                        aria-label={tr("Enviar mensagem")}
-                        disabled={
-                          submitting ||
-                          (!draft.trim() && !attachments.length) ||
-                          !trusted
-                        }
-                        onClick={() => void run(submit)}
-                      >
-                        <ArrowUp size={19} />
-                      </button>
-                    )}
+                        <button
+                          className={task.mode === "plan" ? "selected" : ""}
+                          aria-pressed={task.mode === "plan"}
+                          disabled={locked}
+                          title={tr(
+                            "O agente só lê e propõe um plano para você aprovar.",
+                          )}
+                          onClick={() => void run(() => patch({ mode: "plan" }))}
+                        >
+                          {tr("Planejar")}
+                        </button>
+                        <button
+                          className={task.mode === "execute" ? "selected" : ""}
+                          aria-pressed={task.mode === "execute"}
+                          disabled={locked}
+                          title={tr(
+                            "O agente pede permissão antes de comandos e alterações sensíveis.",
+                          )}
+                          onClick={() =>
+                            void run(() => patch({ mode: "execute" }))
+                          }
+                        >
+                          {tr("Executar")}
+                        </button>
+                        <button
+                          className={`bypass ${task.mode === "bypass" ? "selected" : ""}`}
+                          aria-pressed={task.mode === "bypass"}
+                          disabled={locked}
+                          title={tr(
+                            "Executa comandos e altera arquivos sem pedir permissão. Use apenas em projetos em que você confia.",
+                          )}
+                          onClick={() =>
+                            void run(() => patch({ mode: "bypass" }))
+                          }
+                        >
+                          Bypass
+                        </button>
+                      </div>
+                      <div className="composer-send-group">
+                        {active && (
+                          <button
+                            className="send queue"
+                            title={tr("Adicionar à fila (Enter)")}
+                            aria-label={tr("Adicionar à fila")}
+                            disabled={
+                              submitting || (!draft.trim() && !attachments.length)
+                            }
+                            onClick={() => void run(submit)}
+                          >
+                            <ListPlus size={18} />
+                          </button>
+                        )}
+                        {active ? (
+                          <button
+                            className="send stop"
+                            title={tr("Interromper (Ctrl+.)")}
+                            aria-label={tr("Interromper")}
+                            onClick={() =>
+                              void run(() =>
+                                api("task.interrupt", { id: task.id }),
+                              )
+                            }
+                          >
+                            <Square size={15} />
+                          </button>
+                        ) : (
+                          <button
+                            className="send"
+                            title={tr(
+                              "Enviar (Enter) · Shift+Enter para nova linha",
+                            )}
+                            aria-label={tr("Enviar mensagem")}
+                            disabled={
+                              submitting ||
+                              (!draft.trim() && !attachments.length) ||
+                              !trusted
+                            }
+                            onClick={() => void run(submit)}
+                          >
+                            <ArrowUp size={19} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3222,12 +3586,13 @@ export default function App() {
                 run={run}
                 setDraft={setDraft}
                 imageProgress={imageProgress}
+                onClose={() => setPanel(false)}
               />
             )}
           </div>
         )}
         <footer className="statusbar">
-          <span>
+          <span className="status-state">
             <span
               className={`status-dot ${task?.status === "waiting" ? "amber" : task?.status === "failed" ? "red" : ""}`}
             />
@@ -3235,32 +3600,50 @@ export default function App() {
           </span>
           {task && view === "workspace" && (
             <>
-              <span className="status-divider" />
+              <span className="status-divider status-desktop-only" />
               <button
+                className="status-folder status-desktop-only"
                 onClick={() =>
                   void run(() => api("folder.open", { id: task.id }))
                 }
               >
                 <Folder size={13} />
-                {project
-                  ? `${project.name} / ${task.worktree ? tr("worktree isolada") : tr("pasta original")}`
-                  : tr("Pasta da conversa")}
+                <span className="truncate">
+                  {project
+                    ? `${project.name} / ${task.worktree ? tr("worktree isolada") : tr("pasta original")}`
+                    : tr("Pasta da conversa")}
+                </span>
               </button>
-              <span className="status-spacer" />
-                <>
-                  {selectedInfo && <QuotaMeter info={selectedInfo} run={run} />}
-                  <span className="status-divider" />
-                  <ContextMeter task={task} model={selectedModel} details />
-                  <span className="status-divider" />
-                  <span>{agentNames[task.agent]}</span>
-                </>
-              <span className="status-divider" />
-              <span>
+            </>
+          )}
+          <span className="status-spacer" />
+          {task && view === "workspace" && (
+            <>
+              {selectedInfo && (
+                <QuotaMeter info={selectedInfo} run={run} />
+              )}
+              <ContextMeter task={task} model={selectedModel} details />
+              <span className="status-divider status-desktop-only" />
+              <span className="status-desktop-only">{agentNames[task.agent]}</span>
+              <span className="status-divider status-desktop-only" />
+              <span className="status-desktop-only status-images">
                 {imageProviderNames[task.images.provider]} ·{" "}
                 {task.images.model || tr("Configurar imagens")}
               </span>
             </>
           )}
+          <span className="status-divider" />
+          <button
+            type="button"
+            className={`status-voice-btn ${voiceState?.enabled ? "active" : ""}`}
+            aria-expanded={voiceOpen}
+            aria-label={`${tr("Voz")} · ${voicePhaseLabel(voiceState?.phase ?? "off")}`}
+            title={`${tr("Voz")} · ${voicePhaseLabel(voiceState?.phase ?? "off")}`}
+            onClick={() => setVoiceOpen((v) => !v)}
+          >
+            {voiceState?.enabled ? <Mic size={12} /> : <MicOff size={12} />}
+            <span>{tr("Voz")}</span>
+          </button>
         </footer>
       </main>
       {error && (
@@ -3580,17 +3963,15 @@ export default function App() {
                   {tr("Agente")}
                   <AgentSelect value={newAgent} onChange={setNewAgent} />
                 </label>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={!!projectId && worktree}
-                    disabled={
-                      !snapshot?.projects.find((p) => p.id === projectId)?.git
-                    }
-                    onChange={(e) => setWorktree(e.target.checked)}
-                  />
+                <Switch
+                  checked={!!projectId && worktree}
+                  disabled={
+                    !snapshot?.projects.find((p) => p.id === projectId)?.git
+                  }
+                  onChange={setWorktree}
+                >
                   {tr("Criar worktree isolada")}
-                </label>
+                </Switch>
                 <p className="help">
                   {!projectId
                     ? tr(
@@ -3731,25 +4112,27 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
     if (info.selected) void load(false).catch(() => {});
   }, [info.id, !!info.selected]);
   const quota = info.quota;
+  if (!info.selected && !quota && !info.quotaError) return null;
   const top = Math.max(0, ...(quota?.windows ?? []).map((w) => w.usedPercent));
   const level = top >= 90 ? "high" : top >= 70 ? "mid" : "";
   return (
-    <span className="quota">
-      <button
-        className={`quota-meter ${level}`}
-        aria-expanded={open}
-        title={tr("Uso do plano do agente")}
-        onClick={() => setOpen(!open)}
-      >
-        <Gauge size={13} />
-        {quota?.windows.length
-          ? tr("Cota: {percent}% usada", { percent: Math.round(top) })
-          : quota
-            ? tr("Plano: {plan}", { plan: quota.plan ?? tr("sem dados") })
-            : info.quotaError
-              ? tr("Cota indisponível")
-              : tr("Cota…")}
-      </button>
+    <>
+      <span className="quota status-desktop-only">
+        <button
+          className={`quota-meter ${level}`}
+          aria-expanded={open}
+          title={tr("Uso do plano do agente")}
+          onClick={() => setOpen(!open)}
+        >
+          <Gauge size={13} />
+          {quota?.windows.length
+            ? tr("Cota: {percent}% usada", { percent: Math.round(top) })
+            : quota
+              ? tr("Plano: {plan}", { plan: quota.plan ?? tr("sem dados") })
+              : info.quotaError
+                ? tr("Cota indisponível")
+                : tr("Cota…")}
+        </button>
       {open && (
         <div
           className="quota-popover"
@@ -3820,7 +4203,9 @@ function QuotaMeter({ info, run }: { info: AgentInfo; run: any }) {
           )}
         </div>
       )}
-    </span>
+      </span>
+      <span className="status-divider status-desktop-only" />
+    </>
   );
 }
 function CommandPalette({
@@ -4080,7 +4465,11 @@ const EntryView = memo(
             <TriangleAlert size={18} />
             <div>
               <strong>{e.title ?? tr("Conflito com outra conversa")}</strong>
-              <p>{e.text.charAt(0).toUpperCase() + e.text.slice(1)}</p>
+              <p>
+                {renderInlineCode(
+                  e.text.charAt(0).toUpperCase() + e.text.slice(1),
+                )}
+              </p>
             </div>
           </div>
         )}

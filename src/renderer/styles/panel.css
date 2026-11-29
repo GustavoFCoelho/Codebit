@@ -7,21 +7,95 @@
   min-height: 0;
   min-width: 0;
 }
-.panel-tabs {
+.inspector-mobile-head {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  flex-shrink: 0;
+}
+.inspector-mobile-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.panel-tabs-wrap {
+  position: relative;
   display: flex;
   align-items: stretch;
-  height: 49px;
-  min-height: 49px;
   border-bottom: 1px solid var(--border);
-  padding: 0 7px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.panel-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.panel-tabs::-webkit-scrollbar {
+  display: none;
+}
+.panel-tabs-wrap.can-left:not(.can-right) .panel-tabs {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px);
+}
+.panel-tabs-wrap.can-right:not(.can-left) .panel-tabs {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 18px);
+  mask-image: linear-gradient(to left, transparent 0, #000 18px);
+}
+.panel-tabs-wrap.can-left.can-right .panel-tabs {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent 100%
+  );
 }
 .panel-tabs > button {
-  flex: 1;
+  flex: 1 0 auto;
   border-radius: 0;
-  padding: 0 5px;
+  padding: 0 6px;
   font-size: 11px;
   color: var(--muted);
   position: relative;
+}
+.panel-tab-scroll {
+  flex: 0 0 auto;
+  width: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  justify-content: center;
+  background: var(--surface-1);
+  color: var(--text-2);
+}
+.panel-tab-scroll.left {
+  border-right: 1px solid var(--border);
+}
+.panel-tab-scroll.right {
+  border-left: 1px solid var(--border);
+}
+.panel-tab-scroll:not(:disabled):hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 .panel-tabs > button.selected {
   color: var(--text);
@@ -62,26 +136,39 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+.file-panel {
   overflow: auto;
 }
 .changed-files {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   margin: 0 10px 8px;
-  max-height: 220px;
+  max-height: 152px;
   overflow: auto;
   border: 1px solid var(--border-card);
   border-radius: var(--radius);
   background: var(--surface-2);
 }
+.diff-editor-wrap {
+  flex: 1 1 240px;
+  min-height: 220px;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
 .changed-file {
   justify-content: flex-start;
   gap: 9px;
+  min-height: 36px;
   padding: 7px 10px;
   font-size: 12px;
   color: var(--text-2);
   border-radius: 0;
   text-align: left;
+  flex-shrink: 0;
 }
 .changed-file + .changed-file {
   border-top: 1px solid var(--border);

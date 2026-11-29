@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Box,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Download,
@@ -16,6 +17,7 @@ import {
   Maximize2,
   RefreshCw,
   Terminal as TerminalIcon,
+  X,
 } from "lucide-react";
 import Editor, { loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor";
@@ -192,6 +194,7 @@ export function Inspector({
   run,
   setDraft,
   imageProgress,
+  onClose,
 }: {
   task: Task;
   artifacts: Artifact[];
@@ -216,6 +219,7 @@ export function Inspector({
   run: any;
   setDraft: (s: string) => void;
   imageProgress: string;
+  onClose?: () => void;
 }) {
   useLanguage();
   const [diff, setDiff] = useState({
@@ -227,6 +231,9 @@ export function Inspector({
   const [items, setItems] = useState<any[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(true);
   const diffEditor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
+  const diffWrapRef = useRef<HTMLDivElement>(null);
+  const panelTabsRef = useRef<HTMLDivElement>(null);
+  const [tabsScroll, setTabsScroll] = useState({ left: false, right: false });
   const diffDecorations =
     useRef<monaco.editor.IEditorDecorationsCollection>(undefined);
   const [folder, setFolder] = useState("");
@@ -293,18 +300,100 @@ export function Inspector({
     onFileShown();
     void run(() => openFile(openedFile.path));
   }, [openedFile?.at]);
+  useEffect(() => {
+    const el = panelTabsRef.current;
+    if (!el) return;
+    const sync = () => {
+      setTabsScroll({
+        left: el.scrollLeft > 4,
+        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      });
+    };
+    const activeBtn = el.querySelector<HTMLButtonElement>("button.selected");
+    activeBtn?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      ro.disconnect();
+    };
+  }, [tab]);
+  useEffect(() => {
+    if (tab !== "Alterações" || !diff.diff) return;
+    const el = diffWrapRef.current;
+    if (!el) return;
+    const relayout = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 40 && rect.height > 40) {
+        diffEditor.current?.layout({
+          width: Math.floor(rect.width),
+          height: Math.floor(rect.height),
+        });
+      }
+    };
+    const ro = new ResizeObserver(relayout);
+    ro.observe(el);
+    const raf = requestAnimationFrame(relayout);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [tab, diff.diff]);
   return (
     <aside className="inspector">
-      <div className="panel-tabs">
-        {["Alterações", "Arquivos", "Terminal", "Imagens", "Navegador", "Plano", "Revisor"].map((t) => (
+      {onClose && (
+        <div className="inspector-mobile-head">
           <button
-            key={t}
-            className={tab === t ? "selected" : ""}
-            onClick={() => setTab(t)}
+            type="button"
+            className="quiet compact inspector-back-btn"
+            onClick={onClose}
           >
-            {tr(t)}
+            <ArrowLeft size={15} />
+            {tr("Voltar à conversa")}
           </button>
-        ))}
+          <span className="truncate inspector-mobile-title">{task.title}</span>
+        </div>
+      )}
+      <div
+        className={`panel-tabs-wrap ${tabsScroll.left ? "can-left" : ""} ${tabsScroll.right ? "can-right" : ""}`}
+      >
+        {tabsScroll.left && (
+          <button
+            type="button"
+            className="panel-tab-scroll left"
+            aria-label={tr("Abas anteriores")}
+            onClick={() =>
+              panelTabsRef.current?.scrollBy({ left: -140, behavior: "smooth" })
+            }
+          >
+            <ChevronLeft size={14} />
+          </button>
+        )}
+        <div className="panel-tabs" ref={panelTabsRef}>
+          {["Alterações", "Arquivos", "Terminal", "Imagens", "Navegador", "Plano", "Revisor"].map((t) => (
+            <button
+              key={t}
+              className={tab === t ? "selected" : ""}
+              onClick={() => setTab(t)}
+            >
+              {tr(t)}
+            </button>
+          ))}
+        </div>
+        {tabsScroll.right && (
+          <button
+            type="button"
+            className="panel-tab-scroll right"
+            aria-label={tr("Mais abas")}
+            onClick={() =>
+              panelTabsRef.current?.scrollBy({ left: 140, behavior: "smooth" })
+            }
+          >
+            <ChevronRight size={14} />
+          </button>
+        )}
       </div>
       {tab === "Navegador" && <BrowserPane compact run={run} />}
       {tab === "Revisor" && <ReviewerPanel task={task} run={run} />}
@@ -394,29 +483,50 @@ export function Inspector({
                 ))}
               </div>
               {diff.diff ? (
-                <Editor
-                  theme="codebit"
-                  language="codebit-diff"
-                  value={diff.diff}
-                  onMount={(editor) => {
-                    diffEditor.current = editor;
-                    diffDecorations.current = decorateDiff(editor);
-                  }}
-                  options={{
-                    readOnly: true,
-                    automaticLayout: true,
-                    minimap: { enabled: false },
-                    fontSize: 12,
-                    wordWrap: "on",
-                    lineNumbers: "off",
-                    folding: true,
-                    showFoldingControls: "always",
-                    lineDecorationsWidth: 6,
-                    scrollBeyondLastLine: false,
-                    padding: { top: 8 },
-                    renderLineHighlight: "none",
-                  }}
-                />
+                <div className="diff-editor-wrap" ref={diffWrapRef}>
+                  <Editor
+                    height="100%"
+                    width="100%"
+                    theme="codebit"
+                    language="codebit-diff"
+                    value={diff.diff}
+                    onMount={(editor) => {
+                      diffEditor.current = editor;
+                      diffDecorations.current = decorateDiff(editor);
+                      const el = diffWrapRef.current;
+                      if (el) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width > 40 && r.height > 40) {
+                          editor.layout({
+                            width: Math.floor(r.width),
+                            height: Math.floor(r.height),
+                          });
+                        }
+                      }
+                    }}
+                    options={{
+                      readOnly: true,
+                      automaticLayout: true,
+                      minimap: { enabled: false },
+                      fontSize: 12,
+                      wordWrap: "on",
+                      wrappingStrategy: "advanced",
+                      wrappingIndent: "indent",
+                      lineNumbers: "off",
+                      folding: true,
+                      showFoldingControls: "always",
+                      lineDecorationsWidth: 6,
+                      scrollBeyondLastLine: false,
+                      padding: { top: 8, bottom: 12 },
+                      renderLineHighlight: "none",
+                      scrollbar: {
+                        horizontal: "auto",
+                        horizontalScrollbarSize: 8,
+                        verticalScrollbarSize: 8,
+                      },
+                    }}
+                  />
+                </div>
               ) : (
                 <p className="help padded">
                   Arquivos novos aparecem na lista acima. Abra-os na aba
@@ -623,6 +733,7 @@ export function Inspector({
                 </button>
                 <button
                   className="quiet compact"
+                  title={tr("Abrir no app padrão")}
                   onClick={() =>
                     void run(() =>
                       api("file.open", { id: task.id, path: task.plan!.path }),
@@ -630,10 +741,11 @@ export function Inspector({
                   }
                 >
                   <ExternalLink size={13} />
-                  {tr("Abrir no app padrão")}
+                  {tr("Abrir .md")}
                 </button>
                 <button
                   className="quiet compact"
+                  title={tr("Mostrar na pasta")}
                   onClick={() =>
                     void run(() =>
                       api("file.reveal", {
@@ -644,7 +756,7 @@ export function Inspector({
                   }
                 >
                   <FolderOpen size={13} />
-                  {tr("Mostrar na pasta")}
+                  {tr("Na pasta")}
                 </button>
                 <button
                   className="quiet compact"

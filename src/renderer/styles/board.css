@@ -21,18 +21,44 @@
 .sidebar-tools-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 6px 6px;
+  gap: 1px;
+  padding: 2px 4px 4px;
 }
 .board-link {
   justify-content: flex-start;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
+  min-width: 0;
+  min-height: 28px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 5px 9px;
   border-radius: var(--radius);
   font-size: 12px;
   color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.board-link > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.board-link-more {
+  color: var(--muted);
+  font-size: 11px;
+  min-height: 26px;
+  padding: 4px 9px;
+}
+.board-link kbd {
+  margin-left: auto;
+  font:
+    10px/1 Inter,
+    "Segoe UI",
+    sans-serif;
+  color: var(--faint);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  padding: 2px 5px;
 }
 .board-link:not(:disabled):hover {
   background: var(--surface-3);
@@ -44,28 +70,25 @@
 }
 .board-link .badge {
   margin-left: auto;
-}
-.board-link kbd {
-  margin-left: auto;
-  font:
-    10.5px/1 Inter,
-    "Segoe UI",
-    sans-serif;
-  color: var(--faint);
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius-sm);
-  padding: 2px 5px;
+  padding: 1px 5px;
+  font-size: 10px;
 }
 .board {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 22px 16px;
-  overflow: auto;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  overflow: hidden;
   background-image: radial-gradient(#ffffff0d 1px, transparent 1px);
   background-size: 22px 22px;
+}
+.board-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 10px;
 }
 .board-head {
   display: flex;
@@ -105,7 +128,7 @@
 .board-card {
   display: flex;
   flex-direction: column;
-  height: 380px;
+  height: 348px;
   min-width: 0;
   background: var(--surface-1);
   border: 1px solid var(--border);
@@ -120,19 +143,30 @@
 }
 .board-card > header {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 10px 10px 9px 13px;
   border-bottom: 1px solid var(--border);
 }
-.board-card > header strong {
-  flex: 1 1 100px;
+.board-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.board-card-top strong {
+  flex: 1;
   min-width: 0;
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.board-card-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 .board-card > header .badge {
   margin-left: 0;
@@ -146,12 +180,15 @@
 }
 .card-actions {
   display: flex;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .card-actions .icon {
   width: 26px;
   height: 26px;
 }
 .board-log {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -173,11 +210,15 @@
   font-size: 11px;
   color: var(--muted);
 }
-.log-activity > span,
-.log-error > span {
+.log-activity > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.log-error > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 .log-activity > svg {
   color: var(--green);
@@ -185,6 +226,11 @@
 }
 .log-error {
   color: var(--red);
+  align-items: flex-start;
+}
+.log-error > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 .log-message .log-author {
   display: inline-flex;
@@ -212,8 +258,62 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.board-log .request-card {
+.board-card.has-pending .board-log {
+  flex: 0 0 0;
+  height: 0;
+  min-height: 0;
+  max-height: 0;
+  padding: 0;
   margin: 0;
+  overflow: hidden;
+  border: 0;
+}
+.board-pending-dock {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.board-pending-dock .request-card {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.board-pending-dock .request-heading {
+  gap: 8px;
+  font-size: 12.5px;
+}
+.board-pending-dock .blast {
+  margin: 7px 0;
+  padding: 7px 9px;
+  gap: 3px;
+}
+.board-pending-dock .blast-warning {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.board-pending-dock .blast-entries {
+  display: none;
+}
+.board-pending-dock .request-card pre {
+  margin: 6px 0;
+  padding: 6px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow-x: auto;
+  max-height: 36px;
+}
+.board-pending-dock .request-actions {
+  margin-top: 8px;
+  gap: 8px;
+}
+.board-pending-dock .request-actions button {
+  min-height: 30px;
+  padding: 6px 12px;
   font-size: 12px;
 }
 .board-card > footer {
@@ -256,8 +356,8 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 200px;
-  padding: 18px;
+  min-height: 168px;
+  padding: 16px;
   text-align: center;
   border: 2px dashed var(--green-border);
   border-radius: var(--radius-lg);
@@ -271,7 +371,7 @@
 }
 .board-drop select {
   font-size: 11px;
-  padding: 7px 9px;
+  padding: 7px 28px 7px 10px;
   max-width: 100%;
 }
 .board.drag-over .board-drop {
@@ -279,13 +379,13 @@
   border-color: var(--green);
 }
 .board-composer {
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
+  flex-shrink: 0;
+  position: static;
+  margin-top: 0;
 }
 .board-composer .composer-buttons select {
   font-size: 11px;
-  padding: 6px 8px;
+  padding: 6px 28px 6px 10px;
   max-width: 190px;
 }
 .board-composer .checkbox {

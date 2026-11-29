@@ -88,8 +88,12 @@
 }
 .cm-card-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+}
+.cm-card-title > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 .cm-card-title h3 {
   margin: 0;
@@ -161,6 +165,7 @@
 .cm-callout {
   display: flex;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 12px 14px;
   border-radius: var(--radius);
@@ -169,9 +174,28 @@
   font-size: 12.5px;
   color: var(--text-2);
 }
+.cm-callout > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.cm-callout > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
 .cm-callout p {
   margin: 3px 0 0;
   color: var(--muted);
+}
+.cm-callout.warn {
+  background: var(--amber-bg);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+.cm-callout.warn > svg {
+  color: var(--amber-strong);
+}
+.cm-callout.warn p {
+  color: var(--amber-text);
 }
 .cm-auth-box {
   display: flex;
@@ -247,13 +271,28 @@
 .cm-vm-action-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 12px 16px;
   flex-wrap: wrap;
+  padding-top: 4px;
+}
+.cm-vm-switches {
+  display: flex;
+  align-items: center;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.cm-vm-switches label.checkbox {
+  margin-bottom: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
 }
 .cm-check {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  margin-bottom: 0;
   font-size: 12.5px;
   color: var(--text-2);
   cursor: pointer;
