@@ -20,6 +20,8 @@ LOCAL_DATA="${CODEBIT_DATA_DIR:-/tmp/codebit-data}"
 SCRATCH_ROOT="${CODEBIT_SCRATCH_ROOT:-/tmp/codebit-scratch}"
 DELIVERABLES_STAGE="${CODEBIT_DELIVERABLES_STAGE:-/tmp/codebit-deliverables}"
 WORKSPACE_DIR="${CODEBIT_WORKSPACE_DIR:-/content/workspace}"
+# Projetos criados pelo nome: cada um é uma área de entregas dentro do Drive.
+PROJECTS_DIR="$DRIVE_ROOT/projects"
 SERVER_PORT="${CODEBIT_SERVER_PORT:-4789}"
 TS_HOSTNAME="${CODEBIT_TS_HOSTNAME:-codebit-colab}"
 IDLE_MINUTES="${CODEBIT_IDLE_MINUTES:-60}"
@@ -278,6 +280,47 @@ else
   git clone --depth 1 --branch "$CODEBIT_BRANCH" "$CODEBIT_REPO" "$APP_DIR"
 fi
 
+# Git dos agentes: o mesmo token autentica o push dos repositórios em que eles trabalham.
+# É o que torna possível o commit + push antes do desligamento (prepare_shutdown.py). O token
+# fica em arquivo do usuário codebit, no disco temporário da VM, e o stop.sh o apaga.
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  GIT_CRED_DIR="$RUN_HOME/.config/codebit"
+  mkdir -p "$GIT_CRED_DIR"
+  ( umask 077; printf '%s' "$GITHUB_TOKEN" >"$GIT_CRED_DIR/github-token" )
+  cat >"$GIT_CRED_DIR/git-credential-codebit" <<EOF
+#!/usr/bin/env bash
+# Gerado pelo bootstrap.sh: entrega ao git o token do GitHub desta VM.
+[ "\${1:-}" = "get" ] || exit 0
+token="\$(cat "$GIT_CRED_DIR/github-token" 2>/dev/null)"
+[ -n "\$token" ] || exit 0
+echo "username=x-access-token"
+echo "password=\$token"
+EOF
+  chmod 700 "$GIT_CRED_DIR/git-credential-codebit"
+  chmod 600 "$GIT_CRED_DIR/github-token"
+  chown -R "$RUN_USER:$RUN_USER" "$RUN_HOME/.config"
+  sudo -u "$RUN_USER" -H git config --global credential.https://github.com.helper \
+    "$GIT_CRED_DIR/git-credential-codebit" || true
+  # Autoria dos commits: a conta dona do token, com o e-mail "noreply" do GitHub (o e-mail
+  # real do usuário não é gravado em lugar nenhum). Sem resposta da API, um nome neutro.
+  if [ -z "$(sudo -u "$RUN_USER" -H git config --global user.email 2>/dev/null || true)" ]; then
+    GH_IDENTITY="$(curl -fsS -m 15 -H "Authorization: Bearer $GITHUB_TOKEN" \
+      -H "Accept: application/vnd.github+json" https://api.github.com/user 2>/dev/null \
+      | python3 -c 'import json, sys
+try:
+    u = json.load(sys.stdin)
+    print(" ".join(str(u.get("name") or u["login"]).split()))
+    print("%s+%s@users.noreply.github.com" % (u["id"], u["login"]))
+except Exception:
+    pass' 2>/dev/null || true)"
+    GIT_NAME="$(printf '%s\n' "$GH_IDENTITY" | sed -n 1p)"
+    GIT_EMAIL="$(printf '%s\n' "$GH_IDENTITY" | sed -n 2p)"
+    sudo -u "$RUN_USER" -H git config --global user.name "${GIT_NAME:-Codebit VM}" || true
+    sudo -u "$RUN_USER" -H git config --global user.email \
+      "${GIT_EMAIL:-codebit-vm@users.noreply.github.com}" || true
+  fi
+fi
+
 cd "$APP_DIR"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -366,6 +409,14 @@ fi
 DRIVE_MOUNTED=0
 if mountpoint -q "$DRIVE_ROOT" 2>/dev/null || mountpoint -q /content/drive 2>/dev/null; then
   DRIVE_MOUNTED=1
+fi
+# Sem o Drive montado a pasta de projetos seria só o disco temporário da VM, e uma entrega
+# sumiria no desligamento sem aviso: nesse caso o servidor nem oferece criar projeto pelo nome.
+PROJECTS_ENV=""
+if [ "$DRIVE_MOUNTED" -eq 1 ]; then
+  mkdir -p "$PROJECTS_DIR"
+  ln -sfn "$PROJECTS_DIR" "$WORKSPACE_DIR/projects"
+  PROJECTS_ENV="$PROJECTS_DIR"
 fi
 sqlite_count() {
   local db="$1"
@@ -516,6 +567,7 @@ exec sudo -u "$RUN_USER" -H env \\
   CODEBIT_EPHEMERAL_VM="1" \\
   CODEBIT_SCRATCH_ROOT="$SCRATCH_ROOT" \\
   CODEBIT_DELIVERABLES_DIR="$DELIVERABLES_STAGE" \\
+  CODEBIT_PROJECTS_DIR="$PROJECTS_ENV" \\
   CODEBIT_ASSETS_DIR="$ASSETS_DIR" \\
   CODEBIT_BODYREF="$BODYREF_PATH" \\
   CODEBIT_ER_GAME_DIR="$ER_GAME_DIR" \\

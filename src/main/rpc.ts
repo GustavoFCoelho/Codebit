@@ -83,6 +83,7 @@ export const rpcMethods = new Set([
   "server.info",
   "server.telemetry",
   "server.stopRemote",
+  "server.prepareShutdown",
   "server.gitUpdate",
   "colab.state",
   "colab.refresh",
@@ -106,6 +107,8 @@ export const rpcMethods = new Set([
   "mobile.toggle",
   "workspace.browse",
   "project.add",
+  "project.create",
+  "project.deliveries",
   "project.trust",
   "project.hide",
   "project.delete",
@@ -633,6 +636,7 @@ export function createRpcHandler(ctx: RpcContext) {
       cwd: process.cwd(),
       home: homedir(),
       workspaceDir,
+      projectsDir: runtime.projectsDir(),
       gpu: await detectGpuSummary(),
       uptimeSec: Math.max(0, Math.floor((Date.now() - ctx.startedAt) / 1000)),
       activeTasks,
@@ -670,6 +674,23 @@ export function createRpcHandler(ctx: RpcContext) {
           startedAt: ctx.startedAt,
           activeTasks,
         });
+      }
+      case "server.prepareShutdown": {
+        // Runs agents on their own: only the cloud server, never the Desktop.
+        if (ctx.mode !== "headless")
+          throw new Error("Disponível apenas no servidor da nuvem.");
+        const a = z
+          .object({
+            maxSec: z.number().min(1).max(1800).optional(),
+            agentSec: z.number().min(0.05).max(1200).optional(),
+          })
+          .parse(args ?? {});
+        return {
+          git: await runtime.saveGitWork({
+            maxMs: a.maxSec === undefined ? undefined : a.maxSec * 1000,
+            agentMs: a.agentSec === undefined ? undefined : a.agentSec * 1000,
+          }),
+        };
       }
       case "server.stopRemote":
         if (!ctx.stopRemote)
@@ -1031,6 +1052,12 @@ export function createRpcHandler(ctx: RpcContext) {
         const picked = await ctx.desktop.pickDirectory("Abrir projeto");
         return picked ? runtime.project(picked) : null;
       }
+      case "project.create":
+        return runtime.createProject(
+          z.object({ name: z.string().trim().min(1).max(200) }).parse(args).name,
+        );
+      case "project.deliveries":
+        return runtime.projectDeliveries(id.parse(args.id));
       case "project.trust": {
         const p = store.get<Project>("project", id.parse(args.id));
         p.trusted = z.boolean().parse(args.trusted);

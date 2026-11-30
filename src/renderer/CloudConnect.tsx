@@ -286,16 +286,38 @@ export function RemoteFolderModal({
   open,
   onClose,
   onSelect,
+  onCreate,
 }: {
   open: boolean;
   onClose: () => void;
   onSelect: (path: string) => void;
+  // Creates a project by name; the server picks (and owns) the folder.
+  onCreate: (name: string) => Promise<void>;
 }) {
   useLanguage();
   const [listing, setListing] = useState<RemoteDirListing>();
   const [manualPath, setManualPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Where the server keeps projects created by name; absent when it has no such folder.
+  const [projectsDir, setProjectsDir] = useState<string>();
+  const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  async function create() {
+    const name = newName.trim();
+    if (!name || creating) return;
+    setCreating(true);
+    setError("");
+    try {
+      await onCreate(name);
+      setNewName("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setCreating(false);
+    }
+  }
 
   async function load(target?: string) {
     setBusy(true);
@@ -314,7 +336,12 @@ export function RemoteFolderModal({
   }
 
   useEffect(() => {
-    if (open) void load();
+    if (!open) return;
+    void load();
+    setNewName("");
+    void api<RemoteServerInfo>("server.info")
+      .then((info) => setProjectsDir(info.projectsDir || undefined))
+      .catch(() => setProjectsDir(undefined));
   }, [open]);
 
   if (!open) return null;
@@ -325,13 +352,15 @@ export function RemoteFolderModal({
         className="modal-card cloud-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={tr("Abrir pasta na VM")}
+        aria-label={projectsDir ? tr("Adicionar projeto na VM") : tr("Abrir pasta na VM")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
           <div className="cloud-modal-title">
             <Folder size={18} />
-            <h2>{tr("Abrir pasta na VM")}</h2>
+            <h2>
+              {projectsDir ? tr("Adicionar projeto na VM") : tr("Abrir pasta na VM")}
+            </h2>
           </div>
           <button
             className="icon"
@@ -341,6 +370,44 @@ export function RemoteFolderModal({
             <X size={16} />
           </button>
         </div>
+
+        {projectsDir && (
+          <div className="remote-new-project">
+            <strong>{tr("Novo projeto")}</strong>
+            <div className="remote-path-bar">
+              <input
+                type="text"
+                className="plain"
+                value={newName}
+                maxLength={60}
+                autoFocus
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void create();
+                }}
+                placeholder={tr("Nome do projeto")}
+                aria-label={tr("Nome do projeto")}
+              />
+              <button
+                type="button"
+                className="primary compact"
+                disabled={creating || !newName.trim()}
+                onClick={() => void create()}
+              >
+                {creating && <LoaderCircle size={13} className="spin" />}
+                {tr("Criar projeto")}
+              </button>
+            </div>
+            <p className="help">
+              {tr(
+                "O Codebit cria a pasta no Google Drive. Ela guarda só as entregas: os agentes trabalham na pasta temporária da conversa e colocam no projeto apenas os arquivos finais.",
+              )}
+            </p>
+            <div className="remote-divider">
+              {tr("ou abra uma pasta que já existe na VM")}
+            </div>
+          </div>
+        )}
 
         <div className="remote-path-bar">
           <button

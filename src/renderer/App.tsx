@@ -1067,6 +1067,16 @@ export default function App() {
       setModal("new");
     }
   }
+  // A project created by name: the server owns the folder. A failure stays in
+  // the modal, which shows it next to the name.
+  async function createRemoteProject(name: string) {
+    const p = await api<Project>("project.create", { name });
+    setRemoteFolderModal(false);
+    await refresh();
+    setProjectId(p.id);
+    setTitle("");
+    setModal("new");
+  }
   // An empty project id creates a conversation without a project.
   function newTask(p = project?.id ?? snapshot?.projects[0]?.id ?? "") {
     if (modal === "handoff") closeModal();
@@ -2736,7 +2746,11 @@ export default function App() {
                         "Descreva uma mudança, peça uma revisão ou crie uma imagem.",
                       )}
                       <br />
-                      {project
+                      {project?.deliveries
+                        ? tr(
+                            "O agente trabalha numa pasta própria e coloca no projeto só os arquivos finais, como entregas.",
+                          )
+                        : project
                         ? tr("O agente usará a pasta deste projeto.")
                         : tr(
                             "Sem projeto, o agente usa uma pasta própria do Codebit.",
@@ -3642,6 +3656,7 @@ export default function App() {
                 setDraft={setDraft}
                 imageProgress={imageProgress}
                 onClose={() => setPanel(false)}
+                deliveryProject={project?.deliveries ? project : undefined}
               />
             )}
           </div>
@@ -3665,7 +3680,7 @@ export default function App() {
                 <Folder size={13} />
                 <span className="truncate">
                   {project
-                    ? `${project.name} / ${task.worktree ? tr("worktree isolada") : tr("pasta original")}`
+                    ? `${project.name} / ${task.worktree ? tr("worktree isolada") : project.deliveries ? tr("pasta de trabalho") : tr("pasta original")}`
                     : tr("Pasta da conversa")}
                 </span>
               </button>
@@ -4032,7 +4047,12 @@ export default function App() {
                     ? tr(
                         "A conversa usará uma pasta própria do Codebit, sem vínculo com projetos.",
                       )
-                    : worktree
+                    : snapshot?.projects.find((p) => p.id === projectId)
+                          ?.deliveries
+                      ? tr(
+                          "A tarefa trabalha numa pasta própria e temporária. A pasta do projeto recebe só os arquivos finais, como entregas.",
+                        )
+                      : worktree
                       ? tr(
                           "A worktree parte do commit atual. Alterações ainda não commitadas ficam na pasta original.",
                         )
@@ -4149,6 +4169,7 @@ export default function App() {
         open={remoteFolderModal}
         onClose={() => setRemoteFolderModal(false)}
         onSelect={(path) => void run(() => addRemoteProject(path))}
+        onCreate={createRemoteProject}
       />
     </div>
   );

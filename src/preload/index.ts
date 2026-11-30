@@ -23,6 +23,8 @@ const allowed = new Set([
   "auth",
   "agent.quota",
   "project.add",
+  "project.create",
+  "project.deliveries",
   "project.trust",
   "project.hide",
   "project.delete",

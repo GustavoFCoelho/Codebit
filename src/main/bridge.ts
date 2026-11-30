@@ -12,9 +12,11 @@ export type BridgeKind =
   | "skills"
   | "orchestrator"
   | "browser"
+  | "project"
   | "hook";
 const socialTools = ["social_accounts", "instagram_publish", "linkedin_publish", "patreon_publish"];
 const skillTools = ["skills_list", "skill_read", "skill_file"];
+const projectTools = ["project_deliver", "project_deliveries"];
 function validate(kind: BridgeKind, args: any) {
   if (kind === "orchestrator") {
     validateOrchestratorCall(args);
@@ -22,6 +24,22 @@ function validate(kind: BridgeKind, args: any) {
   }
   if (kind === "browser") {
     validateBrowserCall(args);
+    return;
+  }
+  if (kind === "project") {
+    const a = args?.args ?? {};
+    const text = (v: unknown, max: number) =>
+      v === undefined || (typeof v === "string" && v.length <= max);
+    if (
+      !projectTools.includes(args?.tool) ||
+      typeof a !== "object" ||
+      Array.isArray(a) ||
+      !text(a.file, 2000) ||
+      !text(a.name, 200) ||
+      !text(a.note, 2000) ||
+      (a.kind !== undefined && !["entrega", "peca", "script"].includes(a.kind))
+    )
+      throw new Error("Chamada de entrega inválida.");
     return;
   }
   if (kind === "skills") {
@@ -144,6 +162,8 @@ export class ImageBridge {
                     ? await runtime.orchestratorTool(grant.taskId, args)
                     : grant.kind === "browser"
                       ? await runtime.browserTool(grant.taskId, args)
+                      : grant.kind === "project"
+                        ? await runtime.projectTool(grant.taskId, args)
                       : grant.kind === "hook"
                         ? await runtime.hookTool(grant.taskId, args)
                         : (() => { throw new Error("Ferramenta removida."); })();
@@ -178,6 +198,7 @@ export class ImageBridge {
         "skills",
         "orchestrator",
         "browser",
+        "project",
         "hook",
       ].includes(kind)
     )

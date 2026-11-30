@@ -686,6 +686,7 @@ if not already_mounted and rclone_conf:
         "--vfs-cache-max-age", "10m",
         "--dir-cache-time", "30s",
         "--poll-interval", "15s",
+        "--rc", "--rc-addr", "127.0.0.1:5572",
         "--allow-non-empty",
         "--allow-other",
         "--daemon",
@@ -2635,10 +2636,12 @@ export class ColabService {
     // releasing it from here right away would cut that backup short.
     if (opts?.selfStopping && targetEndpoint) {
       this.pushLog(
-        "[codebit] Aguardando a VM concluir o backup e se desligar sozinha…",
+        "[codebit] Aguardando a VM salvar o trabalho em Git, concluir o backup, terminar os envios ao Drive e se desligar sozinha…",
       );
       const pollMs = this.deps.selfStopPollMs ?? 5000;
-      const deadline = Date.now() + (this.deps.selfStopWaitMs ?? 150_000);
+      // Covers stop.sh's worst case: saving unsent Git work, the final backup
+      // and waiting for the Drive uploads.
+      const deadline = Date.now() + (this.deps.selfStopWaitMs ?? 30 * 60_000);
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, pollMs));
         await this.refresh();
@@ -2661,7 +2664,7 @@ export class ColabService {
         ["--auth", "oauth2", "exec", "-s", sessionName, "--timeout", "0"],
         {
           stdin: buildColabStopPython() + "\n",
-          timeoutMs: 8 * 60_000,
+          timeoutMs: 35 * 60_000,
           abortOnAuthPrompt: true,
           onLine: (l) => {
             if (!l.includes("CODEBIT_STOP_DONE=")) this.pushLog(l);
@@ -2717,7 +2720,7 @@ export class ColabService {
         "try:",
         "    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)",
         "    try:",
-        "        rt.execute_code(sys.argv[2], timeout=480)",
+        "        rt.execute_code(sys.argv[2], timeout=2100)",
         "    except Exception:",
         "        pass",
         "    try:",
@@ -2737,7 +2740,7 @@ export class ColabService {
         unassignPy,
         [targetEndpoint || "", buildColabStopPython()],
         {
-          timeoutMs: 10 * 60_000,
+          timeoutMs: 37 * 60_000,
           abortOnAuthPrompt: true,
           onLine: (l) => this.pushLog(l),
         },

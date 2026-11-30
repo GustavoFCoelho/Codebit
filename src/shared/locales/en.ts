@@ -1341,4 +1341,28 @@ export const en: Record<string, string> = {
   "Abas anteriores do Estúdio": "Previous Studio tabs",
   "Mais abas do Estúdio": "More Studio tabs",
   "Voltar aos episódios": "Back to episodes",
+  "Adicionar projeto na VM": "Add project on VM",
+  "O agente trabalha numa pasta própria e coloca no projeto só os arquivos finais, como entregas.":
+    "The agent works in a folder of its own and puts only the final files in the project, as deliveries.",
+  "pasta de trabalho": "working folder",
+  "A tarefa trabalha numa pasta própria e temporária. A pasta do projeto recebe só os arquivos finais, como entregas.":
+    "The task works in a temporary folder of its own. The project folder only receives the final files, as deliveries.",
+  "Novo projeto": "New project",
+  "Nome do projeto": "Project name",
+  "Criar projeto": "Create project",
+  "O Codebit cria a pasta no Google Drive. Ela guarda só as entregas: os agentes trabalham na pasta temporária da conversa e colocam no projeto apenas os arquivos finais.":
+    "Codebit creates the folder in Google Drive. It only holds deliveries: agents work in the conversation's temporary folder and put only the final files in the project.",
+  "ou abra uma pasta que já existe na VM":
+    "or open a folder that already exists on the VM",
+  Entregas: "Deliveries",
+  Peças: "Pieces",
+  Scripts: "Scripts",
+  "{n} arquivo(s) · {size}": "{n} file(s) · {size}",
+  "Atualizar entregas": "Refresh deliveries",
+  "Anterior mantida: v{v} ({size})": "Previous kept: v{v} ({size})",
+  "Carregando entregas…": "Loading deliveries…",
+  "Nenhuma entrega ainda. O agente trabalha na pasta da conversa e coloca aqui só os arquivos finais.":
+    "No deliveries yet. The agent works in the conversation folder and puts only the final files here.",
+  "{n} arquivo(s) nesta pasta não entraram como entrega (foram gravados direto no projeto).":
+    "{n} file(s) in this folder did not come in as a delivery (they were written straight into the project).",
 };

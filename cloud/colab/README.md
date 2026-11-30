@@ -159,7 +159,13 @@ A VM se mantém ligada sozinha: não depende de notebook aberto, do Codebit Desk
    - Faz backup atômico de `codebit.sqlite` para o Google Drive **a cada 5 minutos**.
    - Desliga a VM somente depois de **60 minutos sem nenhum agente atuando** (`CODEBIT_IDLE_MINUTES`; `0` desativa). Conta como atuação: turno em execução, fila, trabalho em segundo plano, conversa rápida e geração de imagem. **Não** conta: Desktop/celular conectados, nem tarefa parada aguardando sua resposta.
    - Reergue o `keeper.py` e o `codebit-server` se algum deles cair (o `keeper.py` faz o mesmo com o watchdog).
-3. **Desligamento — `stop.sh [idle|usuario|cliente]`:** encerra o servidor, faz o backup final no Drive e só então libera a VM pelo mesmo serviço local usado por `google.colab.runtime.unassign()`. Por último encerra o `keeper.py`: se a liberação falhar, a VM fica ociosa e o próprio Colab a recolhe, sem ficar presa consumindo CUs.
+3. **Desligamento — `stop.sh [idle|usuario|cliente]`:** **salva o trabalho em Git que ainda não foi enviado** (`prepare_shutdown.py`, detalhes abaixo), encerra o servidor, faz o backup final no Drive, **espera o rclone terminar de enviar o que ainda está só no disco da VM** (`drive_flush.py`) e só então libera a VM pelo mesmo serviço local usado por `google.colab.runtime.unassign()`. Por último encerra o `keeper.py`: se a liberação falhar, a VM fica ociosa e o próprio Colab a recolhe, sem ficar presa consumindo CUs.
+   - **Commit + push antes de desligar:** para cada repositório Git aberto como projeto (e cada worktree de tarefa) com alterações sem commit ou commits sem push, um agente faz o commit e o push na branch de trabalho, como se você tivesse pedido. O que continuar pendente, ou quando nenhum agente puder atuar (conversa ainda trabalhando no repositório, projeto não confiável, agente lento ou com erro), vai sem agente para a branch `codebit-autosave/<branch>` no remoto; a branch de trabalho, a pasta e o índice não são alterados. Cada salvamento continua do anterior, sem `--force`.
+   - O agente usado é o da conversa mais recente do repositório; na falta dele, um dos CLIs de assinatura (`claude`, `codex`, `agy`, `devin`). Ninguém aprova nada nesse turno: qualquer pedido de aprovação é recusado.
+   - O resultado aparece no diário (`git-save projeto="…" resultado=agente|autosave|sem-remoto|falhou`) e como uma linha na conversa do projeto. Limite total de 8 min (`CODEBIT_GIT_SAVE_MAX_SEC`); `CODEBIT_GIT_SAVE=0` desliga.
+   - O push usa o `GITHUB_TOKEN` configurado em **Nuvem & VM**: o boot o entrega ao git do usuário `codebit` (somente para `github.com`) e define a autoria dos commits com a conta dona do token. Ele precisa de **Contents: Read and write** nos repositórios usados.
+   - Gravar na pasta do Drive termina assim que o arquivo cai no cache local; o envio acontece depois, e desmontar não o espera. Sem essa espera, uma entrega grande feita logo antes do desligamento (e o próprio backup) se perdia com a VM.
+   - A espera vai até 15 min (`CODEBIT_DRIVE_FLUSH_MAX_SEC`) e desiste antes se o envio ficar 3 min parado (`CODEBIT_DRIVE_FLUSH_STALL_SEC`). O resultado fica no diário: `drive-flush ok …` ou `drive-flush incompleto pendentes=N motivo=…`.
 4. **Diário — `/tmp/codebit-vm-journal.log`** (copiado para `CodebitCloud/data/vm-journal.log` a cada sync): registra boot, batidas a cada 5 min, reinícios e o motivo de cada desligamento. No boot seguinte, a linha `sessao-anterior-sem-desligamento` indica que a VM anterior não foi desligada pelo Codebit (foi recolhida pelo Colab: limite máximo de horas da VM, falta de créditos ou indisponibilidade).
 5. Quando terminar seu trabalho manualmente:
    - Basta clicar no badge verde **Nuvem** no topo do **Codebit Desktop** → **Desligar VM (`stop.sh`)** — ele salva tudo no Drive e desliga o Colab automaticamente!
@@ -167,6 +173,31 @@ A VM se mantém ligada sozinha: não depende de notebook aberto, do Codebit Desk
 > O Colab ainda impõe um tempo máximo de vida por VM (da ordem de 12–24 h conforme o plano). Esse limite não é contornável; o diário mostra quando foi ele que encerrou a VM.
 
 No notebook manual, a **Célula 1** continua vigiando `/tmp/codebit-stop-requested` e chama `runtime.unassign()` — redundante com o `stop.sh`, sem conflito.
+
+---
+
+## Projetos na VM: áreas de entregas
+
+Na VM, um projeto criado **pelo nome** (**Projetos → + → Novo projeto**) não é uma pasta de trabalho: é uma **área de entregas** no Google Drive, em `CodebitCloud/projects/<nome>`. Ela sobrevive ao desligamento da VM sem nenhuma reconfiguração.
+
+- **Onde o agente trabalha:** numa pasta própria da conversa, no disco temporário da VM. Arquivos intermediários, scripts específicos, bakes e caches ficam lá e somem com a VM.
+- **Como algo entra no projeto:** o agente chama `project_deliver` (MCP `codebit_project`) com o arquivo final. Cada entrega com o mesmo nome vira a próxima versão.
+- **O que o projeto guarda:** a versão atual e **exatamente uma anterior**; as mais antigas saem. A atual só sai do lugar depois que a nova entrou.
+
+  ```
+  CodebitCloud/projects/Armadura do Cavaleiro/
+    entregas/armadura-v3.blend            versão atual
+    anterior/entregas/armadura-v2.blend   a única anterior
+    pecas/elmo-v1.glb                     peças reutilizáveis
+    scripts/exportar-glb-v1.py            scripts genéricos
+  ```
+
+- **O que é recusado:** arquivos de construção (`.blend1`, `.tmp`, `.log`, caches), pastas inteiras (junte em um `.zip`) e scripts acima de 5 MB. O Drive aceita cerca de 2 arquivos por segundo, qualquer que seja o tamanho: é o que enche um projeto de trabalho.
+- **Onde ver:** aba **Entregas** da conversa. Ela lê a própria pasta, então também mostra arquivos gravados direto no projeto, fora das entregas.
+
+A pasta do Drive não serve como pasta de trabalho: nela `chmod +x` é ignorado (`./script` falha) e links simbólicos não funcionam. Abrir uma pasta que já existe na VM continua disponível no mesmo diálogo; ela funciona como antes, com o agente trabalhando dentro dela.
+
+Sem o Google Drive montado, criar projeto pelo nome fica desligado: a pasta seria só o disco temporário da VM.
 
 ---
 

@@ -112,6 +112,22 @@ const respondTo = (text, mode) => {
         : `Continue o trabalho a partir das decisões desta conversa. Prompt preparado pelo agente ${dialect}.`;
     return text.includes("SLOW") ? 600 : 30;
   }
+  // The save Codebit asks for before an ephemeral VM shuts down. What this
+  // double does with it comes from CODEBIT_FIXTURE_GIT_SAVE: "commit" commits
+  // and pushes like a real agent, "commit-only" commits and stops, "slow" does
+  // not answer in time, anything else answers without touching the repository.
+  if (text.includes("O Codebit vai desligar esta VM agora")) {
+    const how = process.env.CODEBIT_FIXTURE_GIT_SAVE;
+    const git = (...args) =>
+      spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8" });
+    if (how === "commit" || how === "commit-only") {
+      git("add", "-A");
+      git("commit", "-m", "feat: salva o trabalho antes do desligamento");
+      if (how === "commit") git("push", "origin", "HEAD");
+    }
+    responseText = how === "commit" ? "Commit e push feitos." : "Nada enviado.";
+    return how === "slow" ? 60_000 : 30;
+  }
   if (text.includes("ACCESS_CHECK"))
     responseText = `access:${(dialect === "codex" ? process.env.CODEX_API_KEY : dialect === "antigravity" ? process.env.GEMINI_API_KEY : process.env.ANTHROPIC_API_KEY) ? "api" : "subscription"}`;
   if (text.includes("MODE")) responseText = JSON.stringify(mode);

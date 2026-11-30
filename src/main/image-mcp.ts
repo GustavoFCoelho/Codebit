@@ -16,6 +16,7 @@ if (
     "skills",
     "orchestrator",
     "browser",
+    "project",
     "hook",
   ].includes(process.env.CODEBIT_TOOLS)
 )
@@ -25,6 +26,7 @@ const discord = process.env.CODEBIT_TOOLS === "discord";
 const skills = process.env.CODEBIT_TOOLS === "skills";
 const orchestrator = process.env.CODEBIT_TOOLS === "orchestrator";
 const browser = process.env.CODEBIT_TOOLS === "browser";
+const project = process.env.CODEBIT_TOOLS === "project";
 const imageList = {
   type: "array",
   maxItems: 10,
@@ -180,6 +182,50 @@ const skillTools = [
     },
   },
 ];
+const projectTools = [
+  {
+    name: "project_deliver",
+    description:
+      "Entrega um arquivo final ao projeto desta conversa. A pasta do projeto só recebe entregas: trabalhe na sua pasta de trabalho e, quando o resultado estiver pronto e validado, entregue-o por aqui. Repetir o mesmo name cria a próxima versão (v1, v2…); o Codebit mantém a versão atual e exatamente uma anterior, e remove as mais antigas. Um arquivo por chamada; arquivos de construção (.blend1, .tmp, .log, caches) são recusados. Retorna o caminho final no projeto e a versão.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file: {
+          type: "string",
+          description:
+            "Caminho do arquivo final (absoluto ou relativo à pasta de trabalho da conversa).",
+        },
+        name: {
+          type: "string",
+          description:
+            "Nome estável da entrega, sem versão nem extensão (ex.: armadura-cavaleiro). Use sempre o mesmo nome para a mesma entrega. Padrão: o nome do arquivo.",
+        },
+        kind: {
+          type: "string",
+          enum: ["entrega", "peca", "script"],
+          description:
+            "entrega (padrão): o resultado principal, ex.: o .blend final. peca: parte reutilizável, ex.: o .glb de uma peça. script: script genérico que vale reaproveitar (scripts usados uma única vez não são entregas).",
+        },
+        note: {
+          type: "string",
+          description: "Resumo curto do que mudou nesta versão.",
+        },
+      },
+      required: ["file"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_deliveries",
+    description:
+      "Lista o que o projeto desta conversa guarda: cada entrega com a versão atual, a versão anterior mantida, tamanhos e notas, além do total de arquivos e dos que entraram fora das entregas. Use antes de alterar algo já entregue: copie a versão atual para a sua pasta de trabalho e edite a cópia.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+];
 const tools = discord
   ? discordTools.map(({ risk: _, ...tool }) => tool)
   : social
@@ -190,6 +236,8 @@ const tools = discord
         ? orchestratorTools
         : browser
           ? browserTools
+          : project
+            ? projectTools
           : [
         {
           name: "generate_image",
@@ -265,6 +313,8 @@ input?.on("line", async (line) => {
                   ? "codebit-orchestrator"
                   : browser
                     ? "codebit-browser"
+                    : project
+                      ? "codebit-project"
                     : "codebit-images",
           version: appVersion,
         },
@@ -275,7 +325,7 @@ input?.on("line", async (line) => {
       if (!tools.some((t) => t.name === msg.params.name))
         throw new Error("Ferramenta desconhecida.");
       const args = msg.params.arguments;
-      if (social || discord || skills || orchestrator || browser) {
+      if (social || discord || skills || orchestrator || browser || project) {
         const { ok, data } = await postBridge(
           process.env.CODEBIT_TOOL_URL!,
           process.env.CODEBIT_TOOL_TOKEN,

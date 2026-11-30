@@ -86,7 +86,10 @@ import { ensurePngBuffer } from "./google-images";
 import { capture } from "./process";
 import { imageInfo } from "./image-info";
 import { blastRadius, meaningful, risky } from "./blast";
-import { ephemeralVmNotes, mcpFor } from "./extensions";
+import { ephemeralVmNotes, mcpFor, projectDeliveryNotes } from "./extensions";
+import { deliverFile, listDeliveries, projectFolderName } from "./deliveries";
+import { autosave, gitSavePrompt, repoWork, workPending } from "./git-save";
+import type { GitSaveReport } from "../shared/types";
 import { SkillVault } from "./skills";
 import {
   buildExtractPrompt,
@@ -118,6 +121,33 @@ interface HandoffSummary {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
 }
+// What the agent said about one version of a delivery. The files themselves are
+// listed from the project folder; this only adds the note and the conversation.
+interface DeliveryNote {
+  id: string;
+  projectId: string;
+  taskId: string;
+  note: string;
+  createdAt: string;
+}
+// The line a conversation gets about what happened to its repository's work.
+export function gitSaveNote(r: GitSaveReport) {
+  if (r.result === "agente")
+    return (
+      `Antes do desligamento da VM, o trabalho deste repositório foi commitado e enviado por um agente (${r.branch || "HEAD"} · ${r.commit}).` +
+      (r.detail ? ` Além disso, ${r.detail}.` : "")
+    );
+  if (r.result === "autosave")
+    return (
+      `Antes do desligamento da VM, o trabalho não enviado deste repositório foi salvo na branch ${r.savedTo} (${r.commit}); ${r.branch ? `a branch ${r.branch} não foi alterada` : "o HEAD destacado não foi alterado"}.` +
+      (r.detail ? ` Motivo: ${r.detail}.` : "")
+    );
+  return `Antes do desligamento da VM não foi possível salvar o trabalho não enviado deste repositório (${r.dirty} arquivo(s) alterado(s), ${r.unpushed} commit(s) sem push): ${r.detail ?? "motivo desconhecido"}.`;
+}
+const deliveryNoteId = (
+  projectId: string,
+  d: { group: string; name: string; version: number },
+) => `${projectId}|${d.group}|${d.name}|${d.version}`;
 export class Runtime {
   private subscriptionExhaustedUntil = new Map<AgentId, number>();
   agents: AgentInfo[] = [];
@@ -191,6 +221,9 @@ export class Runtime {
   readonly local: LocalModels;
   readonly skills: SkillVault;
   private disposed = false;
+  private gitSaving?: Promise<GitSaveReport[]>;
+  // Sessions of turns that run with nobody watching (the save before a shutdown).
+  private unattended = new Set<AgentSession>();
   private detection?: Promise<AgentInfo[]>;
   private versionCheck = 0;
   private catalogLoads = new WeakMap<AgentInfo, Promise<AgentInfo>>();
@@ -521,6 +554,138 @@ export class Runtime {
     this.refresh();
     return p;
   }
+  // Where projects created by name live. On the cloud VM it is a folder in
+  // Google Drive; the bootstrap only sets it when the Drive is really mounted.
+  projectsDir() {
+    return process.env.CODEBIT_PROJECTS_DIR?.trim() || undefined;
+  }
+  // A project created by name: Codebit owns the folder, which only receives
+  // deliveries. An existing folder of that name is taken over as it is, so a
+  // project survives even when the database comes back from an older backup.
+  async createProject(name: string) {
+    const root = this.projectsDir();
+    if (!root || !(await stat(root).catch(() => undefined))?.isDirectory())
+      throw new Error(
+        "Criar um projeto pelo nome exige a pasta de projetos do Codebit, que existe na VM da nuvem com o Google Drive montado.",
+      );
+    const folder = projectFolderName(name);
+    await mkdir(join(root, folder), { recursive: true });
+    const resolved = await realpath(join(root, folder));
+    const old = this.store
+      .all<Project>("project")
+      .find((p) => p.path.toLowerCase() === resolved.toLowerCase());
+    if (old) {
+      if (!old.hidden && old.deliveries) return old;
+      const visible: Project = { ...old, hidden: false, deliveries: true };
+      this.store.put("project", visible);
+      this.refresh();
+      return visible;
+    }
+    const p: Project = {
+      id: randomUUID(),
+      name: folder,
+      path: resolved,
+      git: false,
+      // Created here by the user, and conversations do not run inside it.
+      trusted: true,
+      deliveries: true,
+    };
+    this.store.put("project", p);
+    this.refresh();
+    return p;
+  }
+  private findProject(id: string | undefined) {
+    if (!id) return undefined;
+    try {
+      return this.store.get<Project>("project", id);
+    } catch {
+      return undefined;
+    }
+  }
+  // A conversation works in the project folder, except when there is no
+  // project or the project only receives deliveries: then in a folder of its own.
+  private worksInProject(p: Project | undefined): p is Project {
+    return !!p && !p.deliveries;
+  }
+  async projectDeliveries(projectId: string) {
+    const project = this.store.get<Project>("project", projectId);
+    if (!project.deliveries)
+      throw new Error("Este projeto não é uma área de entregas.");
+    const listing = await listDeliveries(project.id, project.path);
+    const notes = new Map(
+      this.store
+        .all<DeliveryNote>("delivery-note")
+        .filter((n) => n.projectId === project.id)
+        .map((n) => [n.id, n]),
+    );
+    for (const item of listing.items) {
+      const note = notes.get(deliveryNoteId(project.id, item));
+      if (note?.note) item.note = note.note;
+      if (note?.taskId) item.taskId = note.taskId;
+    }
+    return listing;
+  }
+  // The codebit_project tools: the only way a file enters a delivery project.
+  async projectTool(taskId: string, call: { tool: string; args: any }) {
+    const task = this.task(taskId);
+    const project = this.findProject(task.projectId);
+    if (!project?.deliveries)
+      throw new Error("Esta conversa não está em um projeto de entregas.");
+    const reply = (value: unknown) => ({
+      content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
+    });
+    if (call.tool === "project_deliveries")
+      return reply(await this.projectDeliveries(project.id));
+    if (call.tool !== "project_deliver")
+      throw new Error("Ferramenta desconhecida.");
+    const file = String(call.args?.file ?? "").trim();
+    if (!file) throw new Error("Informe o arquivo a entregar em file.");
+    const { delivery, removed } = await deliverFile(project.path, {
+      source: isAbsolute(file) ? file : resolve(task.cwd, file),
+      name: call.args?.name,
+      group: call.args?.kind,
+    });
+    const note = String(call.args?.note ?? "").trim().slice(0, 500);
+    const noteId = deliveryNoteId(project.id, delivery);
+    const previousNoteId = delivery.previous
+      ? deliveryNoteId(project.id, {
+          ...delivery,
+          version: delivery.previous.version,
+        })
+      : "";
+    this.store.put<DeliveryNote>("delivery-note", {
+      id: noteId,
+      projectId: project.id,
+      taskId,
+      note,
+      createdAt: delivery.updatedAt,
+    });
+    // Notes follow the files: only the current and the previous version remain.
+    const mine = `${project.id}|${delivery.group}|${delivery.name}|`;
+    for (const old of this.store.all<DeliveryNote>("delivery-note"))
+      if (old.id.startsWith(mine) && old.id !== noteId && old.id !== previousNoteId)
+        this.store.delete("delivery-note", old.id);
+    if (note) delivery.note = note;
+    this.entry(
+      taskId,
+      "activity",
+      `Entrega registrada em ${project.name}: ${delivery.file}` +
+        (delivery.previous
+          ? ` (anterior mantida: v${delivery.previous.version})`
+          : ""),
+    );
+    return reply({
+      delivered: delivery,
+      project: project.path,
+      removedFromProject: removed,
+      message:
+        `"${delivery.name}" está no projeto como v${delivery.version}.` +
+        (delivery.previous
+          ? ` A v${delivery.previous.version} foi mantida como versão anterior.`
+          : "") +
+        (removed.length ? " Versões mais antigas saíram do projeto." : ""),
+    });
+  }
   async createTask(input: {
     projectId?: string;
     title: string;
@@ -546,8 +711,11 @@ export class Runtime {
       : undefined;
     const id = randomUUID();
     // Conversations without a project work in a folder owned by Codebit.
-    let cwd = input.cwd ?? p?.path ?? join(this.store.root, "scratch", id);
-    if (!p && !input.cwd) await mkdir(cwd, { recursive: true });
+    let cwd =
+      input.cwd ??
+      (this.worksInProject(p) ? p.path : join(this.store.root, "scratch", id));
+    if (!this.worksInProject(p) && !input.cwd)
+      await mkdir(cwd, { recursive: true });
     if (input.worktree) {
       if (!p?.git) throw new Error("Worktrees exigem um projeto Git.");
       cwd = join(this.store.root, "worktrees", id);
@@ -1047,6 +1215,9 @@ export class Runtime {
         ...(this.browser
           ? { codebit_browser: this.bridgeConfig(task.id, "browser") }
           : {}),
+        ...(this.findProject(task.projectId)?.deliveries
+          ? { codebit_project: this.bridgeConfig(task.id, "project") }
+          : {}),
       },
       this.secrets
         ? agentSessionEnv(
@@ -1412,9 +1583,13 @@ export class Runtime {
       }
     }
     const deliverablesDir = process.env.CODEBIT_DELIVERABLES_DIR?.trim() || undefined;
+    const deliveryProject = mcp.codebit_project
+      ? this.findProject(task.projectId)
+      : undefined;
     const vmEnv: Record<string, string> = {
       ...(scratchDir ? { CODEBIT_SCRATCH: scratchDir } : {}),
       ...(deliverablesDir ? { CODEBIT_DELIVERABLES: deliverablesDir } : {}),
+      ...(deliveryProject ? { CODEBIT_PROJECT_DIR: deliveryProject.path } : {}),
     };
     const baseEnv = extra.authMode
       ? agentSessionEnv(task.agent, { ...installation.env, ...this.secrets?.env(task.agent) }, extra.authMode)
@@ -1423,6 +1598,9 @@ export class Runtime {
     const guidelines = [
       this.store.settings().guidelines,
       ephemeralVmNotes(scratchDir, deliverablesDir),
+      deliveryProject
+        ? projectDeliveryNotes(deliveryProject, task.cwd)
+        : undefined,
       this.secrets?.notes(task.agent, env),
       mcp.codebit_skills ? this.skills.promptCatalog(task) : undefined,
       mcp.codebit_orchestrator ? orchestratorPromptNotes(this.agents) : undefined,
@@ -2043,7 +2221,9 @@ export class Runtime {
       }
     } else if (
       removeFolder &&
-      !task.projectId &&
+      // Its own folder: a conversation without a project, or in a project
+      // whose folder only receives deliveries.
+      (!task.projectId || this.findProject(task.projectId)?.deliveries) &&
       resolve(task.cwd) === join(root, "scratch", id)
     )
       paths.push(task.cwd);
@@ -3318,8 +3498,10 @@ export class Runtime {
         ? agentSessionEnv(agent, this.secrets.env(agent), "subscription")
         : undefined,
     );
-    const cwd = project?.path ?? join(this.store.root, "scratch", "prompts");
-    if (!project) await mkdir(cwd, { recursive: true });
+    const cwd = this.worksInProject(project)
+      ? project.path
+      : join(this.store.root, "scratch", "prompts");
+    if (!this.worksInProject(project)) await mkdir(cwd, { recursive: true });
     const now = new Date().toISOString();
     const run: QuickRun = {
       id: randomUUID(),
@@ -3403,8 +3585,10 @@ export class Runtime {
         throw new Error(
           "Confie no projeto antes de usar o chat rápido nele. Abra uma tarefa do projeto e confirme.",
         );
-      const cwd = project?.path ?? join(this.store.root, "scratch", "quick");
-      if (!project) await mkdir(cwd, { recursive: true });
+      const cwd = this.worksInProject(project)
+        ? project.path
+        : join(this.store.root, "scratch", "quick");
+      if (!this.worksInProject(project)) await mkdir(cwd, { recursive: true });
       base = {
         agent: input.agent,
         model: this.store.settings().defaultModels[input.agent] ?? "",
@@ -3608,7 +3792,228 @@ export class Runtime {
     await this.dismissQuick(id);
     return task;
   }
+  // Before an ephemeral VM shuts down: work in Git repositories that is not on
+  // a remote yet would die with its disk. An agent is asked to commit and push
+  // as the user would have asked; whatever is still pending afterwards (or when
+  // no agent can do it) goes, mechanically, to a branch of its own.
+  saveGitWork(opts: { maxMs?: number; agentMs?: number } = {}) {
+    this.gitSaving ??= this.runGitSave(opts).finally(() => {
+      this.gitSaving = undefined;
+    });
+    return this.gitSaving;
+  }
+  private async runGitSave(opts: { maxMs?: number; agentMs?: number }) {
+    const deadline = Date.now() + (opts.maxMs ?? 480_000);
+    const agentMs = opts.agentMs ?? 240_000;
+    const tasks = this.store.all<Task>("task");
+    // Where agents may have left work: project folders and task worktrees.
+    const places = new Map<
+      string,
+      { path: string; label: string; project?: Project; task?: Task }
+    >();
+    for (const project of this.store.all<Project>("project"))
+      if (!project.deliveries && existsSync(project.path))
+        places.set(resolve(project.path).toLowerCase(), {
+          path: project.path,
+          label: project.name,
+          project,
+        });
+    for (const task of tasks)
+      if (task.worktree && existsSync(task.cwd)) {
+        const project = this.findProject(task.projectId);
+        places.set(resolve(task.cwd).toLowerCase(), {
+          path: task.cwd,
+          label: `${project?.name ?? "worktree"} · ${task.title}`,
+          project,
+          task,
+        });
+      }
+    const reports: GitSaveReport[] = [];
+    for (const place of places.values()) {
+      const before = await repoWork(place.path).catch(() => undefined);
+      if (!before || !workPending(before)) continue;
+      const report: GitSaveReport = {
+        project: place.label,
+        path: place.path,
+        branch: before.branch,
+        dirty: before.dirty,
+        unpushed: before.unpushed,
+        result: "falhou",
+      };
+      reports.push(report);
+      const related = tasks
+        .filter((t) =>
+          place.task
+            ? t.id === place.task.id
+            : t.projectId === place.project?.id && !t.worktree,
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const latest = related[0];
+      const note = () => {
+        if (!latest) return;
+        try {
+          this.entry(
+            latest.id,
+            report.result === "agente" || report.result === "autosave"
+              ? "activity"
+              : "warning",
+            gitSaveNote(report),
+          );
+        } catch {}
+      };
+      if (!before.remote) {
+        report.result = "sem-remoto";
+        report.detail = "o repositório não tem remoto configurado";
+        note();
+        continue;
+      }
+      let work = before;
+      const busy = related.some(
+        (t) =>
+          ["running", "queued", "waiting"].includes(t.status) ||
+          this.busyTask(t.id),
+      );
+      // The agent of the repository's latest conversation; failing that, one
+      // of the CLIs that run on the user's subscription. An agent billed per
+      // use is never picked here on its own.
+      const agent =
+        (latest && this.agents.find((a) => a.id === latest.agent && a.selected)) ||
+        (["claude", "codex", "antigravity", "devin"] as AgentId[])
+          .map((id) => this.agents.find((a) => a.id === id && a.selected))
+          .find((a) => !!a);
+      let agentPushed = false;
+      if (!place.project?.trusted)
+        report.detail = "o projeto não é confiável para agentes";
+      else if (busy)
+        report.detail = "havia uma conversa trabalhando neste repositório";
+      else if (!agent?.selected) report.detail = "nenhum agente disponível";
+      else if (deadline - Date.now() < 90_000)
+        report.detail = "não havia tempo para um agente";
+      else {
+        const turn = await this.agentTurn(
+          agent.id,
+          agent.selected,
+          place.project.id,
+          place.path,
+          gitSavePrompt(before),
+          Math.min(agentMs, deadline - Date.now() - 60_000),
+        );
+        work = (await repoWork(place.path).catch(() => undefined)) ?? before;
+        agentPushed =
+          work.unpushed === 0 &&
+          (work.head !== before.head || before.unpushed > 0);
+        if (!agentPushed)
+          report.detail =
+            turn === "timeout"
+              ? "o agente não terminou a tempo"
+              : turn === "failed"
+                ? "o agente falhou"
+                : work.head !== before.head
+                  ? "o agente fez o commit, mas o push não passou"
+                  : "o agente terminou sem enviar o trabalho";
+      }
+      if (agentPushed) {
+        report.result = "agente";
+        report.commit = work.head.slice(0, 7);
+      }
+      if (workPending(work)) {
+        // Whatever is still only here, including files the agent left out.
+        try {
+          const saved = await autosave(work, {
+            pushTimeoutMs: Math.max(20_000, Math.min(120_000, deadline - Date.now())),
+          });
+          report.savedTo = saved.branch;
+          if (!agentPushed) {
+            report.result = "autosave";
+            report.commit = saved.commit.slice(0, 7);
+          } else
+            report.detail = `${work.dirty} arquivo(s) que ficaram fora do commit foram guardados em ${saved.branch}`;
+        } catch (e) {
+          report.detail = [report.detail, (e as Error).message]
+            .filter(Boolean)
+            .join("; ");
+        }
+      }
+      note();
+    }
+    return reports;
+  }
+  // One turn of an agent with nobody watching: every request is declined.
+  private agentTurn(
+    agent: AgentId,
+    installation: Installation,
+    projectId: string,
+    cwd: string,
+    text: string,
+    timeoutMs: number,
+  ) {
+    return new Promise<"done" | "failed" | "timeout">((settle) => {
+      const now = new Date().toISOString();
+      const task: Task = {
+        id: `gitsave:${randomUUID()}`,
+        projectId,
+        title: "Salvar trabalho antes do desligamento",
+        agent,
+        model: this.store.settings().defaultModels[agent] ?? "",
+        effort: "",
+        cwd,
+        worktree: false,
+        mode: "bypass",
+        status: "running",
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        images: { ...defaultImages },
+      };
+      let session: AgentSession | undefined;
+      let over = false;
+      const end = (how: "done" | "failed" | "timeout") => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        const s = session;
+        if (s) {
+          this.unattended.delete(s);
+          void (how === "timeout" ? s.interrupt().catch(() => {}) : Promise.resolve())
+            .finally(() => s.close());
+        }
+        settle(how);
+      };
+      const timer = setTimeout(() => end("timeout"), Math.max(1, timeoutMs));
+      try {
+        session = this.createSession(
+          installation,
+          task,
+          mcpFor(
+            agent,
+            this.store.settings().mcp,
+            {},
+            this.secrets
+              ? agentSessionEnv(agent, this.secrets.env(agent), "subscription")
+              : undefined,
+          ),
+          (e) => {
+            if (over) return;
+            if (e.type === "request")
+              session?.respond(e.request.id, {
+                decision: "decline",
+                message:
+                  "Ninguém está disponível para aprovar: a VM está desligando. Siga sem esta ação.",
+              });
+            else if (e.type === "done") end("done");
+            else if (e.type === "error") end("failed");
+          },
+        );
+        this.unattended.add(session);
+        session.send(text, []).catch(() => end("failed"));
+      } catch {
+        end("failed");
+      }
+    });
+  }
   close() {
+    for (const s of this.unattended) s.close();
+    this.unattended.clear();
     for (const [id, review] of this.reviews) {
       review.controller.abort();
       review.run.status = "interrupted";

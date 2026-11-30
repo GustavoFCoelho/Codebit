@@ -50,7 +50,8 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   OWNER="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
   if [ -n "$OWNER" ] && kill -0 "$OWNER" 2>/dev/null; then
     echo "[stop] Outro desligamento já está em andamento (pid $OWNER); aguardando o backup terminar..."
-    for _ in $(seq 1 360); do
+    # Cobre o pior caso do primeiro: salvamento em Git + backup + espera dos envios ao Drive.
+    for _ in $(seq 1 4400); do
       kill -0 "$OWNER" 2>/dev/null || break
       sleep 0.5
     done
@@ -64,9 +65,17 @@ echo "$$" >"$LOCK_DIR/pid" 2>/dev/null || true
 date -Iseconds >"$STOP_FLAG" 2>/dev/null || true
 journal "stop-begin reason=$REASON skip_unassign=${CODEBIT_SKIP_UNASSIGN:-0}"
 
-echo "[stop] Motivo: $REASON. Encerrando watchdog, toolchain em segundo plano e codebit-server..."
+echo "[stop] Motivo: $REASON. Encerrando watchdog e toolchain em segundo plano..."
 kill_pidfile "$STATE_DIR/codebit-watchdog.pid"
 kill_pidfile "$STATE_DIR/codebit-toolchain.pid"
+
+# Com o servidor ainda de pé: alterações sem commit e commits sem push morreriam com o disco.
+# Um agente faz o commit + push; o que sobrar vai para uma branch codebit-autosave/<branch>.
+# O limite externo só existe para um servidor travado não segurar o desligamento.
+echo "[stop] Conferindo trabalho em Git que ainda não foi enviado..."
+timeout 660 python3 "$SCRIPTS_DIR/prepare_shutdown.py" || true
+
+echo "[stop] Encerrando o codebit-server..."
 
 if [ -f "$STATE_DIR/codebit-server.pid" ]; then
   PID="$(cat "$STATE_DIR/codebit-server.pid" 2>/dev/null || true)"
@@ -101,12 +110,17 @@ else
   echo "[stop] Aviso: o backup final não terminou corretamente."
 fi
 
-# Se o Drive estiver montado via rclone FUSE, garante flush completo antes de encerrar o runtime
+# Drive montado via rclone: copiar para a pasta do Drive só grava no cache local, e o envio
+# acontece depois. Desmontar não espera esse envio, então o que ainda não subiu (entregas
+# grandes, o próprio backup acima) morreria com a VM. drive_flush.py espera a fila zerar e
+# registra o resultado no diário.
 DRIVE_ROOT="${CODEBIT_DRIVE_ROOT:-/content/drive/MyDrive/CodebitCloud}"
 if grep -q "fuse.rclone" /proc/mounts 2>/dev/null; then
-  echo "[stop] Sincronizando cache de escrita do rclone para o Google Drive..."
+  echo "[stop] Esperando o rclone terminar de enviar os arquivos ao Google Drive..."
   sync
-  sleep 2
+  if ! python3 "$SCRIPTS_DIR/drive_flush.py"; then
+    echo "[stop] Aviso: nem todos os arquivos terminaram de subir para o Google Drive."
+  fi
   fusermount -u "$DRIVE_ROOT" 2>/dev/null || umount "$DRIVE_ROOT" 2>/dev/null || true
   for _ in $(seq 1 30); do
     pgrep -f "rclone mount" >/dev/null 2>&1 || break
@@ -116,6 +130,8 @@ fi
 rm -f /run/codebit-rclone.conf
 # Token do túnel desta VM e a credencial OAuth que o keeper usava para renová-lo.
 rm -f /tmp/codebit-colab-proxy.json /run/codebit-colab-keepalive.json
+# Token do GitHub que os agentes usavam para o push (o salvamento em Git já aconteceu).
+rm -f /home/codebit/.config/codebit/github-token
 
 # Compatibilidade com o notebook manual (a Célula 1 monitora este arquivo).
 date -Iseconds >"$STATE_DIR/codebit-stop-requested" 2>/dev/null || true

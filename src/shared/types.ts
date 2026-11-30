@@ -173,6 +173,50 @@ export interface Project {
   git: boolean;
   trusted: boolean;
   hidden?: boolean;
+  // Created by name inside Codebit's own projects folder (on the cloud VM,
+  // in Google Drive). The folder only receives deliveries: its conversations
+  // work in a folder of their own and hand finished files over.
+  deliveries?: boolean;
+}
+export type DeliveryGroup = "entrega" | "peca" | "script";
+export interface ProjectDelivery {
+  name: string;
+  group: DeliveryGroup;
+  version: number;
+  // Paths relative to the project folder.
+  file: string;
+  size: number;
+  updatedAt: string;
+  // The single previous version kept beside the current one.
+  previous?: { version: number; file: string; size: number };
+  note?: string;
+  taskId?: string;
+}
+// What became of one repository's unsent work before a shutdown.
+export interface GitSaveReport {
+  // The project (and conversation, for a worktree) as the user knows it.
+  project: string;
+  path: string;
+  branch: string;
+  dirty: number;
+  unpushed: number;
+  // agente: an agent committed and pushed it; autosave: saved to a branch of
+  // its own, the working branch untouched; sem-remoto and falhou: it is still
+  // only on this machine.
+  result: "agente" | "autosave" | "sem-remoto" | "falhou";
+  // The autosave branch, when something went there.
+  savedTo?: string;
+  commit?: string;
+  detail?: string;
+}
+export interface ProjectDeliveries {
+  projectId: string;
+  path: string;
+  items: ProjectDelivery[];
+  // Everything in the project folder, and the files that did not come in as a delivery.
+  files: number;
+  bytes: number;
+  strayFiles: number;
 }
 export interface ImageOptions {
   outputFormat?: "png" | "gif";
@@ -941,6 +985,8 @@ export interface RemoteServerInfo {
   cwd: string;
   home: string;
   workspaceDir: string;
+  // Where projects created by name live; absent when this machine has no such folder.
+  projectsDir?: string;
   gpu?: string;
   uptimeSec: number;
   activeTasks: number;

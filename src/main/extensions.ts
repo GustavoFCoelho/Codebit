@@ -144,6 +144,9 @@ export function codebitInstructions(
     (mcp.codebit_browser
       ? " Você tem acesso ao Navegador interno do Codebit via MCP codebit_browser (browser_open, browser_state, browser_read, browser_click, browser_type, browser_press, browser_scroll, browser_screenshot, browser_request_human). Use-o para abrir páginas web, inspecionar interfaces e realizar ações autorizadas; sempre que um site pedir login, OAuth, 2FA, pagamento ou CAPTCHA/verificação humana, chame browser_request_human imediatamente para o usuário assumir o controle — nunca tente burlar CAPTCHAs ou proteções anti-bot."
       : "") +
+    (mcp.codebit_project
+      ? " Esta conversa pertence a um projeto de entregas: a pasta do projeto só recebe arquivos finais, pelo MCP codebit_project (project_deliver, project_deliveries). Trabalhe na pasta desta conversa e nunca grave direto na pasta do projeto."
+      : "") +
     guidelinesText(guidelines) +
     (delegation || mcp.codebit_orchestrator ? "" : singleAgentInstructions())
   );
@@ -204,6 +207,21 @@ export function ephemeralVmNotes(
       : []),
   ].join("\n");
 }
+// What a conversation of a delivery project is told about where it works and
+// how a result enters the project.
+export function projectDeliveryNotes(
+  project: { name: string; path: string },
+  workdir: string,
+) {
+  return [
+    `Projeto de entregas "${project.name}" ($CODEBIT_PROJECT_DIR = ${project.path}):`,
+    `- Você trabalha em ${workdir}, a pasta desta conversa. Arquivos intermediários, scripts específicos desta tarefa, bakes, caches e versões de teste ficam nela (ou em $CODEBIT_SCRATCH, quando existir), nunca na pasta do projeto.`,
+    "- A pasta do projeto guarda só entregas e não deve ser escrita diretamente. Quando um resultado estiver pronto e validado, entregue com codebit_project → project_deliver: file (o arquivo final), name (nome estável da entrega, sem versão) e kind (entrega = resultado principal, como o .blend final; peca = parte reutilizável, como o .glb de uma peça; script = script genérico que vale reaproveitar).",
+    "- Entregar de novo com o mesmo name cria a próxima versão. O projeto mantém a versão atual e exatamente uma anterior; a versão atual só sai do lugar quando a nova já entrou.",
+    "- Entregue um arquivo por vez e apenas o final: arquivos de construção (.blend1, .tmp, .log, caches) são recusados, e scripts usados uma única vez não são entregas.",
+    "- Para alterar algo já entregue, consulte project_deliveries, copie a versão atual da pasta do projeto para a sua pasta de trabalho, edite a cópia e entregue de novo.",
+  ].join("\n");
+}
 // Internal servers (codebit_images, codebit_social,
 // codebit_discord) come from the task bridge.
 // vars: the user's secrets, which ${NAME} in a server's env can refer to.
@@ -236,10 +254,11 @@ export function mcpFor(
         "codebit_skills",
         "codebit_orchestrator",
         "codebit_browser",
+        "codebit_project",
       ].includes(name)
     )
       throw new Error(
-        "Os nomes images, social, discord, skills, orchestrator e browser são reservados.",
+        "Os nomes images, social, discord, skills, orchestrator, browser e project são reservados.",
       );
     if (c.transport === "stdio")
       servers[name] = {

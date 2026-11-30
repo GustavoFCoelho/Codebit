@@ -912,6 +912,7 @@ if not already_mounted and rclone_conf:
         "--vfs-cache-max-age", "10m",
         "--dir-cache-time", "30s",
         "--poll-interval", "15s",
+        "--rc", "--rc-addr", "127.0.0.1:5572",
         "--allow-non-empty",
         "--allow-other",
         "--daemon",
@@ -1432,8 +1433,9 @@ print(f"CODEBIT_VM_PROTECTION={protection}", flush=True)
         val fresh = refreshAssignment(assignment)
         onLog("[codebit] Salvando backup no Google Drive (stop.sh)…")
         try {
-            // A saída é transmitida linha a linha: o backup pode levar alguns minutos e o
-            // runtime só é liberado depois que ele termina.
+            // A saída é transmitida linha a linha: o salvamento do trabalho em Git, o backup e
+            // a espera dos envios ao Drive podem levar vários minutos, e o runtime só é
+            // liberado depois.
             val stopCode = """
 import os, subprocess
 script = '/content/codebit/cloud/colab/stop.sh'
@@ -1445,7 +1447,7 @@ if os.path.exists(script):
         print(line, end='', flush=True)
     p.wait()
 """.trimIndent()
-            executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 8) {
+            executePython(fresh.proxyUrl, fresh.proxyToken, stopCode, timeoutMinutes = 35) {
                 onLog(it)
             }
         } catch (_: Exception) {

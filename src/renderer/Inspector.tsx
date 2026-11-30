@@ -40,7 +40,7 @@ import {
 } from "./mentions";
 import { MarkdownDocumentPane, MarkdownRenderer } from "./MarkdownView";
 import { tr, useLanguage } from "./i18n";
-import type { Artifact, Task } from "../shared/types";
+import type { Artifact, Project, Task } from "../shared/types";
 import { agentNames, imageProviderNames } from "../shared/types";
 (self as any).MonacoEnvironment = {
   getWorker: (_: string, label: string) =>
@@ -174,6 +174,7 @@ function decorateDiff(
 }
 import { ReviewerPanel } from "./Reviewer";
 import { BrowserPane } from "./BrowserPane";
+import { DeliveriesPanel } from "./Deliveries";
 export function Inspector({
   task,
   artifacts,
@@ -195,6 +196,7 @@ export function Inspector({
   setDraft,
   imageProgress,
   onClose,
+  deliveryProject,
 }: {
   task: Task;
   artifacts: Artifact[];
@@ -220,6 +222,8 @@ export function Inspector({
   setDraft: (s: string) => void;
   imageProgress: string;
   onClose?: () => void;
+  // The task's project when its folder only receives deliveries.
+  deliveryProject?: Project;
 }) {
   useLanguage();
   const [diff, setDiff] = useState({
@@ -389,15 +393,18 @@ export function Inspector({
           </button>
         )}
         <div className="panel-tabs" ref={panelTabsRef}>
-          {["Alterações", "Arquivos", "Terminal", "Imagens", "Navegador", "Plano", "Revisor"].map((t) => (
-            <button
-              key={t}
-              className={tab === t ? "selected" : ""}
-              onClick={() => setTab(t)}
-            >
-              {tr(t)}
-            </button>
-          ))}
+          {["Entregas", "Alterações", "Arquivos", "Terminal", "Imagens", "Navegador", "Plano", "Revisor"].map((t) =>
+            // Deliveries only exist in a project whose folder receives them.
+            t === "Entregas" && !deliveryProject ? null : (
+              <button
+                key={t}
+                className={tab === t ? "selected" : ""}
+                onClick={() => setTab(t)}
+              >
+                {tr(t)}
+              </button>
+            ),
+          )}
         </div>
         {tabsScroll.right && (
           <button
@@ -412,6 +419,9 @@ export function Inspector({
           </button>
         )}
       </div>
+      {tab === "Entregas" && deliveryProject && (
+        <DeliveriesPanel project={deliveryProject} task={task} run={run} />
+      )}
       {tab === "Navegador" && <BrowserPane compact run={run} />}
       {tab === "Revisor" && <ReviewerPanel task={task} run={run} />}
       {tab === "Alterações" && (

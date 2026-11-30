@@ -245,6 +245,64 @@
   font-size: 11px;
   color: var(--faint);
 }
+.deliveries-panel {
+  overflow-y: auto;
+}
+.deliveries-group-title {
+  padding: 8px 18px 4px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.delivery-row {
+  display: flex;
+  gap: 10px;
+  padding: 9px 18px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.delivery-row > svg {
+  color: var(--green-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.delivery-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.delivery-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+}
+.delivery-title > .truncate {
+  min-width: 0;
+}
+.delivery-size {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--faint);
+}
+.delivery-file {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.delivery-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.delivery-previous {
+  font-size: 11px;
+  color: var(--faint);
+}
 .file-row {
   display: flex;
   justify-content: flex-start;

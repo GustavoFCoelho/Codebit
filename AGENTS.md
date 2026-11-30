@@ -16,6 +16,8 @@ O **Codebit** é um harness desktop multiagente para Windows (Electron + React +
   - `images.ts`, `google-images.ts`, `venice.ts`: Geração e edição de imagens (`codex`, `openai`, `google`, `comfyui`, `venice`).
   - `bridge.ts`, `image-mcp.ts`, `social-mcp.ts`, `discord-mcp.ts`: Pontes MCP HTTP/stdio locais autenticadas por token efêmero por tarefa.
   - `blast.ts`: Inspeção de alcance destrutivo (`DeleteGuard`) antes de comandos que apagam arquivos pré-existentes ou descartam alterações do Git.
+  - `deliveries.ts`: Projetos de entregas (criados pelo nome em `CODEBIT_PROJECTS_DIR`, na VM dentro do Google Drive). A conversa trabalha numa pasta própria e um arquivo só entra no projeto pelo MCP `codebit_project` (`project_deliver`), que mantém a versão atual e exatamente uma anterior.
+  - `git-save.ts`: Trabalho em Git ainda não enviado antes de uma VM efêmera desligar (`server.prepareShutdown`, só no servidor headless): um agente faz commit + push; o que sobrar vai para `codebit-autosave/<branch>` sem tocar na pasta, no índice nem na branch de trabalho.
   - `secrets.ts`: Cofre cifrado via `safeStorage` do Windows com mascaramento em saída e isolamento de variáveis próprias de cada CLI (`agentOwnVariables`).
 - `src/preload/` — Ponte restrita (`contextBridge`) entre renderer e main.
 - `src/renderer/` — Interface React + Vite.

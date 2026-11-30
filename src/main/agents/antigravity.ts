@@ -50,6 +50,7 @@ const internalServers = [
   "codebit_skills",
   "codebit_orchestrator",
   "codebit_browser",
+  "codebit_project",
 ];
 // Tool steps the hook sees in each mode. Reads go ahead everywhere.
 const gatedTools =
